@@ -59,8 +59,12 @@ RUN systemctl enable \
         bootc-fetch-apply-updates.timer
 
 # Admin user, in wheel for sudo. No password is set in the image.
-# Add SSH keys and the sudo password at install time.
+# SSH keys come from rootfs/usr/share/homelab/ssh/authorized_keys/ (see the README).
+# The sudo password is set at install time.
 RUN useradd -m -G wheel shiva
+
+# Repo-managed files: SSH policy and authorized keys.
+COPY rootfs/ /
 
 # Fail the build if the image is not a valid bootc image.
 RUN bootc container lint

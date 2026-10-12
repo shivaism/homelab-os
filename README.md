@@ -20,16 +20,17 @@ updates.
 | `scripts/bump-sops.sh` | Updates the pinned sops version and checksum together |
 | `renovate.json` | Renovate config: tracks the sops pin |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` |
+| `rootfs/` | Files copied into the image: SSH policy and authorized keys |
 
 ## What the image contains, and what it doesn't
 
 The image is public, so it must hold no secrets and no per-host data.
 
 - **In the image:** packages, services, the `shiva` admin user (no password),
-  and the tools for backups, secrets and storage.
-- **Not in the image:** SSH public keys, the sudo password, service secrets,
-  data disk setup, and backup credentials. These are supplied at install time or
-  on the host.
+  the SSH policy, and the authorized public keys. Public keys are safe to commit.
+- **Not in the image:** the sudo password, private keys, service secrets, data
+  disk setup, and backup credentials. These are supplied at install time or on
+  the host.
 
 Never commit passwords, tokens, private keys, or real hostnames or IP addresses
 to this repo. Keep install-time files (such as a `config.toml` with your key and
@@ -48,12 +49,13 @@ Create `config.toml` in a directory outside the repo, for example
 ```toml
 [[customizations.user]]
 name = "shiva"
-key = "<your ed25519 public key>"
 groups = ["wheel"]
 password = "<hashed password>"
 ```
 
-- Use your **public** key only (the `.pub` file).
+- SSH keys don't go here. They come from the repo (see
+  [SSH access](#ssh-access)), so every device's key must be merged before you
+  build the ISO.
 - Generate the hashed password with `openssl passwd -6` and paste the output
   in. Don't store the plain password anywhere.
 - Check the bootc-image-builder docs for the current `config.toml` format, since
@@ -101,6 +103,68 @@ sudo mkdir -p /var/srv/data
 
 The data disk mount unit is not in the image yet. Until it is, mount it by
 hand after each boot.
+
+## SSH access
+
+Authorized keys live in the repo at
+`rootfs/usr/share/homelab/ssh/authorized_keys/<user>`, one public key per line.
+The server reads that file directly, so a key only works once its change is in
+an image the server has booted into. The `sshd` policy is in
+`rootfs/etc/ssh/sshd_config.d/10-homelab.conf`: keys only, no root login.
+
+### Adding a device
+
+1. On the new device, create a key if you don't have one. Use a passphrase.
+   ```bash
+   ssh-keygen -t ed25519 -C "<device-name>" -f ~/.ssh/homelab
+   ```
+2. Copy only the **public** key (the `.pub` file) into the repo, as a single
+   line, with the device name in the comment at the end:
+   ```
+   ssh-ed25519 AAAA... <device-name>
+   ```
+   Never copy the private key (the file without `.pub`).
+3. Open a PR. Check that the diff adds one line, and that the key is correct.
+4. Merge it, and wait for the `build` check and the publish to finish.
+5. On the server, run `sudo bootc upgrade`, then `sudo systemctl reboot`.
+6. From the new device, check that the login works. Keep an existing session
+   open until you have.
+
+### Removing a device
+
+Delete its line in a PR, then merge, upgrade and reboot, as above. Its key
+stops working after the reboot.
+
+Do this when you replace a device, sell it, or lose it.
+
+### Emergency revocation
+
+If a private key may be compromised, don't wait for the normal cycle. Remove the
+key from the repo and merge the change right away. Then revoke it on the server
+without waiting for an upgrade:
+
+```bash
+sudo bootc usr-overlay      # makes /usr writable until the next reboot; check `bootc usr-overlay --help`
+sudo vi /usr/share/homelab/ssh/authorized_keys/shiva   # delete the compromised line
+sudo systemctl restart sshd
+```
+
+The overlay doesn't survive a reboot. Upgrade and reboot as soon as the repo
+change is built, so the server matches the repo again.
+
+### Checking the effective configuration
+
+```bash
+sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authorizedkeysfile) '
+```
+
+Expected: `passwordauthentication no`, `kbdinteractiveauthentication no`,
+`permitrootlogin no`, and `authorizedkeysfile /usr/share/homelab/ssh/authorized_keys/%u`.
+
+### Before you close your last session
+
+Test a new login from a second terminal first. Mistakes in this file can lock
+you out. Keep the Fedora live USB for recovery.
 
 ## Day-to-day operations on the server
 
@@ -182,7 +246,8 @@ fails, use `sudo bootc rollback` and reboot.
 
 ## Checklist before you change anything
 
-- [ ] No secrets, keys, passwords or real hostnames in the diff
+- [ ] No secrets, keys, passwords or real hostnames in the diff (public keys are fine)
+- [ ] Any key change adds or removes exactly the lines you intended
 - [ ] `build` check passes on the pull request
 - [ ] Commit messages follow the conventional commits style used here
 - [ ] Changes that affect the server are noted in the PR, with the steps to
