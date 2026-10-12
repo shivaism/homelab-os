@@ -17,10 +17,14 @@ updates.
 | Path | Purpose |
 |---|---|
 | `Containerfile` | The OS: base image, packages, services, users |
+| `rootfs/` | Files copied into the image: SSH policy, authorized keys, data disk mount, greenboot checks, upgrade schedule |
+| `renovate.json` | Renovate config: tracks the Fedora release and the sops pin |
+| `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
+| `.github/workflows/automerge-sops.yml` | Merges clean sops upgrade PRs after their build passes |
+| `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
 | `scripts/bump-sops.sh` | Updates the pinned sops version and checksum together |
-| `renovate.json` | Renovate config: tracks the sops pin |
-| `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` |
-| `rootfs/` | Files copied into the image: SSH policy and authorized keys |
+| `scripts/renovate-post-upgrade.sh` | Renovate's post-upgrade hook. Runs `bump-sops.sh` for sops only |
+| `scripts/automerge-sops.sh` | The checks and merge behind `automerge-sops.yml` |
 
 ## Image contents
 
@@ -221,17 +225,42 @@ the server, so you've seen both work.
 
 ## Repo maintenance
 
-### Renovate (automatic)
+### Renovate
 
-Renovate watches the sops pin and the base image and opens pull requests when
-they change. It also keeps the Dependency Dashboard issue up to date. Check the
-dashboard now and then.
+Renovate opens pull requests for three things:
 
-For each Renovate PR:
+- **sops.** A new sops release gets a PR 7 days after it was published, so a
+  fresh release has time to be flagged. The PR updates `SOPS_VERSION` and
+  `SOPS_SHA256` together.
+- **Fedora.** A PR appears when Fedora marks a release stable in
+  [`releases.json`](https://fedoraproject.org/releases.json). Pre-release tags
+  such as `45 Beta` are ignored.
+- **GitHub Actions.** Updates to actions and their SHA pins.
 
-1. Read the diff. Major version bumps need more attention.
+Renovate also keeps the Dependency Dashboard issue up to date. Check it now and
+then.
+
+**sops PRs merge themselves.** The `automerge-sops` workflow merges a sops PR
+once its build passes, but only if all of these hold:
+
+- Renovate opened it, from a `renovate/` branch, and it isn't a draft.
+- It changes only `Containerfile`, and only the two `ARG SOPS_*` lines.
+- The new SHA-256 matches the checksum published with that release.
+- The head commit is the one that passed the build.
+
+Merging publishes a new `:stable` image. The server picks it up at the next
+weekly upgrade. If a sops PR fails any check, its workflow run fails and the PR
+stays open. Look at the run log, then fix it by hand or close the PR.
+
+**Fedora and Actions PRs are never merged automatically.** For each one:
+
+1. Read the diff. A Fedora major release is a bigger change than a package
+   update, so check the build log for renamed or removed packages.
 2. Wait for the `build` check to pass. Pull request builds never publish.
 3. Merge it. The merge to `main` publishes a new `:stable` image.
+
+A Fedora PR can fail to build if `releases.json` lists a release before its
+`fedora-bootc` tag appears on quay.io. It stays open until the tag is published.
 
 ### Update sops manually
 
@@ -246,6 +275,9 @@ both lines in the same commit.
 
 ### Update Fedora base image
 
+Renovate opens this PR when Fedora marks a release stable (see
+[Renovate](#renovate)). To move by hand instead:
+
 1. Check the [Fedora release schedule](https://fedoraproject.org/wiki/Releases)
    and pick the release to move to. Stay on a currently supported release.
 2. Change the `FROM` line in `Containerfile`.
@@ -254,6 +286,10 @@ both lines in the same commit.
 4. Merge. Then upgrade the server with `sudo bootc upgrade` and reboot.
 
 Test the new release on a pull request before you move the server to it.
+
+Renovate only proposes stable releases, and `releases.json` is the source of
+truth. quay.io publishes tags such as `45` and `46` before they're stable, so
+don't pin one until `releases.json` lists it as a stable release.
 
 ### Weekly rebuild
 
