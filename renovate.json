@@ -6,7 +6,9 @@
     {
       "customType": "regex",
       "description": "Track the sops release pinned in the Containerfile",
-      "fileMatch": ["^Containerfile$"],
+      "managerFilePatterns": [
+        "/^Containerfile$/"
+      ],
       "matchStrings": ["ARG SOPS_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s"],
       "depNameTemplate": "getsops/sops",
       "datasourceTemplate": "github-releases"
