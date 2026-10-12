@@ -2,6 +2,14 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "description": "Only propose released Fedora versions. Fedora 45 and 46 are not stable yet, so keep to 44 until 45 is released, then update this pattern.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["quay.io/fedora/fedora-bootc"],
+      "allowedVersions": "/^4[0-4]$/"
+    }
+  ],
   "customManagers": [
     {
       "customType": "regex",
