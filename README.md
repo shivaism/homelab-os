@@ -184,9 +184,40 @@ sudo bootc rollback          # go back to the previous image, then reboot
 sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<GOOD_COMMIT>   # pin a known-good build
 ```
 
-Run upgrades by hand for now, and watch each one. The image enables
-`bootc-fetch-apply-updates.timer`, which downloads and reboots on its own. Keep
-using manual upgrades until several have gone through cleanly.
+### Automatic upgrades
+
+The server upgrades itself every Monday at 03:00 UTC (10:00 WIB), using
+`bootc-fetch-apply-updates.timer`. CI rebuilds the image at 02:00 UTC that
+morning, so the upgrade picks up the newest build. If there's nothing new, the
+run does nothing. If there is, the server stages it and reboots into it.
+
+The schedule lives in `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer.d/schedule.conf`.
+If the server is off at the scheduled time, it upgrades at the next boot.
+
+Check the timer and the last run:
+
+```bash
+systemctl list-timers bootc-fetch-apply-updates.timer
+journalctl -u bootc-fetch-apply-updates.service -b -1   # the previous run
+```
+
+**Rollback.** After each boot, greenboot runs health checks. The required checks
+are in `rootfs/etc/greenboot/check/required.d/`, and they currently test `sshd`
+and `cockpit.socket`. If the checks keep failing, greenboot rolls back to the
+previous image. Check the outcome with:
+
+```bash
+journalctl -u greenboot-healthcheck.service -b
+bootc status
+```
+
+**Pausing automatic upgrades.** To stop them, run
+`sudo systemctl disable --now bootc-fetch-apply-updates.timer`. Re-enable it
+with `sudo systemctl enable --now bootc-fetch-apply-updates.timer`. To upgrade
+now, run `sudo bootc upgrade` and then `sudo systemctl reboot`.
+
+**Before you rely on it,** run one manual upgrade and one `bootc rollback` on
+the server, so you've seen both work.
 
 ## Repo maintenance
 
@@ -228,7 +259,7 @@ Test the new release on a pull request before you move the server to it.
 
 CI rebuilds and publishes `:stable` every Monday at 02:00 UTC, even when nothing
 in the repo has changed. This picks up Fedora package fixes. The server still
-needs `sudo bootc upgrade` to apply them.
+is applied by the server's weekly upgrade (see [Automatic upgrades](#automatic-upgrades)).
 
 ### Update GitHub Actions
 
@@ -237,9 +268,10 @@ the same way as other Renovate PRs. Don't replace a SHA pin with a tag.
 
 ### Upgrade to a new image
 
-Once a change is merged and `:stable` is published, run
-`sudo bootc upgrade` on the server, check the services, then reboot. If a boot
-fails, use `sudo bootc rollback` and reboot.
+Once a change is merged and `:stable` is published, the server picks it up in
+its next weekly upgrade. To apply it sooner, run
+`sudo bootc upgrade` and reboot. If a boot fails, greenboot rolls back on its
+own; to roll back by hand, run `sudo bootc rollback` and reboot.
 
 ## Known gaps
 

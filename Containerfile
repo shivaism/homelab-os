@@ -36,6 +36,8 @@ RUN dnf install -y \
         tar \
         gzip \
         unzip \
+        greenboot \
+        greenboot-default-health-checks \
     && dnf clean all
 
 # sops from the upstream release, pinned and verified against its SHA-256 before install.
@@ -56,7 +58,8 @@ RUN systemctl enable \
         sshd.service \
         smartd.service \
         podman.socket \
-        bootc-fetch-apply-updates.timer
+        bootc-fetch-apply-updates.timer \
+        greenboot-healthcheck.service
 
 # Admin user, in wheel for sudo. No password is set in the image.
 # SSH keys come from rootfs/usr/share/homelab/ssh/authorized_keys/ (see the README).
