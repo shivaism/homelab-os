@@ -41,54 +41,55 @@ password hash) outside the repo.
 These steps assume an Intel J6412 with a 256 GB NVMe for the OS and a 2 TB SATA
 SSD for data. The installer writes only to the NVMe.
 
-### 1. Prepare the install config (outside this repo)
+No install config file is needed. The image creates the `shiva` user, and its
+SSH keys come from the repo (see [SSH access](#ssh-access)). Make sure every
+device's key is merged before you install, because the server only accepts keys
+that are in the image.
 
-Create `config.toml` in a directory outside the repo, for example
-`~/homelab-install/config.toml`:
+### 1. Boot a Fedora live environment
 
-```toml
-[[customizations.user]]
-name = "shiva"
-groups = ["wheel"]
-password = "<hashed password>"
-```
+1. Write a Fedora Workstation live image to a USB stick, and boot the server
+   from it.
+2. If `podman` isn't available, install it:
+   ```bash
+   sudo dnf install -y podman
+   ```
 
-- SSH keys don't go here. They come from the repo (see
-  [SSH access](#ssh-access)), so every device's key must be merged before you
-  build the ISO.
-- Generate the hashed password with `openssl passwd -6` and paste the output
-  in. Don't store the plain password anywhere.
-- Check the bootc-image-builder docs for the current `config.toml` format, since
-  it changes between releases.
+### 2. Install to the NVMe
 
-### 2. Build the installer ISO
-
-Run this on a Linux machine with rootful Podman (a Linux VM works). It needs
-privileges that macOS doesn't provide.
+Check the disk names first. The NVMe is the OS target. **Don't select the SATA
+SSD**, since the install erases the disk you choose.
 
 ```bash
-sudo podman run --rm -it --privileged --pull=newer \
-  --security-opt label=type:unconfined_t \
-  -v "$HOME/homelab-install/config.toml:/config.toml:ro" \
-  -v "$HOME/homelab-install/output:/output" \
-  -v /var/lib/containers/storage:/var/lib/containers/storage \
-  quay.io/centos-bootc/bootc-image-builder:latest \
-  --type iso \
-  --config /config.toml \
-  ghcr.io/shivaism/homelab-os:stable
+lsblk -o NAME,SIZE,MODEL
 ```
 
-Check the [bootc-image-builder](https://github.com/osbuild/bootc-image-builder)
-README for current flags before you run this.
+Run the install from the public image. Replace `/dev/<NVME_DEVICE>` with the
+NVMe device from `lsblk`, such as `/dev/nvme0n1`:
 
-### 3. Install
+```bash
+sudo podman run --rm --privileged --pid=host \
+  -v /dev:/dev \
+  -v /var/lib/containers:/var/lib/containers \
+  --security-opt label=type:unconfined_t \
+  ghcr.io/shivaism/homelab-os:stable \
+  bootc install to-disk /dev/<NVME_DEVICE>
+```
 
-1. Write the ISO to a USB stick and boot the server from it.
-2. Check the disk names with `lsblk`. The NVMe is the OS target. **Don't select
-   the SATA SSD**, since the install erases the disk you choose.
-3. Install to the NVMe only, then reboot.
-4. From your workstation, SSH in as `shiva` with your key. Confirm the install
-   with `bootc status`. It should show the image tracking `stable`.
+Check `bootc install to-disk --help` for current flags before you run this.
+
+### 3. First boot
+
+1. Reboot and remove the USB stick.
+2. From your workstation, SSH in as `shiva` with your key. Root login is off.
+3. Confirm the install with `bootc status`. It should show the image tracking
+   `stable`.
+4. Set your sudo password. Run this as `shiva`, without `sudo`:
+   ```bash
+   passwd
+   ```
+   Until you do this, `sudo` won't work. Store the password in your password
+   manager.
 
 ### 4. Set up the data disk (once)
 
