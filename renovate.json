@@ -14,12 +14,9 @@
   },
   "packageRules": [
     {
-      "description": "Auto-merge sops upgrades once the build passes, after a 7-day release-age delay. Requires the build check to be required on main.",
+      "description": "Wait 7 days after a sops release before Renovate opens a PR. Merging is done by the automerge-sops workflow, which runs the safety checks.",
       "matchPackageNames": ["getsops/sops"],
-      "minimumReleaseAge": "7 days",
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true
+      "minimumReleaseAge": "7 days"
     },
     {
       "description": "Fedora image tags on quay.io include pre-releases, so ignore the docker datasource. Fedora releases are tracked from releases.json below.",
