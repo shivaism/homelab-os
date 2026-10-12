@@ -2,28 +2,45 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "labels": ["dependencies"],
+  "customDatasources": {
+    "fedora-releases": {
+      "description": "Stable Fedora releases from Fedora's own release list. Beta entries such as '45 Beta' are dropped.",
+      "defaultRegistryUrlTemplate": "https://fedoraproject.org/releases.json",
+      "format": "json",
+      "transformTemplates": [
+        "{\"releases\": [$distinct([$[$match(version, /^[0-9]+$/)].version])].{\"version\": $}}"
+      ]
+    }
+  },
   "packageRules": [
     {
-      "description": "Only propose released Fedora versions. Fedora 45 and 46 are not stable yet, so keep to 44 until 45 is released, then update this pattern.",
+      "description": "Fedora image tags on quay.io include pre-releases, so ignore the docker datasource. Fedora releases are tracked from releases.json below.",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["quay.io/fedora/fedora-bootc"],
-      "allowedVersions": "/^4[0-4]$/"
+      "enabled": false
     }
   ],
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Track the Fedora release the image is built from",
+      "managerFilePatterns": ["/^Containerfile$/"],
+      "matchStrings": ["FROM quay\\.io/fedora/fedora-bootc:(?<currentValue>\\d+)\\s"],
+      "depNameTemplate": "fedora-bootc",
+      "datasourceTemplate": "custom.fedora-releases",
+      "versioningTemplate": "loose"
+    },
+    {
+      "customType": "regex",
       "description": "Track the sops release pinned in the Containerfile",
-      "managerFilePatterns": [
-        "/^Containerfile$/"
-      ],
+      "managerFilePatterns": ["/^Containerfile$/"],
       "matchStrings": ["ARG SOPS_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s"],
       "depNameTemplate": "getsops/sops",
       "datasourceTemplate": "github-releases"
     }
   ],
   "postUpgradeTasks": {
-    "commands": ["scripts/bump-sops.sh {{{newValue}}}"],
+    "commands": ["scripts/renovate-post-upgrade.sh {{{depName}}} {{{newValue}}}"],
     "fileFilters": ["Containerfile"],
     "executionMode": "update"
   }
