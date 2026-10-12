@@ -5,10 +5,11 @@ on:
   push:
     branches:
       - main
-  # Weekly rebuild (Monday 02:00 UTC) so upstream Fedora fixes reach :stable
-  # even when nothing in this repo has changed. Scheduled runs push, like main.
+  # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC), so upstream Fedora
+  # fixes reach :stable even when nothing in this repo has changed. Scheduled runs
+  # push, like main. The server upgrades two hours later (see schedule.conf).
   schedule:
-    - cron: "0 2 * * 1"
+    - cron: "0 17 * * 3"
   workflow_dispatch:
 
 # Read-only by default. The job below opts in to package writes.

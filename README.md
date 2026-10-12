@@ -186,9 +186,9 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<GOOD_COMMIT>   # pin a known-
 
 ### Automatic upgrades
 
-The server upgrades itself every Monday at 03:00 UTC (10:00 WIB), using
-`bootc-fetch-apply-updates.timer`. CI rebuilds the image at 02:00 UTC that
-morning, so the upgrade picks up the newest build. If there's nothing new, the
+The server upgrades itself every Thursday at 04:00 KST (Wednesday 19:00 UTC),
+using `bootc-fetch-apply-updates.timer`. CI rebuilds the image two hours earlier,
+at 02:00 KST, so the upgrade picks up the newest build. If there's nothing new, the
 run does nothing. If there is, the server stages it and reboots into it.
 
 The schedule lives in `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer.d/schedule.conf`.
@@ -257,9 +257,10 @@ Test the new release on a pull request before you move the server to it.
 
 ### Weekly rebuild
 
-CI rebuilds and publishes `:stable` every Monday at 02:00 UTC, even when nothing
-in the repo has changed. This picks up Fedora package fixes. The server still
-is applied by the server's weekly upgrade (see [Automatic upgrades](#automatic-upgrades)).
+CI rebuilds and publishes `:stable` every Thursday at 02:00 KST (Wednesday
+17:00 UTC), even when nothing in the repo has changed. This picks up Fedora
+package fixes. The server applies the new image in its weekly upgrade (see
+[Automatic upgrades](#automatic-upgrades)).
 
 ### Update GitHub Actions
 
