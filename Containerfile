@@ -63,8 +63,11 @@ RUN systemctl enable \
 # The sudo password is set at install time.
 RUN useradd -m -G wheel shiva
 
-# Repo-managed files: SSH policy and authorized keys.
+# Repo-managed files: SSH policy, authorized keys, and the data disk mount.
 COPY rootfs/ /
+
+# Enabled after the COPY, because the unit file comes from rootfs/.
+RUN systemctl enable var-srv-data.mount
 
 # Fail the build if the image is not a valid bootc image.
 RUN bootc container lint

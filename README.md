@@ -102,8 +102,13 @@ sudo mkfs.ext4 -L data /dev/disk/by-id/<SATA_SSD_ID>
 sudo mkdir -p /var/srv/data
 ```
 
-The data disk mount unit is not in the image yet. Until it is, mount it by
-hand after each boot.
+The image mounts the data disk at `/var/srv/data` on each boot, using the
+`data` label. If the disk is missing, the server still boots, and services
+that depend on the data stay down. Check the mount with:
+
+```bash
+findmnt /var/srv/data
+```
 
 ## SSH access
 
@@ -240,7 +245,6 @@ fails, use `sudo bootc rollback` and reboot.
 - **Scheduled rebuilds stop after 60 days without repo activity.** GitHub
   disables scheduled workflows on repos with no commits for 60 days. Re-enable
   the workflow from the Actions tab if that happens, or push a commit.
-- **The data disk mount is not in the image yet.** See the install steps above.
 - **No service definitions yet.** Caddy, Vaultwarden and the other services are
   still to be added as quadlets.
 - **No backups yet.** A restic service and timer are still to be added.

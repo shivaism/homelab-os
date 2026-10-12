@@ -1,0 +1,16 @@
+[Unit]
+Description=Data SSD for service and document storage
+
+[Mount]
+# Mounted by filesystem label. The label is set once, during the install,
+# with: mkfs.ext4 -L data /dev/disk/by-id/<SATA_SSD_ID>
+What=/dev/disk/by-label/data
+Where=/var/srv/data
+Type=ext4
+# nofail: if the disk is missing, the server still boots. Services that need the
+# data should declare RequiresMountsFor=/var/srv/data, so they stay down instead
+# of writing to an empty directory on the OS disk.
+Options=defaults,noatime,nofail
+
+[Install]
+WantedBy=local-fs.target
