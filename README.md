@@ -22,7 +22,7 @@ updates.
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` |
 | `rootfs/` | Files copied into the image: SSH policy and authorized keys |
 
-## What the image contains, and what it doesn't
+## Image contents
 
 The image is public, so it must hold no secrets and no per-host data.
 
@@ -36,7 +36,7 @@ Never commit passwords, tokens, private keys, or real hostnames or IP addresses
 to this repo. Keep any local files that hold passwords or private keys outside
 the repo.
 
-## Installing on a new server
+## Fresh installation
 
 These steps assume an Intel J6412 with a 256 GB NVMe for the OS and a 2 TB SATA
 SSD for data. The installer writes only to the NVMe.
@@ -55,7 +55,7 @@ that are in the image.
    sudo dnf install -y podman
    ```
 
-### 2. Install to the NVMe
+### 2. Install to NVMe
 
 Check the disk names first. The NVMe is the OS target. **Don't select the SATA
 SSD**, since the install erases the disk you choose.
@@ -91,10 +91,11 @@ Check `bootc install to-disk --help` for current flags before you run this.
    Until you do this, `sudo` won't work. Store the password in your password
    manager.
 
-### 4. Set up the data disk (once)
+### 4. Set up data disk
 
-Create the filesystem on the SATA SSD by hand. This erases the disk, so check
-the device name first:
+Create the filesystem on the SATA SSD by hand. This only needs to be done once.
+
+Check the device name first (as this erases the disk):
 
 ```bash
 lsblk -o NAME,SIZE,MODEL,LABEL
@@ -118,7 +119,7 @@ The server reads that file directly, so a key only works once its change is in
 an image the server has booted into. The `sshd` policy is in
 `rootfs/etc/ssh/sshd_config.d/10-homelab.conf`: keys only, no root login.
 
-### Adding a device
+### Add a device
 
 1. On the new device, create a key if you don't have one. Use a passphrase.
    ```bash
@@ -136,7 +137,7 @@ an image the server has booted into. The `sshd` policy is in
 6. From the new device, check that the login works. Keep an existing session
    open until you have.
 
-### Removing a device
+### Remove a device
 
 Delete its line in a PR, then merge, upgrade and reboot, as above. Its key
 stops working after the reboot.
@@ -158,7 +159,7 @@ sudo systemctl restart sshd
 The overlay doesn't survive a reboot. Upgrade and reboot as soon as the repo
 change is built, so the server matches the repo again.
 
-### Checking the effective configuration
+### Check configuration
 
 ```bash
 sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authorizedkeysfile) '
@@ -167,12 +168,12 @@ sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|pe
 Expected: `passwordauthentication no`, `kbdinteractiveauthentication no`,
 `permitrootlogin no`, and `authorizedkeysfile /usr/share/homelab/ssh/authorized_keys/%u`.
 
-### Before you close your last session
+### Precautions
 
 Test a new login from a second terminal first. Mistakes in this file can lock
 you out. Keep the Fedora live USB for recovery.
 
-## Day-to-day operations on the server
+## Day-to-day operations
 
 ```bash
 bootc status                 # current, staged and rollback deployments
@@ -187,7 +188,7 @@ Run upgrades by hand for now, and watch each one. The image enables
 `bootc-fetch-apply-updates.timer`, which downloads and reboots on its own. Keep
 using manual upgrades until several have gone through cleanly.
 
-## Maintaining the repo
+## Repo maintenance
 
 ### Renovate (automatic)
 
@@ -201,7 +202,7 @@ For each Renovate PR:
 2. Wait for the `build` check to pass. Pull request builds never publish.
 3. Merge it. The merge to `main` publishes a new `:stable` image.
 
-### Updating sops manually
+### Update sops manually
 
 ```bash
 scripts/bump-sops.sh              # use the latest release
@@ -212,7 +213,7 @@ The script updates `SOPS_VERSION` and `SOPS_SHA256` together and checks the
 binary against the release's published checksum. Review the diff, then commit
 both lines in the same commit.
 
-### Updating the Fedora base image
+### Update Fedora base image
 
 1. Check the [Fedora release schedule](https://fedoraproject.org/wiki/Releases)
    and pick the release to move to. Stay on a currently supported release.
@@ -229,12 +230,12 @@ CI rebuilds and publishes `:stable` every Monday at 02:00 UTC, even when nothing
 in the repo has changed. This picks up Fedora package fixes. The server still
 needs `sudo bootc upgrade` to apply them.
 
-### Updating GitHub Actions
+### Update GitHub Actions
 
 Renovate proposes updates to the actions, including the SHA pins. Review them
 the same way as other Renovate PRs. Don't replace a SHA pin with a tag.
 
-### Upgrading the server to a new image
+### Upgrade to a new image
 
 Once a change is merged and `:stable` is published, run
 `sudo bootc upgrade` on the server, check the services, then reboot. If a boot
@@ -249,7 +250,7 @@ fails, use `sudo bootc rollback` and reboot.
   still to be added as quadlets.
 - **No backups yet.** A restic service and timer are still to be added.
 
-## Checklist before you change anything
+## Pre-change checklist
 
 - [ ] No secrets, keys, passwords or real hostnames in the diff (public keys are fine)
 - [ ] Any key change adds or removes exactly the lines you intended
