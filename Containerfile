@@ -1,11 +1,11 @@
 # Pinned to a Fedora release so builds don't change underneath us.
 # Bump deliberately; pin a digest once the image is stable.
-FROM quay.io/fedora/fedora-bootc:46
+FROM quay.io/fedora/fedora-bootc:44
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
 # Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.
 # Backup: restic, rclone
-# Secrets: age (sops is installed separately below; Fedora 46 doesn't package it)
+# Secrets: age (sops is installed separately below, from the upstream release)
 # Data: jq, yq
 # Storage: e2fsprogs, smartmontools, nvme-cli
 # Sharing: samba, samba-client
