@@ -4,10 +4,13 @@ FROM quay.io/fedora/fedora-bootc:46
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
 # Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.
-# Backup: restic, rclone. Secrets: age, sops. Data: jq, yq.
-# Storage: e2fsprogs, smartmontools, nvme-cli. Sharing: samba, samba-client.
-# Remote access: openssh-server. Utilities: git, curl, wget, htop, bind-utils,
-# iputils, iproute, tar, gzip, unzip.
+# Backup: restic, rclone
+# Secrets: age (sops is installed separately below; Fedora 46 doesn't package it)
+# Data: jq, yq
+# Storage: e2fsprogs, smartmontools, nvme-cli
+# Sharing: samba, samba-client
+# Remote access: openssh-server
+# Utilities: git, curl, wget, htop, bind-utils, iputils, iproute, tar, gzip, unzip
 RUN dnf install -y \
         cockpit-ws \
         cockpit-system \
@@ -15,7 +18,6 @@ RUN dnf install -y \
         restic \
         rclone \
         age \
-        sops \
         jq \
         yq \
         e2fsprogs \
@@ -35,6 +37,15 @@ RUN dnf install -y \
         gzip \
         unzip \
     && dnf clean all
+
+# sops from the upstream release, pinned and verified against its SHA-256 before install.
+# Bump both values together when upgrading.
+ARG SOPS_VERSION=v3.13.3
+ARG SOPS_SHA256=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+RUN curl -fsSLo /tmp/sops "https://github.com/getsops/sops/releases/download/${SOPS_VERSION}/sops-${SOPS_VERSION}.linux.amd64" \
+    && echo "${SOPS_SHA256}  /tmp/sops" | sha256sum -c - \
+    && install -m 0755 /tmp/sops /usr/bin/sops \
+    && rm -f /tmp/sops
 
 # No host firewall. Filtering happens on the router in front of the VLAN.
 # Masking (not just disabling) stops firewalld from starting even if a package pulls it in.
