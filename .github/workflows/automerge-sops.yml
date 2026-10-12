@@ -1,0 +1,37 @@
+name: Auto-merge sops PRs
+
+# Runs after the build workflow finishes. It merges a Renovate PR only when that
+# PR's build passed and the diff is a sops version bump. The logic lives in
+# scripts/automerge-sops.sh, which is checked out from main, so this workflow
+# never runs code from the PR.
+on:
+  workflow_run:
+    workflows: ["Build bootc OS image"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  automerge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout main (trusted scripts only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+
+      - name: Merge the sops PR if it is a clean upgrade
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: scripts/automerge-sops.sh "$HEAD_BRANCH" "$HEAD_SHA"
