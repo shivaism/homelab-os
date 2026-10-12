@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - main
+  # Weekly rebuild (Monday 02:00 UTC) so upstream Fedora fixes reach :stable
+  # even when nothing in this repo has changed. Scheduled runs push, like main.
+  schedule:
+    - cron: "0 2 * * 1"
   workflow_dispatch:
 
 # Read-only by default. The job below opts in to package writes.
@@ -39,7 +43,7 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         # Pull requests build but never push, so they get no registry login
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ghcr.io
@@ -51,7 +55,7 @@ jobs:
         with:
           context: .
           file: ./Containerfile
-          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           tags: |
             ${{ env.IMAGE }}:stable
             ${{ env.IMAGE }}:sha-${{ env.SHORT_SHA }}

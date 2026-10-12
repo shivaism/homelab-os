@@ -153,6 +153,12 @@ both lines in the same commit.
 
 Test the new release on a pull request before you move the server to it.
 
+### Weekly rebuild
+
+CI rebuilds and publishes `:stable` every Monday at 02:00 UTC, even when nothing
+in the repo has changed. This picks up Fedora package fixes. The server still
+needs `sudo bootc upgrade` to apply them.
+
 ### Updating GitHub Actions
 
 Renovate proposes updates to the actions, including the SHA pins. Review them
@@ -166,10 +172,9 @@ fails, use `sudo bootc rollback` and reboot.
 
 ## Known gaps
 
-- **No scheduled rebuild yet.** Without one, `:stable` only changes when code
-  changes, so Fedora security fixes don't reach the server unless the image is
-  rebuilt. Add a weekly `schedule:` trigger to `build.yml`. GitHub disables
-  scheduled workflows after 60 days without repo activity, so watch for that.
+- **Scheduled rebuilds stop after 60 days without repo activity.** GitHub
+  disables scheduled workflows on repos with no commits for 60 days. Re-enable
+  the workflow from the Actions tab if that happens, or push a commit.
 - **The data disk mount is not in the image yet.** See the install steps above.
 - **No service definitions yet.** Caddy, Vaultwarden and the other services are
   still to be added as quadlets.
