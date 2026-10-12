@@ -33,8 +33,8 @@ The image is public, so it must hold no secrets and no per-host data.
   the host.
 
 Never commit passwords, tokens, private keys, or real hostnames or IP addresses
-to this repo. Keep install-time files (such as a `config.toml` with your key and
-password hash) outside the repo.
+to this repo. Keep any local files that hold passwords or private keys outside
+the repo.
 
 ## Installing on a new server
 
