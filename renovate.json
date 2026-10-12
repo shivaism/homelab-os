@@ -14,6 +14,14 @@
   },
   "packageRules": [
     {
+      "description": "Auto-merge sops upgrades once the build passes, after a 7-day release-age delay. Requires the build check to be required on main.",
+      "matchPackageNames": ["getsops/sops"],
+      "minimumReleaseAge": "7 days",
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true
+    },
+    {
       "description": "Fedora image tags on quay.io include pre-releases, so ignore the docker datasource. Fedora releases are tracked from releases.json below.",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["quay.io/fedora/fedora-bootc"],
