@@ -1,0 +1,20 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the sops release pinned in the Containerfile",
+      "fileMatch": ["^Containerfile$"],
+      "matchStrings": ["ARG SOPS_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s"],
+      "depNameTemplate": "getsops/sops",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+  "postUpgradeTasks": {
+    "commands": ["scripts/bump-sops.sh {{{newValue}}}"],
+    "fileFilters": ["Containerfile"],
+    "executionMode": "update"
+  }
+}
