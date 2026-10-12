@@ -5,14 +5,19 @@ on:
   push:
     branches:
       - main
-  # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC), so upstream Fedora
-  # fixes reach :stable even when nothing in this repo has changed. Scheduled runs
-  # push, like main. The server upgrades two hours later (see schedule.conf).
+  # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC). It publishes only
+  # when the image contents changed, so the server reboots only when there's
+  # something new. The server upgrades two hours later (see schedule.conf).
   schedule:
     - cron: "0 17 * * 3"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish even if the image contents are unchanged"
+        type: boolean
+        default: false
 
-# Read-only by default. The job below opts in to package writes.
+# Read-only by default. The build job opts in to package writes.
 permissions:
   contents: read
 
@@ -23,7 +28,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
@@ -32,7 +37,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Compute image name and tags
+      - name: Compute image name
         run: |
           {
             echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-os"
@@ -42,21 +47,77 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
+      - name: Build image locally
+        # Build into the local Docker daemon only. Nothing is pushed until the
+        # contents are compared with the published image below.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Containerfile
+          load: true
+          push: false
+          tags: homelab-os:candidate
+
+      - name: Fingerprint image contents
+        run: |
+          echo "FINGERPRINT=$(scripts/image-fingerprint.sh homelab-os:candidate)" >> "$GITHUB_ENV"
+
+      - name: Decide whether to publish
+        id: decide
+        env:
+          FORCE: ${{ inputs.force }}
+          EVENT: ${{ github.event_name }}
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          publish=false
+          reason=""
+
+          if [ "$EVENT" = "pull_request" ]; then
+            reason="pull requests never publish"
+          elif [ "$ON_MAIN" != "true" ]; then
+            reason="only main publishes"
+          elif [ "$EVENT" = "workflow_dispatch" ] && [ "$FORCE" = "true" ]; then
+            publish=true
+            reason="forced by workflow input"
+          else
+            # Read the fingerprint label from the published image. If the image
+            # can't be pulled or has no label, the published value is empty and
+            # we publish. That fails open: a publish is never skipped by mistake.
+            published=""
+            if docker pull -q "$IMAGE:stable" >/dev/null 2>&1; then
+              published="$(docker image inspect --format '{{ index .Config.Labels "org.homelab.image-fingerprint" }}' "$IMAGE:stable" 2>/dev/null || true)"
+            fi
+            if [ -n "$published" ] && [ "$published" = "$FINGERPRINT" ]; then
+              reason="image contents unchanged since the published :stable"
+            else
+              publish=true
+              reason="image contents changed, or no published fingerprint found"
+            fi
+          fi
+
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Decision: publish=$publish ($reason)"
+          {
+            echo "### Image publish"
+            echo "- Publish: \`$publish\`"
+            echo "- Reason: $reason"
+            echo "- Fingerprint: \`$FINGERPRINT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Log in to GitHub Container Registry
-        # Pull requests build but never push, so they get no registry login
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: steps.decide.outputs.publish == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          file: ./Containerfile
-          push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-          tags: |
-            ${{ env.IMAGE }}:stable
-            ${{ env.IMAGE }}:sha-${{ env.SHORT_SHA }}
+      - name: Label and publish image
+        if: steps.decide.outputs.publish == 'true'
+        run: |
+          # Add the fingerprint as a label. The label is metadata, so the layers
+          # and contents stay the same as the image that was fingerprinted.
+          printf 'FROM homelab-os:candidate\nLABEL org.homelab.image-fingerprint=%s\n' "$FINGERPRINT" \
+            | docker build -t "$IMAGE:stable" -t "$IMAGE:sha-$SHORT_SHA" -
+          docker push "$IMAGE:stable"
+          docker push "$IMAGE:sha-$SHORT_SHA"

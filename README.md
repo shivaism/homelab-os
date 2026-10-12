@@ -257,10 +257,24 @@ Test the new release on a pull request before you move the server to it.
 
 ### Weekly rebuild
 
-CI rebuilds and publishes `:stable` every Thursday at 02:00 KST (Wednesday
-17:00 UTC), even when nothing in the repo has changed. This picks up Fedora
-package fixes. The server applies the new image in its weekly upgrade (see
-[Automatic upgrades](#automatic-upgrades)).
+CI rebuilds the image every Thursday at 02:00 KST (Wednesday 17:00 UTC). This
+picks up Fedora package fixes even when nothing in the repo has changed.
+
+CI publishes only when the image contents changed. It fingerprints the image
+(every file and symlink on the root filesystem, plus the installed packages)
+and compares the result with the `org.homelab.image-fingerprint` label on the
+published `:stable`. If they match, nothing is pushed, so the server sees no new
+image and doesn't reboot. The job summary shows the decision and the fingerprint.
+
+The check fails open. If the published image can't be read, or has no label, CI
+publishes. It only skips when the fingerprints match exactly.
+
+**Force a publish** from the Actions tab: run the workflow manually with
+`force` set to true.
+
+Scripts in `scripts/image-fingerprint.sh` define what's covered. The excluded
+paths are listed at the top of that file. The server applies new images in its
+weekly upgrade (see [Automatic upgrades](#automatic-upgrades)).
 
 ### Update GitHub Actions
 
