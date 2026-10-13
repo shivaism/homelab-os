@@ -9,15 +9,18 @@ Container Registry. The server installs from that image and follows it for
 updates.
 
 - Image: `ghcr.io/shivaism/homelab-os`
-- Tags: `:stable` (what the server tracks) and `:sha-<short>` (one per commit,
-  for pinning or rolling back)
+- Tags: `:stable` (what the server tracks) and `:sha-<short>` (one per published
+  build, for pinning or rolling back). A commit that doesn't change the image
+  isn't published, so it has no `:sha-` tag.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
 | `Containerfile` | The OS: base image, packages, services, users |
-| `rootfs/` | Files copied into the image: SSH policy, authorized keys, data disk mount, greenboot checks, upgrade schedule |
+| `rootfs/` | Files copied into the image: SSH policy, authorized keys, units, scripts and config |
+| `rootfs/usr/lib/sysusers.d/homelab.conf` | Service users, such as `photos`, created at boot |
+| `rootfs/etc/systemd/system/homelab-data-dirs.service` | Creates the data disk's directory layout, with owners, once it's mounted |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
 | `rootfs/usr/bin/photos-ingest` | Files dated photos from `inbox/` into the archive and outbox |
@@ -38,10 +41,22 @@ Never commit passwords, tokens, private keys, or real hostnames or IP addresses
 to this repo. Keep any local files that hold passwords or private keys outside
 the repo.
 
+**Users.** The admin account, `shiva`, is created in the Containerfile. Service
+accounts are defined in `rootfs/usr/lib/sysusers.d/homelab.conf` and created at
+boot. Add new service users there, not with `useradd`. On bootc, `/etc/passwd` and
+`/etc/shadow` keep local changes, so once you've set a password on the server, a
+user added to the image with `useradd` may never reach it.
+
+**Cockpit.** Cockpit's web console listens on port 9090 and accepts your account
+password. It includes a terminal, so it's a second way in that doesn't need your
+SSH key. That's a deliberate choice for convenience. The router keeps port 9090
+private, so keep the sudo password strong. To close it later, bind Cockpit to
+localhost and reach it through `ssh -L 9090:localhost:9090`, or remove it.
+
 ## Storage and backups
 
-> **Status: planned.** This describes the target layout. The tmpfiles rules,
-> the data-directory unit, and the backup jobs aren't in the repo yet.
+> **Status: partly planned.** The data disk mount and the directory unit are in
+> the repo. The secrets tmpfiles rules and the backup and sync jobs aren't yet.
 
 Data falls into three areas, by where it lives and how it's protected.
 
@@ -53,8 +68,15 @@ Data falls into three areas, by where it lives and how it's protected.
 
 ### Data disk: `/var/srv/data`
 
-The data disk is mounted by `var-srv-data.mount`, and it's shared over Samba, so
-only put data here that's safe to share.
+The data disk is mounted by `var-srv-data.mount`, after an fsck. Then
+`homelab-data-dirs.service` creates the top-level directories, with the right
+owners. It only runs once the disk is mounted, so it never creates them on the OS
+disk by mistake.
+
+Only some directories are shared over Samba: `documents/`, `photos/inbox/` and
+`photos/outbox/`. Never share `services/`, which holds service state and database
+dumps, including Vaultwarden's. Don't share the `photos/` root either, since it
+holds `manifest` and `.review`, which control what gets filed.
 
 ```
 /var/srv/data/
@@ -103,7 +125,7 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
-Restic runs nightly and backs up two paths:
+Restic runs nightly and backs up three paths:
 
 ```bash
 restic backup /var/srv/data/services /var/srv/data/documents /var/lib/secrets \
@@ -170,6 +192,7 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
    time zone offset, and optionally pin a location on the map. Save it. Camera
    originals aren't listed, since they already have their dates.
 3. **Ingest on the server.** Run `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do.
+   It switches to the `photos` user straight away, so it never parses files as root.
 4. **Pull the batch onto the Pixels.** Turn on each Pixel and charge it. Run its
    FolderSync profile, which copies the outbox from the server into a folder that
    Google Photos backs up. Google Photos then uploads the new files to its account.
@@ -189,14 +212,25 @@ It warns, without blocking the save, if the date you choose is later than the
 date in a WhatsApp or WeChat filename. Those dates mark when the file was saved or
 received, which is the latest the photo could have been taken.
 
-Thumbnails are generated for photos, including HEIC. Videos show a placeholder.
+Thumbnails come from `vipsthumbnail`, which handles JPEG, PNG, WebP and HEIC.
+Videos get a thumbnail from `ffmpegthumbnailer` when Fedora's ffmpeg can decode the
+codec. Otherwise they show a placeholder.
 
-**What `photos-ingest` does.** For each file in `inbox/`:
+To date a batch, tick several files and save once: the date, time, offset and
+location apply to all of them. The page keeps the date, time and offset between
+files, and remembers the last offset. If you leave the time blank, it asks before
+saving midnight.
 
-- Files that aren't photos or videos are left alone.
-- A file is filed only if it's a camera original (it has a camera make and
-  capture date), or it's been reviewed and is unchanged since. Anything else is
-  listed as needing a date and stays in `inbox/`.
+**What `photos-ingest` does.** For each file at the top level of `inbox/`:
+
+- Files that aren't photos or videos are left alone. So are dotfiles, such as the
+  `._` files macOS creates over Samba, and anything in a subfolder. Configure
+  FolderSync to upload flat, with no subfolders.
+- A file is filed only if it's a camera original, or it's been reviewed and is
+  unchanged since. A camera original names a device (`Make`, `Model`, or the
+  Android tags phone videos use instead) and has a capture date
+  (`DateTimeOriginal`, or `CreateDate` or `MediaCreateDate` for videos).
+  Anything else is listed as needing a date and stays in `inbox/`.
 - A file whose original content has already been archived is removed from the
   inbox. Duplicates are detected from the content as it arrived, so a WhatsApp
   re-forward is caught even after it has been dated. The archived copy is
@@ -209,7 +243,8 @@ Thumbnails are generated for photos, including HEIC. Videos show a placeholder.
   running.
 
 The script and the review page share a lock, so a save and an ingest run can't
-overlap.
+overlap. Each ingest run also drops `.review` entries for files that have left the
+inbox.
 
 **The review tool.**
 
@@ -217,18 +252,28 @@ overlap.
   `/usr/share/photos-review/`. Its data is in `/var/srv/data/photos/` (the inbox,
   the archive, `.review` and `manifest`). The thumbnail cache is in
   `/var/cache/photos-review/`, which systemd manages and which is never backed up.
+  Thumbnails unused for 30 days are removed.
+- **How it runs.** As the unprivileged `photos` user, in a systemd sandbox where
+  only the photo tree and the cache are writable. It parses files other people
+  sent you, so it doesn't run as root.
 - **How to reach it.** It runs as the `photos-review` service on port 8765, and
   it listens on all interfaces by default. Open `http://<server address>:8765`
   from any device on the homelab network, or over the AmneziaWG VPN if that can
   reach the VLAN.
-- **Restricting the address.** To listen on one address only, set
-  `PHOTOS_REVIEW_BIND` in `/etc/homelab/photos-review.env` (the file is optional),
-  then run `sudo systemctl restart photos-review`.
+- **Hostnames.** The page answers requests to the server's IP addresses, its own
+  hostname and `localhost`. To use another name, such as a local DNS name, add it
+  to `PHOTOS_REVIEW_HOSTS`, comma-separated. Anything else gets a 403. This stops
+  other websites from reaching the page through DNS rebinding.
+- **Configuration.** Set `PHOTOS_REVIEW_BIND` (one listening address) or
+  `PHOTOS_REVIEW_HOSTS` in `/etc/homelab/photos-review.env`. The file is optional.
+  Then run `sudo systemctl restart photos-review`.
 - **Operating it.** Check its state with `systemctl status photos-review`, and
   read its log with `journalctl -u photos-review`.
 - **Limits.** There's no login, and the host has no firewall, so the router is the
-  only protection. The page loads Leaflet from cdnjs and map tiles from
-  OpenStreetMap, so the browser needs internet access.
+  only protection. Saves must be JSON from the page itself, so another website
+  can't change your photos through your browser. The page loads Leaflet from
+  cdnjs, with integrity checks, and map tiles from OpenStreetMap, so the browser
+  needs internet access.
 
 **Rules for the Pixels:**
 
@@ -343,15 +388,18 @@ Check the device name first (as this erases the disk):
 ```bash
 lsblk -o NAME,SIZE,MODEL,LABEL
 sudo mkfs.ext4 -L data /dev/disk/by-id/<SATA_SSD_ID>
-sudo mkdir -p /var/srv/data
+sudo systemctl start var-srv-data.mount homelab-data-dirs.service
 ```
 
 The image mounts the data disk at `/var/srv/data` on each boot, using the
-`data` label. If the disk is missing, the server still boots, and services
-that depend on the data stay down. Check the mount with:
+`data` label, after an fsck. `homelab-data-dirs.service` then creates
+`services/`, `documents/` and `photos/` (with `inbox/` and `outbox/`, owned by the
+`photos` user). If the disk is missing, the server still boots, and services
+that depend on the data stay down. Check with:
 
 ```bash
 findmnt /var/srv/data
+ls -l /var/srv/data /var/srv/data/photos
 ```
 
 ## SSH access
@@ -360,7 +408,8 @@ Authorized keys live in the repo at
 `rootfs/usr/share/homelab/ssh/authorized_keys/<user>`, one public key per line.
 The server reads that file directly, so a key only works once its change is in
 an image the server has booted into. The `sshd` policy is in
-`rootfs/etc/ssh/sshd_config.d/10-homelab.conf`: keys only, no root login.
+`rootfs/etc/ssh/sshd_config.d/10-homelab.conf`: keys only, no root login, and
+only the `shiva` account may log in.
 
 ### Add a device
 
@@ -405,11 +454,12 @@ change is built, so the server matches the repo again.
 ### Check configuration
 
 ```bash
-sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authorizedkeysfile) '
+sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authorizedkeysfile|allowusers) '
 ```
 
 Expected: `passwordauthentication no`, `kbdinteractiveauthentication no`,
-`permitrootlogin no`, and `authorizedkeysfile /usr/share/homelab/ssh/authorized_keys/%u`.
+`permitrootlogin no`, `authorizedkeysfile /usr/share/homelab/ssh/authorized_keys/%u`,
+and `allowusers shiva`.
 
 ### Precautions
 
@@ -510,8 +560,10 @@ picks up Fedora package fixes even when nothing in the repo has changed.
 CI publishes only when the image contents changed. It fingerprints the image
 (every file and symlink on the root filesystem, plus the installed packages)
 and compares the result with the `org.homelab.image-fingerprint` label on the
-published `:stable`. If they match, nothing is pushed, so the server sees no new
-image and doesn't reboot. The job summary shows the decision and the fingerprint.
+published `:stable`. It reads that label with `skopeo`, which fetches only the
+image's metadata, not the image. If they match, nothing is pushed, so the server
+sees no new image and doesn't reboot. The job summary shows the decision and the
+fingerprint.
 
 The check fails open. If the published image can't be read, or has no label, CI
 publishes. It only skips when the fingerprints match exactly.
@@ -519,9 +571,16 @@ publishes. It only skips when the fingerprints match exactly.
 **Force a publish** from the Actions tab: run the workflow manually with
 `force` set to true.
 
-Scripts in `scripts/image-fingerprint.sh` define what's covered. The excluded
-paths are listed at the top of that file. The server applies new images in its
-weekly upgrade (see [Automatic upgrades](#automatic-upgrades)).
+`scripts/image-fingerprint.sh` defines what's covered, and lists the excluded
+paths at the top. They're runtime and build noise, such as files Docker injects,
+dnf history and account-creation dates. Each build uploads the per-file list as
+an artifact, `fingerprint-files-<sha>`. If the fingerprint changes without a real
+change, download two lists and diff them to find the file that varies, then add
+it to the exclusions. The server applies new images in its weekly upgrade (see
+[Automatic upgrades](#automatic-upgrades)).
+
+**Documentation changes don't build.** Pushes and pull requests that only change
+Markdown files skip CI, since they can't change the image.
 
 
 ### Upgrade to a new image
@@ -540,13 +599,25 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
   still to be added as quadlets.
 - **No backups yet.** A restic service and timer are still to be added.
 - **The photo workflow isn't configured yet.** It still needs a Samba share for
-  `photos/inbox/` and `photos/outbox/`, FolderSync profiles on the phone and on
-  each Pixel, and the directories created on the data disk.
-- **The review page hasn't run on the server.** It's been tested with stub tools
-  on a Mac. On the server, check that ExifTool reads and writes dates, that
-  ImageMagick and `heif-convert` make HEIC thumbnails, and that video dates land
-  where Google Photos expects. Test with one file of each type before a real batch.
+  `photos/inbox/` and `photos/outbox/` (writing as a member of the `photos` group),
+  and FolderSync profiles on the phone and on each Pixel. The directories
+  themselves are created by `homelab-data-dirs.service`.
+- **The photo tools haven't run on the server.** They've been tested with stub
+  tools on a Mac. On the server, check that ExifTool reads and writes dates, that
+  `vipsthumbnail` makes HEIC thumbnails, which video codecs `ffmpegthumbnailer`
+  can read, that video dates land where Google Photos expects, and that the
+  systemd sandbox doesn't block anything. Test with one file of each type first.
+- **The camera rule needs checking against real files.** Run
+  `exiftool -a -G1` on one photo and one video from your phone, and confirm each
+  has a device tag and a capture date that `photos-ingest` recognises. Otherwise
+  your own photos will wait for manual dating.
 - **The review page has no login.** It's meant for the homelab network only.
+- **Cockpit accepts password logins.** See [Image contents](#image-contents).
+- **Published images aren't signed.** The server installs whatever `:stable`
+  points to, every week. Signing images in CI with cosign, and having the server
+  accept only signed images, would stop a compromised GitHub account from pushing
+  an OS image the server installs. Deferred until the server and its upgrades are
+  proven, because a misconfigured signature policy can block upgrades.
 - **Drive changes are polled.** Edits made in Drive or the mobile app are picked
   up by a 15-minute timer. Google Drive's Changes API could report them within
   about a minute, with a cheap check that starts a sync only when something
@@ -557,7 +628,8 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
 
 - [ ] No secrets, keys, passwords or real hostnames in the diff (public keys are fine)
 - [ ] Any key change adds or removes exactly the lines you intended
-- [ ] `build` check passes on the pull request
+- [ ] `build` check passes on the pull request (it doesn't run for Markdown-only changes)
+- [ ] New service users go in `rootfs/usr/lib/sysusers.d/`, not `useradd`
 - [ ] Commit messages follow the conventional commits style used here
 - [ ] Changes that affect the server are noted in the PR, with the steps to
       apply them

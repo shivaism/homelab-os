@@ -1,6 +1,6 @@
 # Opens a PR when a GitHub Action used in this repo publishes a new version.
 # It updates the SHA pin and the version comment together. Only GitHub Actions
-# are tracked. Fedora releases and sops are handled separately (see the README).
+# are tracked. Fedora releases are updated by hand (see the README).
 version: 2
 updates:
   - package-ecosystem: "github-actions"
