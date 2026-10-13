@@ -226,11 +226,14 @@ saving midnight.
 - Files that aren't photos or videos are left alone. So are dotfiles, such as the
   `._` files macOS creates over Samba, and anything in a subfolder. Configure
   FolderSync to upload flat, with no subfolders.
-- A file is filed only if it's a camera original, or it's been reviewed and is
-  unchanged since. A camera original names a device (`Make`, `Model`, or the
-  Android tags phone videos use instead) and has a capture date
-  (`DateTimeOriginal`, or `CreateDate` or `MediaCreateDate` for videos).
-  Anything else is listed as needing a date and stays in `inbox/`.
+- A file is filed only if it's been reviewed and is unchanged since, or it has a
+  real capture date and its name isn't a WhatsApp or WeChat one. A capture date is
+  `DateTimeOriginal`, or `CreateDate` or `MediaCreateDate` for videos, from 1990
+  onward. Zero dates (`0000:00:00`) don't count. WhatsApp and WeChat files always
+  need review, because their dates record when they were saved, and WeChat videos
+  can carry a date that isn't the capture time. Anything else stays in `inbox/` and
+  is listed as needing a date. The rule doesn't depend on the phone's make or
+  model, so a new phone needs no changes.
 - A file whose original content has already been archived is removed from the
   inbox. Duplicates are detected from the content as it arrived, so a WhatsApp
   re-forward is caught even after it has been dated. The archived copy is
@@ -607,10 +610,10 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
   `vipsthumbnail` makes HEIC thumbnails, which video codecs `ffmpegthumbnailer`
   can read, that video dates land where Google Photos expects, and that the
   systemd sandbox doesn't block anything. Test with one file of each type first.
-- **The camera rule needs checking against real files.** Run
-  `exiftool -a -G1` on one photo and one video from your phone, and confirm each
-  has a device tag and a capture date that `photos-ingest` recognises. Otherwise
-  your own photos will wait for manual dating.
+- **Messenger files always need review.** WhatsApp and WeChat files are never
+  trusted automatically, even when they carry a date. If you later find that a
+  kind of WeChat file has a reliable capture date, the exception can be lifted in
+  `photos-ingest` and `photos-review`, which share the same rule.
 - **The review page has no login.** It's meant for the homelab network only.
 - **Cockpit accepts password logins.** See [Image contents](#image-contents).
 - **Published images aren't signed.** The server installs whatever `:stable`

@@ -9,8 +9,10 @@
 #             written by photos-review when you save a date in the web page
 #
 # A file in inbox/ is ingested only if it's:
-#   - a camera original (it names a device maker or model, and has a capture date), or
+#   - a file with a real capture date (year 1990 or later) and a non-messenger
+#     filename, or
 #   - reviewed in photos-review, and unchanged since the review.
+# WhatsApp and WeChat files always need review.
 # Anything else stays in inbox/ and is listed as needing a date.
 #
 # Each ingested file is either a duplicate of an archived file (removed from the
@@ -70,28 +72,27 @@ reviewed_original() {
     awk -v h="$1" '$1 == h { print $2; exit }' "$review"
 }
 
-# Read every tag this script needs in one ExifTool call, as JSON. Dates come
-# back formatted as YYYY/MM. Videos keep their date in CreateDate or
-# MediaCreateDate, and Android videos name the device in AndroidManufacturer.
+# Read the capture-date tags in one ExifTool call, as JSON. Dates come back
+# formatted as YYYY/MM.
 read_meta() {
-    exiftool -j -d '%Y/%m' -Make -Model -AndroidManufacturer -AndroidModel \
-        -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null || echo '[{}]'
-}
-
-# True if the file came from a camera: it names a device maker or model.
-is_camera() {
-    jq -e '.[0] | [.Make, .Model, .AndroidManufacturer, .AndroidModel]
-           | map(select(. != null and (tostring) != "")) | length > 0' \
-        >/dev/null 2>&1 <<<"$1"
+    exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null || echo '[{}]'
 }
 
 # Print YYYY/MM from the first usable capture date. Prints nothing if there's
-# none, so the file is held rather than filed under a guessed month.
+# none. Zero dates (0000:00:00, which some messenger apps write) and years before
+# 1990 don't match, so the file is held rather than filed under a guessed month.
 folder_from() {
     jq -r '.[0] | [.DateTimeOriginal, .CreateDate, .MediaCreateDate]
            | map(select(. != null) | tostring)
            | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$")))
            | first // empty' <<<"$1" 2>/dev/null || true
+}
+
+# True for WhatsApp and WeChat filenames. Their dates are the save or receive
+# time, and WeChat videos can carry a date that isn't the capture time, so these
+# always go to review.
+is_messenger() {
+    [[ "$1" =~ ^(img|vid)-[0-9]{8}-wa[0-9]+ || "$1" =~ ^mmexport[0-9]{13} ]]
 }
 
 added=0
@@ -114,9 +115,11 @@ while IFS= read -r -d '' f; do
     meta="$(read_meta "$f")"
 
     # The original hash is the content as it arrived, before any review edits.
+    # Trusted: reviewed and unchanged, or a non-messenger file with a real
+    # capture date. Everything else needs a date from photos-review.
     if orig="$(reviewed_original "$sha")" && [ -n "$orig" ]; then
         :
-    elif is_camera "$meta"; then
+    elif ! is_messenger "$lower" && [ -n "$(folder_from "$meta")" ]; then
         orig="$sha"
     else
         log "needs a date (open photos-review): $name"

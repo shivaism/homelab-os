@@ -52,8 +52,8 @@ WA_RE = re.compile(r"^(IMG|VID)-(\d{4})(\d{2})(\d{2})-WA\d+", re.IGNORECASE)
 WECHAT_RE = re.compile(r"^mmexport(\d{13})", re.IGNORECASE)
 MAX_BODY = 10_000
 
-# Must match photos-ingest: a camera original names a device and has a usable date.
-DEVICE_TAGS = ("Make", "Model", "AndroidManufacturer", "AndroidModel")
+# Must match photos-ingest. A file is trusted if it has a real capture date and
+# its name isn't a WhatsApp or WeChat one.
 DATE_TAGS = ("DateTimeOriginal", "CreateDate", "MediaCreateDate")
 
 
@@ -97,7 +97,7 @@ def read_exif(path):
     """Read the tags we need in one call. Dates come back formatted as YYYY/MM."""
     out = subprocess.run(
         ["exiftool", "-j", "-d", "%Y/%m",
-         *[f"-{t}" for t in DEVICE_TAGS + DATE_TAGS],
+         *[f"-{t}" for t in DATE_TAGS],
          "-GPSLatitude", "-GPSLongitude", str(path)],
         capture_output=True, text=True, timeout=60,
     )
@@ -107,10 +107,12 @@ def read_exif(path):
         return {}
 
 
-def is_camera_original(meta):
-    has_device = any(str(meta.get(t) or "").strip() for t in DEVICE_TAGS)
-    has_date = any(FOLDER_RE.match(str(meta.get(t) or "")) for t in DATE_TAGS)
-    return has_device and has_date
+def is_trusted(name, meta):
+    """True if photos-ingest will file this file without review."""
+    if WA_RE.search(name) or WECHAT_RE.search(name):
+        return False
+    # Zero dates (0000:00:00) and years before 1990 don't match FOLDER_RE.
+    return any(FOLDER_RE.match(str(meta.get(t) or "")) for t in DATE_TAGS)
 
 
 # Hashing and ExifTool are slow, and the page polls, so results are cached per
@@ -170,7 +172,7 @@ def pending():
         sha, meta = file_info(path)
         if sha in reviewed:
             continue  # reviewed and unchanged: photos-ingest will file it
-        if is_camera_original(meta):
+        if is_trusted(path.name, meta):
             continue  # trusted: photos-ingest will file it
         hint, _ = filename_hint(path.name)
         items.append({
