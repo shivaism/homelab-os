@@ -211,6 +211,25 @@ Thumbnails are generated for photos, including HEIC. Videos show a placeholder.
 The script and the review page share a lock, so a save and an ingest run can't
 overlap.
 
+**The review tool.**
+
+- **Where it lives.** The code is in the image, at `/usr/bin/photos-review` and
+  `/usr/share/photos-review/`. Its data is in `/var/srv/data/photos/` (the inbox,
+  the archive, `.review` and `manifest`). The thumbnail cache is in
+  `/var/cache/photos-review/`, which systemd manages and which is never backed up.
+- **How to reach it.** It runs as the `photos-review` service on port 8765, and
+  it listens on all interfaces by default. Open `http://<server address>:8765`
+  from any device on the homelab network, or over the AmneziaWG VPN if that can
+  reach the VLAN.
+- **Restricting the address.** To listen on one address only, set
+  `PHOTOS_REVIEW_BIND` in `/etc/homelab/photos-review.env` (the file is optional),
+  then run `sudo systemctl restart photos-review`.
+- **Operating it.** Check its state with `systemctl status photos-review`, and
+  read its log with `journalctl -u photos-review`.
+- **Limits.** There's no login, and the host has no firewall, so the router is the
+  only protection. The page loads Leaflet from cdnjs and map tiles from
+  OpenStreetMap, so the browser needs internet access.
+
 **Rules for the Pixels:**
 
 - **Never clear the outbox early.** Free Up Space removes a file from the other
