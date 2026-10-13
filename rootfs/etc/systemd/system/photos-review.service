@@ -1,0 +1,20 @@
+[Unit]
+Description=Photo date review page
+RequiresMountsFor=/var/srv/data
+After=var-srv-data.mount
+
+[Service]
+# Optional overrides, such as PHOTOS_REVIEW_BIND. The file doesn't have to exist.
+EnvironmentFile=-/etc/homelab/photos-review.env
+ExecStart=/usr/bin/photos-review
+# Thumbnail cache, rebuilt on demand. systemd creates and owns the directory.
+CacheDirectory=photos-review
+Restart=on-failure
+# Only the photo tree is writable. Everything else is read-only to the service.
+ProtectSystem=strict
+ReadWritePaths=/var/srv/data/photos
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -20,6 +20,9 @@ updates.
 | `rootfs/` | Files copied into the image: SSH policy, authorized keys, data disk mount, greenboot checks, upgrade schedule |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
+| `rootfs/usr/bin/photos-ingest` | Files dated photos from `inbox/` into the archive and outbox |
+| `rootfs/usr/bin/photos-review` | Web page for dating inbox photos and videos, and writing their EXIF |
+| `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
 
 ## Image contents
 
@@ -61,9 +64,10 @@ only put data here that's safe to share.
 │   └── code-view/          # generated Forgejo checkouts, exported one-way
 └── photos/                 # archive laid out like Google Photos, plus two staging folders
     ├── YYYY/MM/            # permanent archive, sorted by capture date
-    ├── inbox/              # uploads from the phone, processed by photos-ingest
+    ├── inbox/              # uploads from the phone, dated in photos-review, then ingested
     ├── outbox/             # hard links to new files, synced to the Pixels
-    └── manifest            # SHA-256 of each archived file, for duplicate checks
+    ├── manifest            # original and archived SHA-256 of each file, for duplicate checks
+    └── .review             # which inbox files have been dated, and their hashes
 ```
 
 - **Documents** sync both ways with Google account A, so you can edit them in
@@ -160,28 +164,52 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
 1. **Upload from the phone.** Run FolderSync on the phone. It uploads new photos
    and videos to `photos/inbox/` over Samba, then deletes each one from the
    phone after it uploads.
-2. **Ingest on the server.** Run `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do.
-3. **Pull the batch onto the Pixels.** Turn on each Pixel and charge it. Run its
+2. **Date the new files.** Open the review page at `http://<server>:8765` on
+   the homelab network. It lists the files that need a date: WhatsApp, WeChat
+   and any other file without a camera date. For each one, set the date, time and
+   time zone offset, and optionally pin a location on the map. Save it. Camera
+   originals aren't listed, since they already have their dates.
+3. **Ingest on the server.** Run `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do.
+4. **Pull the batch onto the Pixels.** Turn on each Pixel and charge it. Run its
    FolderSync profile, which copies the outbox from the server into a folder that
    Google Photos backs up. Google Photos then uploads the new files to its account.
-4. **Free up space on one Pixel.** Once both Pixels show the batch as backed up,
+5. **Free up space on one Pixel.** Once both Pixels show the batch as backed up,
    use Google Photos' **Free Up Space** on either one. The FolderSync profile
    removes the deleted files from the outbox, and from the other Pixel the next
    time it runs.
 
+**What the review page does.** When you save a date, it writes the date, time
+zone offset and any location into the file's EXIF with ExifTool, so Google Photos
+sees the right date after upload. Videos get their date in UTC, as the format
+requires. It also records the file in `photos/.review`, which lets
+`photos-ingest` know the file has been dated. If the file changes after review,
+it's listed again.
+
+It warns, without blocking the save, if the date you choose is later than the
+date in a WhatsApp or WeChat filename. Those dates mark when the file was saved or
+received, which is the latest the photo could have been taken.
+
+Thumbnails are generated for photos, including HEIC. Videos show a placeholder.
+
 **What `photos-ingest` does.** For each file in `inbox/`:
 
 - Files that aren't photos or videos are left alone.
-- A file whose content (SHA-256) is already in the library is removed from the
-  inbox. The library copy is checked on disk before the inbox copy is removed.
-- Any other file is moved into `YYYY/MM/`, using its EXIF capture date,
-  and falls back to its modification time if the date is missing. A name clash
-  keeps both files, with a short hash added to the new name.
+- A file is filed only if it's a camera original (it has a camera make and
+  capture date), or it's been reviewed and is unchanged since. Anything else is
+  listed as needing a date and stays in `inbox/`.
+- A file whose original content has already been archived is removed from the
+  inbox. Duplicates are detected from the content as it arrived, so a WhatsApp
+  re-forward is caught even after it has been dated. The archived copy is
+  checked on disk before the inbox copy is removed.
+- Any other file is moved into `YYYY/MM/`, using its EXIF capture date. A file
+  with no usable date stays in `inbox/`. A name clash keeps both files, with a
+  short hash added to the new name.
 - A hard link to the file is placed in `outbox/`.
 - Files modified in the last minute are skipped, in case the upload is still
   running.
 
-The script takes a lock, so two runs can't overlap.
+The script and the review page share a lock, so a save and an ingest run can't
+overlap.
 
 **Rules for the Pixels:**
 
@@ -495,6 +523,11 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
 - **The photo workflow isn't configured yet.** It still needs a Samba share for
   `photos/inbox/` and `photos/outbox/`, FolderSync profiles on the phone and on
   each Pixel, and the directories created on the data disk.
+- **The review page hasn't run on the server.** It's been tested with stub tools
+  on a Mac. On the server, check that ExifTool reads and writes dates, that
+  ImageMagick and `heif-convert` make HEIC thumbnails, and that video dates land
+  where Google Photos expects. Test with one file of each type before a real batch.
+- **The review page has no login.** It's meant for the homelab network only.
 - **Drive changes are polled.** Edits made in Drive or the mobile app are picked
   up by a 15-minute timer. Google Drive's Changes API could report them within
   about a minute, with a cheap check that starts a sync only when something

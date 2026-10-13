@@ -24,6 +24,9 @@ RUN dnf install -y \
         sudo \
         jq \
         perl-Image-ExifTool \
+        python3 \
+        ImageMagick \
+        libheif-tools \
         e2fsprogs \
         smartmontools \
         nvme-cli \
@@ -66,8 +69,8 @@ RUN useradd -m -G wheel shiva
 # Repo-managed files: SSH policy, authorized keys, and the data disk mount.
 COPY rootfs/ /
 
-# Enabled after the COPY, because the unit file comes from rootfs/.
-RUN systemctl enable var-srv-data.mount
+# Enabled after the COPY, because these unit files come from rootfs/.
+RUN systemctl enable var-srv-data.mount photos-review.service
 
 # Fail the build if the image is not a valid bootc image.
 RUN bootc container lint

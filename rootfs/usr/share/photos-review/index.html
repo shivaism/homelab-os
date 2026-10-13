@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo dates</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+  :root { color-scheme: light dark; --gap: 16px; }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; }
+  header { padding: 12px var(--gap); border-bottom: 1px solid #8884; }
+  header h1 { font-size: 18px; margin: 0; }
+  main { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.2fr); gap: var(--gap); padding: var(--gap); }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  #list { display: grid; gap: 10px; align-content: start; }
+  .card { display: grid; grid-template-columns: 96px 1fr; gap: 10px; padding: 8px; border: 1px solid #8884; border-radius: 8px; cursor: pointer; }
+  .card.selected { border-color: #3b82f6; box-shadow: 0 0 0 2px #3b82f655; }
+  .card.saved { opacity: .5; }
+  .thumb { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; background: #8882; display: grid; place-items: center; font-size: 12px; color: #888; }
+  .meta { font-size: 13px; color: #888; word-break: break-all; }
+  .meta strong { color: inherit; font-size: 14px; }
+  #editor { border: 1px solid #8884; border-radius: 8px; padding: var(--gap); position: sticky; top: var(--gap); align-self: start; }
+  #editor .preview { max-width: 100%; max-height: 260px; display: block; margin: 0 auto 12px; border-radius: 6px; }
+  label { display: block; margin: 10px 0 4px; font-weight: 600; font-size: 13px; }
+  input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; width: 100%; box-sizing: border-box; }
+  .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  #map { height: 240px; border-radius: 8px; margin-top: 8px; }
+  .buttons { display: flex; gap: 8px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid #8886; background: transparent; cursor: pointer; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { font-size: 14px; min-height: 1.4em; }
+  #status.error { color: #dc2626; }
+  #status.warn { color: #b45309; }
+  #status.ok { color: #15803d; }
+  .empty { color: #888; padding: 20px 0; }
+</style>
+</head>
+<body>
+<header><h1>Photo dates</h1></header>
+<main>
+  <section>
+    <div id="list"></div>
+    <p id="empty" class="empty" hidden>Nothing needs a date right now.</p>
+  </section>
+
+  <section id="editor" hidden>
+    <img id="preview" class="preview" alt="">
+    <div class="meta" id="file"></div>
+
+    <label>Date taken</label>
+    <div class="row">
+      <input type="date" id="date">
+      <input type="time" id="time" step="1">
+      <input type="text" id="offset" placeholder="+07:00" pattern="[+-]\d{2}:\d{2}">
+    </div>
+    <div class="meta" id="offset-help">Time zone offset from UTC, for example +07:00 for WIB or +08:00 for China.</div>
+
+    <label>Location (optional)</label>
+    <div class="row">
+      <input type="text" id="lat" placeholder="Latitude">
+      <input type="text" id="lon" placeholder="Longitude">
+      <button type="button" id="clear-loc">Clear</button>
+    </div>
+    <div id="map"></div>
+    <div class="meta">Click the map to set a location.</div>
+
+    <div class="buttons">
+      <button type="button" class="primary" id="save">Save date</button>
+      <span id="status"></span>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let items = [];
+  let current = null;
+  let marker = null;
+
+  // Map: one shared map for whichever file is selected.
+  const map = L.map('map').setView([0, 0], 2);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors',
+  }).addTo(map);
+  map.on('click', (e) => setLocation(e.latlng.lat, e.latlng.lng));
+
+  function setLocation(lat, lon) {
+    $('lat').value = lat.toFixed(6);
+    $('lon').value = lon.toFixed(6);
+    if (marker) marker.setLatLng([lat, lon]);
+    else marker = L.marker([lat, lon]).addTo(map);
+  }
+
+  function clearLocation() {
+    $('lat').value = '';
+    $('lon').value = '';
+    if (marker) { map.removeLayer(marker); marker = null; }
+  }
+
+  // Default the offset to this browser's time zone, so it's right for where you are.
+  function browserOffset() {
+    const mins = -new Date().getTimezoneOffset();
+    const sign = mins >= 0 ? '+' : '-';
+    const abs = Math.abs(mins);
+    return `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
+  }
+
+  function setStatus(text, kind) {
+    const s = $('status');
+    s.textContent = text;
+    s.className = kind || '';
+  }
+
+  function formatSize(bytes) {
+    if (bytes > 1e6) return (bytes / 1e6).toFixed(1) + ' MB';
+    return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
+  }
+
+  function render() {
+    const list = $('list');
+    list.innerHTML = '';
+    $('empty').hidden = items.length > 0;
+    for (const item of items) {
+      const card = document.createElement('div');
+      card.className = 'card' + (current && current.name === item.name ? ' selected' : '');
+      card.dataset.name = item.name;
+
+      const thumb = document.createElement(item.thumb ? 'img' : 'div');
+      thumb.className = 'thumb';
+      if (item.thumb) { thumb.src = item.thumb; thumb.alt = ''; thumb.loading = 'lazy'; }
+      else thumb.textContent = 'video';
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.innerHTML = `<strong></strong><br>${formatSize(item.size)}${item.hint ? '<br>' + item.hint : ''}${item.has_gps ? '<br>has location' : ''}`;
+      meta.querySelector('strong').textContent = item.name;
+
+      card.append(thumb, meta);
+      card.addEventListener('click', () => select(item));
+      list.append(card);
+    }
+  }
+
+  function select(item) {
+    current = item;
+    $('editor').hidden = false;
+    const preview = $('preview');
+    if (item.thumb) { preview.src = item.thumb; preview.hidden = false; }
+    else preview.hidden = true;
+    $('file').textContent = item.name;
+    $('date').value = '';
+    $('time').value = '';
+    $('offset').value = browserOffset();
+    clearLocation();
+    setStatus('');
+    $('save').disabled = false;
+    render();
+  }
+
+  async function loadPending() {
+    const res = await fetch('/api/pending');
+    items = await res.json();
+    if (current && !items.some((i) => i.name === current.name)) {
+      current = null;
+      $('editor').hidden = true;
+    }
+    render();
+  }
+
+  $('save').addEventListener('click', async () => {
+    if (!current) return;
+    const date = $('date').value;
+    const time = $('time').value || '00:00';
+    const offset = $('offset').value.trim();
+    if (!date) return setStatus('Choose a date.', 'error');
+    if (!/^[+-]\d{2}:\d{2}$/.test(offset)) return setStatus('Time zone must look like +07:00.', 'error');
+
+    const body = { name: current.name, date, time, offset };
+    if ($('lat').value.trim() !== '' || $('lon').value.trim() !== '') {
+      body.lat = Number($('lat').value);
+      body.lon = Number($('lon').value);
+    }
+
+    $('save').disabled = true;
+    setStatus('Saving…');
+    try {
+      const res = await fetch('/api/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Save failed');
+      const saved = current.name;
+      setStatus(data.warning ? 'Saved. ' + data.warning : 'Saved. It will be filed on the next ingest.', data.warning ? 'warn' : 'ok');
+      await loadPending();
+      if (!items.some((i) => i.name === saved)) $('editor').hidden = true;
+    } catch (err) {
+      setStatus(err.message, 'error');
+    } finally {
+      $('save').disabled = false;
+    }
+  });
+
+  $('clear-loc').addEventListener('click', clearLocation);
+  $('lat').addEventListener('change', syncMarkerFromInputs);
+  $('lon').addEventListener('change', syncMarkerFromInputs);
+  function syncMarkerFromInputs() {
+    const lat = Number($('lat').value), lon = Number($('lon').value);
+    if ($('lat').value && $('lon').value && !Number.isNaN(lat) && !Number.isNaN(lon)) {
+      setLocation(lat, lon);
+      map.setView([lat, lon], 13);
+    }
+  }
+
+  loadPending();
+  setInterval(loadPending, 30000);
+})();
+</script>
+</body>
+</html>

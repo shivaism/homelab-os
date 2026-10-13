@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+# Web page for dating photos and videos before photos-ingest files them.
+#
+# Lists the files in photos/inbox/ that need a date, shows thumbnails, and writes
+# the date, time zone and optional location into each file with ExifTool. Every
+# save is recorded in photos/.review, which photos-ingest reads.
+#
+# Served on the homelab VLAN only, with no login.
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote
+
+ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/photos"))
+INBOX = ROOT / "inbox"
+REVIEW = ROOT / ".review"
+LOCK = ROOT / ".ingest.lock"
+STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review"))
+CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE", "/var/cache/photos-review"))
+BIND = os.environ.get("PHOTOS_REVIEW_BIND", "0.0.0.0")
+PORT = int(os.environ.get("PHOTOS_REVIEW_PORT", "8765"))
+
+MEDIA_RE = re.compile(r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$", re.IGNORECASE)
+VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp)$", re.IGNORECASE)
+HEIC_RE = re.compile(r"\.(heic|heif)$", re.IGNORECASE)
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
+OFFSET_RE = re.compile(r"^[+-]\d{2}:\d{2}$")
+# WhatsApp: the date the file was saved or received, not taken.
+WA_RE = re.compile(r"^(IMG|VID)-(\d{4})(\d{2})(\d{2})-WA\d+", re.IGNORECASE)
+# WeChat: epoch milliseconds, when WeChat created the file.
+WECHAT_RE = re.compile(r"^mmexport(\d{13})", re.IGNORECASE)
+MAX_BODY = 10_000
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inbox_file(name):
+    """Return the path of a media file in inbox/, or raise BadRequest."""
+    if not name or "/" in name or "\\" in name or "\x00" in name or name in (".", ".."):
+        raise BadRequest("bad file name")
+    if not MEDIA_RE.search(name):
+        raise BadRequest("not a photo or video")
+    path = INBOX / name
+    if not path.is_file() or path.resolve().parent != INBOX.resolve():
+        raise BadRequest("not in inbox")
+    return path
+
+
+def read_review():
+    entries = {}
+    if REVIEW.exists():
+        for line in REVIEW.read_text().splitlines():
+            parts = line.split("  ", 2)
+            if len(parts) == 3:
+                reviewed, original, name = parts
+                entries[reviewed] = (original, name)
+    return entries
+
+
+def read_exif(path):
+    out = subprocess.run(
+        ["exiftool", "-j", "-Make", "-DateTimeOriginal", "-CreateDate",
+         "-GPSLatitude", "-GPSLongitude", str(path)],
+        capture_output=True, text=True,
+    )
+    try:
+        return json.loads(out.stdout)[0]
+    except (ValueError, IndexError):
+        return {}
+
+
+def is_camera_original(meta):
+    return bool(meta.get("Make")) and bool(meta.get("DateTimeOriginal"))
+
+
+def filename_hint(name):
+    """Return (description, UTC datetime or date) for a WhatsApp or WeChat name."""
+    m = WA_RE.search(name)
+    if m:
+        d = dt.date(int(m.group(2)), int(m.group(3)), int(m.group(4)))
+        return f"saved/received {d.isoformat()}", d
+    m = WECHAT_RE.search(name)
+    if m:
+        ms = int(m.group(1))
+        t = dt.datetime.fromtimestamp(ms / 1000, tz=dt.timezone.utc)
+        return f"created {t:%Y-%m-%d %H:%M} UTC", t
+    return None, None
+
+
+def pending():
+    reviewed = read_review()
+    items = []
+    for path in sorted(INBOX.iterdir()):
+        if not path.is_file() or not MEDIA_RE.search(path.name):
+            continue
+        sha = sha256(path)
+        if sha in reviewed:
+            continue  # reviewed and unchanged: photos-ingest will file it
+        meta = read_exif(path)
+        if is_camera_original(meta):
+            continue  # trusted: photos-ingest will file it
+        hint, _ = filename_hint(path.name)
+        items.append({
+            "name": path.name,
+            "kind": "video" if VIDEO_RE.search(path.name) else "photo",
+            "size": path.stat().st_size,
+            "hint": hint,
+            "has_gps": meta.get("GPSLatitude") is not None,
+            "thumb": None if VIDEO_RE.search(path.name) else f"/thumb/{path.name}",
+        })
+    return items
+
+
+def thumbnail(name):
+    """Return JPEG bytes for a photo's thumbnail, or None if it can't be made."""
+    if VIDEO_RE.search(name):
+        return None
+    path = inbox_file(name)
+    stat = path.stat()
+    key = hashlib.sha256(f"{name}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()
+    cached = CACHE / f"{key}.jpg"
+    if cached.exists():
+        return cached.read_bytes()
+
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = path
+        if HEIC_RE.search(name):
+            # ImageMagick can't always read HEIC, so convert it to JPEG first.
+            src = Path(tmp) / "source.jpg"
+            subprocess.run(["heif-convert", "-q", "90", str(path), str(src)],
+                           check=True, capture_output=True)
+        subprocess.run(
+            ["magick", f"{src}[0]", "-auto-orient", "-thumbnail", "800x800>",
+             "-quality", "80", str(cached)],
+            check=True, capture_output=True,
+        )
+    return cached.read_bytes()
+
+
+def warning_for(name, local, utc_instant):
+    """Warn if the chosen date is later than the date in a WhatsApp or WeChat name."""
+    _, bound = filename_hint(name)
+    if bound is None:
+        return None
+    # Check datetime first: a datetime is also a date, so the other order is wrong.
+    if isinstance(bound, dt.datetime):
+        if utc_instant > bound:
+            return "chosen time is after this file was created by WeChat"
+    elif local.date() > bound:
+        return f"chosen date is after {bound.isoformat()}, when this was saved or received"
+    return None
+
+
+def write_metadata(path, local, offset, lat, lon, is_video):
+    if is_video:
+        # Video dates are stored in UTC.
+        stamp_dt = local.astimezone(dt.timezone.utc)
+        stamp = stamp_dt.strftime("%Y:%m:%d %H:%M:%S")
+        args = [f"-CreateDate={stamp}", f"-MediaCreateDate={stamp}",
+                f"-TrackCreateDate={stamp}"]
+    else:
+        stamp = local.strftime("%Y:%m:%d %H:%M:%S")
+        args = [f"-DateTimeOriginal={stamp}", f"-CreateDate={stamp}",
+                f"-OffsetTimeOriginal={offset}", f"-OffsetTime={offset}"]
+    if lat is not None and lon is not None:
+        args += [f"-GPSLatitude={abs(lat)}", f"-GPSLatitudeRef={'N' if lat >= 0 else 'S'}",
+                 f"-GPSLongitude={abs(lon)}", f"-GPSLongitudeRef={'E' if lon >= 0 else 'W'}"]
+    subprocess.run(["exiftool", "-overwrite_original", "-q", *args, str(path)],
+                   check=True, capture_output=True)
+
+
+def record_review(name, reviewed_sha, original_sha):
+    lines = []
+    if REVIEW.exists():
+        for line in REVIEW.read_text().splitlines():
+            parts = line.split("  ", 2)
+            if len(parts) == 3 and parts[2] != name:
+                lines.append(line)
+    lines.append(f"{reviewed_sha}  {original_sha}  {name}")
+    tmp = REVIEW.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n")
+    os.replace(tmp, REVIEW)
+
+
+def parse_number(value, low, high, label):
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise BadRequest(f"{label} must be a number")
+    if not low <= number <= high:
+        raise BadRequest(f"{label} is out of range")
+    return number
+
+
+def save(body):
+    if not isinstance(body, dict):
+        raise BadRequest("expected a JSON object")
+    name = body.get("name", "")
+    date_s = body.get("date", "")
+    time_s = body.get("time", "")
+    offset = body.get("offset", "")
+
+    if not DATE_RE.match(date_s):
+        raise BadRequest("date must be YYYY-MM-DD")
+    if not TIME_RE.match(time_s):
+        raise BadRequest("time must be HH:MM or HH:MM:SS")
+    if not OFFSET_RE.match(offset):
+        raise BadRequest("time zone must look like +07:00")
+    if len(time_s) == 5:
+        time_s += ":00"
+    try:
+        local = dt.datetime.fromisoformat(f"{date_s}T{time_s}{offset}")
+    except ValueError:
+        raise BadRequest("that date and time don't exist")
+    lat = parse_number(body.get("lat"), -90, 90, "latitude")
+    lon = parse_number(body.get("lon"), -180, 180, "longitude")
+
+    path = inbox_file(name)
+    is_video = bool(VIDEO_RE.search(name))
+
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # wait for any ingest run to finish
+        current = sha256(path)
+        original = read_review().get(current, (current, None))[0]
+        write_metadata(path, local, offset, lat, lon, is_video)
+        new_sha = sha256(path)
+        record_review(name, new_sha, original)
+
+    warning = warning_for(name, local, local.astimezone(dt.timezone.utc))
+    return {"ok": True, "sha": new_sha, "warning": warning}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "photos-review"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def _send(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status, obj):
+        self._send(status, json.dumps(obj).encode(), "application/json")
+
+    def do_GET(self):
+        path = unquote(self.path.split("?", 1)[0])
+        if path in ("/", "/index.html"):
+            return self._send(HTTPStatus.OK, (STATIC / "index.html").read_bytes(),
+                              "text/html; charset=utf-8")
+        if path == "/api/pending":
+            return self._json(HTTPStatus.OK, pending())
+        if path.startswith("/thumb/"):
+            try:
+                data = thumbnail(path[len("/thumb/"):])
+            except (BadRequest, subprocess.CalledProcessError):
+                data = None
+            if data is None:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            return self._send(HTTPStatus.OK, data, "image/jpeg")
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self):
+        if self.path != "/api/save":
+            return self.send_error(HTTPStatus.NOT_FOUND)
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length > MAX_BODY:
+            return self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+            result = save(body)
+        except BadRequest as exc:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except (ValueError, TypeError):
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+        except subprocess.CalledProcessError as exc:
+            sys.stderr.write(f"exiftool or thumbnail failed: {exc.stderr!r}\n")
+            return self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                              {"error": "could not write metadata"})
+        self._json(HTTPStatus.OK, result)
+
+
+def main():
+    server = ThreadingHTTPServer((BIND, PORT), Handler)
+    print(f"photos-review listening on {BIND}:{PORT}", file=sys.stderr)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
