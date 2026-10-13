@@ -35,6 +35,106 @@ Never commit passwords, tokens, private keys, or real hostnames or IP addresses
 to this repo. Keep any local files that hold passwords or private keys outside
 the repo.
 
+## Storage and backups
+
+> **Status: planned.** This describes the target layout. The tmpfiles rules,
+> the data-directory unit, and the backup jobs aren't in the repo yet.
+
+Data falls into three areas, by where it lives and how it's protected.
+
+| Location | What | Backup |
+|---|---|---|
+| `/var/srv/data/` (SATA SSD) | Service state, documents, photos, dumps | See below |
+| `/var/lib/secrets/` (NVMe, root only) | Keys, encrypted credentials, tool configs | Restic |
+| Container images, caches, rclone bisync state | Rebuildable | None |
+
+### Data disk: `/var/srv/data`
+
+The data disk is mounted by `var-srv-data.mount`, and it's shared over Samba, so
+only put data here that's safe to share.
+
+```
+/var/srv/data/
+├── services/<name>/        # live state for each service
+├── documents/              # bisync with Google account A, mirrored to account B
+│   └── code-view/          # generated Forgejo checkouts, exported one-way
+├── media/photos/           # local only, backed up by Google Photos on your phone
+└── exports/                # generated, used as staging for backups
+    ├── db-dumps/           # sqlite3 .backup output
+    └── forgejo-dump/       # forgejo dump output: repos, database and config
+```
+
+- **Documents** sync both ways with Google account A, so you can edit them in
+  Drive Web or the mobile app. Account B is a read-only mirror.
+- **`code-view`** holds plain-file checkouts of each Forgejo repo. It's exported
+  from Git, so edits made in Drive are overwritten on the next export.
+- **Photos** are local only. The Google Photos app on your phone is the backup.
+
+### Secrets: `/var/lib/secrets/`
+
+One flat directory, owned by root with mode `0700`, outside the shared data disk.
+
+```
+/var/lib/secrets/
+├── ssh_host_ed25519_key(.pub)   # linked from /etc/ssh
+├── id_ed25519_homelab(.pub)     # the server's outbound key, for the routers
+├── credential.secret            # systemd-creds host key, linked from /var/lib/systemd
+├── rclone.conf                  # Google OAuth tokens, read via RCLONE_CONFIG
+├── restic_password              # read via RESTIC_PASSWORD_FILE
+└── *.cred                       # systemd-creds encrypted values, one per secret
+```
+
+The symlinks are created at boot by a tmpfiles rule. The real files stay in
+`/var/lib/secrets/`, so backups always capture the actual keys, not links.
+
+### Backups
+
+Restic runs nightly and backs up:
+
+- `services/`, excluding caches, and excluding Forgejo's live repositories
+  (the Forgejo dump covers them in a consistent form)
+- `exports/db-dumps/` and `exports/forgejo-dump/`
+- `/var/lib/secrets/`
+
+Each service writes its consistent copy before the backup runs. Vaultwarden uses
+`sqlite3 .backup`, and Forgejo uses `forgejo dump`. Restic never backs up a live
+database file.
+
+| Target | Method |
+|---|---|
+| Google account B, `Snapshots/` folder | Restic, nightly |
+| External drive | `restic copy`, run only when the drive is mounted |
+
+Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
+weekly.
+
+Documents aren't in restic. Their protection is the two-way sync, Drive's
+version history, and the mirror in account B.
+
+Photos, container images and the rclone bisync cache aren't backed up.
+
+### Recovery
+
+Keep these on paper, in a safe, away from the server:
+
+- The restic repository password
+- The Vaultwarden master password
+- The 2FA recovery codes for each account (Google, the domain registrar, the DNS provider)
+
+Keep an encrypted copy of the restic repository on an external drive, separate
+from the server. Keep your Vaultwarden vault synced to at least one device, and
+check that it includes the `credential.secret` attachment and the plaintext secret values.
+
+A rebuild goes in this order:
+
+1. Install the image, then mount the data disk.
+2. Restore `/var/lib/secrets/` from restic, using the password from paper.
+3. Restore the service data and dumps. Restore Vaultwarden first, if you use it.
+4. Start the services. The restored `.cred` files decrypt without re-entering values.
+
+Test a restore into a scratch directory every few months, including
+`credential.secret` and one database.
+
 ## Fresh installation
 
 These steps assume an Intel J6412 with a 256 GB NVMe for the OS and a 2 TB SATA
