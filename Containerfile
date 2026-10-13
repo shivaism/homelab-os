@@ -7,7 +7,7 @@ FROM quay.io/fedora/fedora-bootc:44
 # Backup: restic, rclone, sqlite (for consistent sqlite3 .backup dumps)
 # Time: chrony (TLS certificates and TOTP codes depend on an accurate clock)
 # Admin: sudo (for the shiva account)
-# Data: jq
+# Data: jq, perl-Image-ExifTool (reads capture dates for photos-ingest)
 # Storage: e2fsprogs, smartmontools, nvme-cli
 # Sharing: samba, samba-client
 # Remote access: openssh-server
@@ -23,6 +23,7 @@ RUN dnf install -y \
         chrony \
         sudo \
         jq \
+        perl-Image-ExifTool \
         e2fsprogs \
         smartmontools \
         nvme-cli \

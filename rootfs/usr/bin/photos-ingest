@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Ingests photos and videos uploaded from the phone.
+#
+#   inbox/    new uploads (FolderSync writes here)
+#   library/  permanent archive, sorted into YYYY/MM/
+#   outbox/   hard links to newly added files, synced to the Pixels
+#   manifest  one line per library file: "<sha256>  <path relative to library/>"
+#
+# Each file in inbox/ is either a duplicate of a library file (removed from the
+# inbox), or moved into library/ and linked into outbox/.
+#
+# Usage: photos-ingest [--dry-run]
+set -euo pipefail
+
+root="${PHOTOS_ROOT:-/var/srv/data/photos}"
+inbox="$root/inbox"
+library="$root/library"
+outbox="$root/outbox"
+manifest="$root/manifest"
+dry_run=false
+[ "${1:-}" = "--dry-run" ] && dry_run=true
+
+# Logs go to stderr, so they never mix with values captured by $(...).
+log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
+
+# Run a command, or only log it in dry-run mode.
+run() {
+    if $dry_run; then
+        log "dry-run: $*"
+    else
+        "$@"
+    fi
+}
+
+# Record a library file in the manifest. Never written in dry-run mode.
+record() {
+    $dry_run || printf '%s  %s\n' "$1" "$2" >> "$manifest"
+}
+
+# Only one ingest at a time.
+mkdir -p "$root"
+exec 9>"$root/.ingest.lock"
+flock -n 9 || { log "another ingest is running; exiting"; exit 0; }
+
+mkdir -p "$inbox" "$library" "$outbox"
+touch "$manifest"
+
+media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$'
+
+# Print the library-relative path of the file with this hash, if one exists
+# on disk. A manifest line alone isn't enough: the file must still be there.
+existing_copy() {
+    local hash="$1" rel
+    rel="$(awk -v h="$hash" '$1 == h { print $2; exit }' "$manifest")"
+    [ -n "$rel" ] && [ -f "$library/$rel" ] && printf '%s' "$rel"
+}
+
+# Print YYYY/MM for a file, from its EXIF capture date. Falls back to the
+# file's modification time, and says so in the log.
+folder_for() {
+    local f="$1" d=""
+    if command -v exiftool >/dev/null 2>&1; then
+        d="$(exiftool -s3 -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "$f" 2>/dev/null | head -n1 || true)"
+    fi
+    if [[ ! "$d" =~ ^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$ ]]; then
+        log "no usable capture date for $(basename "$f"); using file time"
+        d="$(date -r "$f" +%Y/%m)"
+    fi
+    printf '%s' "$d"
+}
+
+added=0
+dupes=0
+skipped=0
+
+while IFS= read -r -d '' f; do
+    name="$(basename "$f")"
+    lower="${name,,}"
+
+    # Only photos and videos. Anything else is left alone.
+    if [[ ! "$lower" =~ $media_re ]]; then
+        log "skip (not a photo or video): $name"
+        skipped=$((skipped + 1))
+        continue
+    fi
+
+    hash="$(sha256sum "$f" | cut -d' ' -f1)"
+
+    # Already in the library: the inbox copy is redundant.
+    if rel="$(existing_copy "$hash")" && [ -n "$rel" ]; then
+        log "duplicate, removing from inbox: $name (already at $rel)"
+        run rm -f -- "$f"
+        dupes=$((dupes + 1))
+        continue
+    fi
+
+    rel_dir="$(folder_for "$f")"
+    dest_dir="$library/$rel_dir"
+    stem="${name%.*}"
+    ext="${name##*.}"
+    dest="$dest_dir/$name"
+
+    # Same name, different content: keep both, with a short hash in the name.
+    if [ -e "$dest" ]; then
+        dest="$dest_dir/${stem}_${hash:0:8}.${ext}"
+    fi
+
+    run mkdir -p -- "$dest_dir"
+    run mv -n -- "$f" "$dest"
+
+    # Only record the file once it's safely in the library.
+    if ! $dry_run && [ -f "$dest" ]; then
+        record "$hash" "${dest#"$library"/}"
+
+        out="$outbox/$(basename "$dest")"
+        [ -e "$out" ] && out="$outbox/$(basename "${dest%.*}")_${hash:0:8}.${ext}"
+        run ln -- "$dest" "$out"
+    fi
+
+    log "added: $name -> ${dest#"$root"/}"
+    added=$((added + 1))
+done < <(find "$inbox" -type f -mmin +1 -print0)
+
+log "done: added=$added duplicates_removed=$dupes skipped=$skipped"

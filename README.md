@@ -59,7 +59,11 @@ only put data here that's safe to share.
 │   └── dumps/              # consistent copies of databases, overwritten each night
 ├── documents/              # two-way sync with Google account A, backed up by restic
 │   └── code-view/          # generated Forgejo checkouts, exported one-way
-└── photos/                 # local only, backed up by Google Photos on your phone
+└── photos/                 # phone uploads, archive and Pixel staging (see Photos)
+    ├── inbox/              # uploads from the phone, processed by photos-ingest
+    ├── library/YYYY/MM/    # permanent archive, sorted by capture date
+    ├── outbox/             # hard links to new files, synced to the Pixels
+    └── manifest            # SHA-256 of each library file, for duplicate checks
 ```
 
 - **Documents** sync both ways with Google account A, so you can edit them in
@@ -74,7 +78,7 @@ only put data here that's safe to share.
     schedule, so it wouldn't trigger a sync.
 - **`code-view`** holds plain-file checkouts of each Forgejo repo. It's exported
   from Git, so edits made in Drive are overwritten on the next export.
-- **Photos** are local only. The Google Photos app on your phone is the backup.
+- **Photos** follow the flow described in [Photos](#photos) below.
 
 ### Secrets: `/var/lib/secrets/`
 
@@ -132,7 +136,72 @@ weekly.
 Because documents are in restic, a file deleted in Drive or on the server can be
 restored from an earlier snapshot, even after Drive's trash is emptied.
 
-Photos, container images and the rclone bisync cache aren't backed up.
+Container images and the rclone bisync cache aren't backed up. The photo library
+isn't in restic either. It's protected by the Pixels' Google Photos backups and
+by the library itself, as described under [Photos](#photos).
+
+### Photos
+
+The phone is the only camera, and the Pixels are the Google Photos backup. The
+server is the hub between them, and the library on the server is the permanent
+archive.
+
+```
+Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos/library (permanent)
+                                                  └─► photos/outbox (hard links)
+                                                          │  Syncthing, two-way
+                                                  ┌───────┴───────┐
+                                                Pixel A         Pixel B
+                                              (Account A)     (Account B)
+```
+
+**The steps, all manual:**
+
+1. **Upload from the phone.** Run FolderSync on the phone. It uploads new photos
+   and videos to `photos/inbox/` over Samba, then deletes each one from the
+   phone after it uploads.
+2. **Ingest on the server.** Run `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do.
+3. **Back up on the Pixels.** Turn on each Pixel and charge it. Google Photos uploads the new files to its account.
+4. **Free up space on one Pixel.** Once both Pixels show the batch as backed up,
+   use Google Photos' **Free Up Space** on either one. The outbox syncs that
+   deletion to both Pixels, and clears the outbox.
+
+**What `photos-ingest` does.** For each file in `inbox/`:
+
+- Files that aren't photos or videos are left alone.
+- A file whose content (SHA-256) is already in the library is removed from the
+  inbox. The library copy is checked on disk before the inbox copy is removed.
+- Any other file is moved into `library/YYYY/MM/`, using its EXIF capture date,
+  and falls back to its modification time if the date is missing. A name clash
+  keeps both files, with a short hash added to the new name.
+- A hard link to the file is placed in `outbox/`.
+- Files modified in the last minute are skipped, in case the upload is still
+  running.
+
+The script takes a lock, so two runs can't overlap.
+
+**Rules for the Pixels:**
+
+- **Never clear the outbox early.** Free Up Space removes a file from the other
+  Pixel as well, so run it only after both Pixels have backed up the batch.
+  Syncthing's sync isn't enough. The Google Photos backup is what counts.
+- **Keep nothing on the phones after upload.** FolderSync removes files from the
+  phone once they're on the server.
+- **Check the counts.** Before you clear the outbox, check that both Pixels show
+  the same number of files as the outbox.
+- **Keep the Pixels on a restricted network.** The Pixel XL no longer gets
+  security updates, so keep it away from your general devices.
+
+**If something goes missing.** The library is the safety net. If a Pixel missed
+a batch, hard-link those files from `library/` into `outbox/` again. Syncthing
+sends them out, and the Pixel backs them up.
+
+**Checking the Google Photos copy.** Google's API no longer lets rclone or other
+tools read your full library, so this check is manual. Every few months, export
+your library from [Google Takeout](https://takeout.google.com), and compare it
+with `library/` by file name, date and size. Copy anything missing into place:
+from the export into `library/`, or from `library/` into `outbox/` if the
+Pixels need it.
 
 ### Recovery
 
@@ -152,6 +221,10 @@ A rebuild goes in this order:
 2. Restore `/var/lib/secrets/` from restic, using the password from paper.
 3. Restore the service data and dumps. Restore Vaultwarden first, if you use it.
 4. Start the services. The restored `.cred` files decrypt without re-entering values.
+
+The photo library isn't in restic. If the server is lost, rebuild `photos/library/`
+from Google Takeout, which holds everything the Pixels have backed up. Anything
+still on the phone or in Google Photos on the Pixels is also a source.
 
 Test a restore into a scratch directory every few months, including
 `credential.secret` and one database.
@@ -416,6 +489,9 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
 - **No service definitions yet.** Caddy, Vaultwarden and the other services are
   still to be added as quadlets.
 - **No backups yet.** A restic service and timer are still to be added.
+- **The photo workflow isn't configured yet.** It still needs a Samba share for
+  `photos/inbox/`, a FolderSync profile on the phone, Syncthing on the server and
+  both Pixels, and the directories created on the data disk.
 - **Drive changes are polled.** Edits made in Drive or the mobile app are picked
   up by a 15-minute timer. Google Drive's Changes API could report them within
   about a minute, with a cheap check that starts a sync only when something
