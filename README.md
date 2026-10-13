@@ -44,7 +44,7 @@ Data falls into three areas, by where it lives and how it's protected.
 
 | Location | What | Backup |
 |---|---|---|
-| `/var/srv/data/` (SATA SSD) | Service state, documents, photos, dumps | See below |
+| `/var/srv/data/` (SATA SSD) | Service state and dumps, documents, photos | See below |
 | `/var/lib/secrets/` (NVMe, root only) | Keys, encrypted credentials, tool configs | Restic |
 | Container images, caches, rclone bisync state | Rebuildable | None |
 
@@ -56,12 +56,10 @@ only put data here that's safe to share.
 ```
 /var/srv/data/
 ├── services/<name>/        # live state for each service
+│   └── dumps/              # consistent copies of databases, overwritten each night
 ├── documents/              # bisync with Google account A, mirrored to account B
 │   └── code-view/          # generated Forgejo checkouts, exported one-way
-├── media/photos/           # local only, backed up by Google Photos on your phone
-└── exports/                # generated, used as staging for backups
-    ├── db-dumps/           # sqlite3 .backup output
-    └── forgejo-dump/       # forgejo dump output: repos, database and config
+└── media/photos/           # local only, backed up by Google Photos on your phone
 ```
 
 - **Documents** sync both ways with Google account A, so you can edit them in
@@ -89,16 +87,29 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
-Restic runs nightly and backs up:
+Restic runs nightly and backs up two paths:
 
-- `services/`, excluding caches, and excluding Forgejo's live repositories
-  (the Forgejo dump covers them in a consistent form)
-- `exports/db-dumps/` and `exports/forgejo-dump/`
-- `/var/lib/secrets/`
+```bash
+restic backup /var/srv/data/services /var/lib/secrets \
+  --exclude-caches --exclude-file /etc/homelab/restic-excludes
+```
 
-Each service writes its consistent copy before the backup runs. Vaultwarden uses
-`sqlite3 .backup`, and Forgejo uses `forgejo dump`. Restic never backs up a live
-database file.
+- **`services/`** includes each service's `dumps/` directory, and skips
+  directories that contain a `CACHEDIR.TAG` file. Those directories hold caches.
+- **`/var/lib/secrets/`** holds the keys and encrypted values, and it's backed up
+  in full.
+- **`/etc/homelab/restic-excludes`** lists any other paths to skip, one pattern per
+  line. It lives in `rootfs/etc/homelab/` in the repo. It's empty until you need it.
+
+Each database service writes a consistent copy into `dumps/` before the backup
+runs. Vaultwarden uses `sqlite3 .backup`. Forgejo uses `forgejo dump` with
+`--skip-repository`, which writes the database and configuration, and leaves the
+repositories out of the dump. Restic never backs up a live database file.
+
+Forgejo's repositories are backed up as live files. Restic deduplicates them,
+so each night stores only the changes. The risk is a repository copied while a
+push is writing to it. For a light-traffic server, that's unlikely. If it
+matters, pause Forgejo for a few seconds before the backup runs.
 
 | Target | Method |
 |---|---|
