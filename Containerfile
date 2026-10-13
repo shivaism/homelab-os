@@ -5,7 +5,6 @@ FROM quay.io/fedora/fedora-bootc:44
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
 # Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.
 # Backup: restic, rclone
-# Secrets: age (sops is installed separately below, from the upstream release)
 # Data: jq, yq
 # Storage: e2fsprogs, smartmontools, nvme-cli
 # Sharing: samba, samba-client
@@ -17,7 +16,6 @@ RUN dnf install -y \
         cockpit-podman \
         restic \
         rclone \
-        age \
         jq \
         yq \
         e2fsprogs \
@@ -39,15 +37,6 @@ RUN dnf install -y \
         greenboot \
         greenboot-default-health-checks \
     && dnf clean all
-
-# sops from the upstream release, pinned and verified against its SHA-256 before install.
-# Bump both values together when upgrading.
-ARG SOPS_VERSION=v3.13.3
-ARG SOPS_SHA256=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
-RUN curl -fsSLo /tmp/sops "https://github.com/getsops/sops/releases/download/${SOPS_VERSION}/sops-${SOPS_VERSION}.linux.amd64" \
-    && echo "${SOPS_SHA256}  /tmp/sops" | sha256sum -c - \
-    && install -m 0755 /tmp/sops /usr/bin/sops \
-    && rm -f /tmp/sops
 
 # No host firewall. Filtering happens on the router in front of the VLAN.
 # Masking (not just disabling) stops firewalld from starting even if a package pulls it in.

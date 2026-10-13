@@ -18,13 +18,8 @@ updates.
 |---|---|
 | `Containerfile` | The OS: base image, packages, services, users |
 | `rootfs/` | Files copied into the image: SSH policy, authorized keys, data disk mount, greenboot checks, upgrade schedule |
-| `renovate.json` | Renovate config: tracks the Fedora release and the sops pin |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
-| `.github/workflows/automerge-sops.yml` | Merges clean sops upgrade PRs after their build passes |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
-| `scripts/bump-sops.sh` | Updates the pinned sops version and checksum together |
-| `scripts/renovate-post-upgrade.sh` | Renovate's post-upgrade hook. Runs `bump-sops.sh` for sops only |
-| `scripts/automerge-sops.sh` | The checks and merge behind `automerge-sops.yml` |
 
 ## Image contents
 
@@ -225,71 +220,43 @@ the server, so you've seen both work.
 
 ## Repo maintenance
 
-### Renovate
+### Keeping the image current
 
-Renovate opens pull requests for three things:
+Nothing updates automatically except the weekly rebuild. Each rebuild installs
+the latest Fedora packages, so packages stay current without any changes here.
+Check these by hand:
 
-- **sops.** A new sops release gets a PR 7 days after it was published, so a
-  fresh release has time to be flagged. The PR updates `SOPS_VERSION` and
-  `SOPS_SHA256` together.
-- **Fedora.** A PR appears when Fedora marks a release stable in
-  [`releases.json`](https://fedoraproject.org/releases.json). Pre-release tags
-  such as `45 Beta` are ignored.
-- **GitHub Actions.** Updates to actions and their SHA pins.
+| What | When | How |
+|---|---|---|
+| Fedora release | Each April and October | Check [`releases.json`](https://fedoraproject.org/releases.json) for a new stable release |
+| GitHub Actions pins | Every few months | See below |
+| Fedora packages | Automatic | Weekly rebuild, plus a merge when you change something |
 
-Renovate also keeps the Dependency Dashboard issue up to date. Check it now and
-then.
+### Update the Fedora base image
 
-**sops PRs merge themselves.** The `automerge-sops` workflow merges a sops PR
-once its build passes, but only if all of these hold:
+Fedora releases roughly every six months. Move to a new release when the
+previous one is near end-of-life, or when you want its newer packages.
 
-- Renovate opened it, from a `renovate/` branch, and it isn't a draft.
-- It changes only `Containerfile`, and only the two `ARG SOPS_*` lines.
-- The new SHA-256 matches the checksum published with that release.
-- The head commit is the one that passed the build.
-
-Merging publishes a new `:stable` image. The server picks it up at the next
-weekly upgrade. If a sops PR fails any check, its workflow run fails and the PR
-stays open. Look at the run log, then fix it by hand or close the PR.
-
-**Fedora and Actions PRs are never merged automatically.** For each one:
-
-1. Read the diff. A Fedora major release is a bigger change than a package
-   update, so check the build log for renamed or removed packages.
-2. Wait for the `build` check to pass. Pull request builds never publish.
-3. Merge it. The merge to `main` publishes a new `:stable` image.
-
-A Fedora PR can fail to build if `releases.json` lists a release before its
-`fedora-bootc` tag appears on quay.io. It stays open until the tag is published.
-
-### Update sops manually
-
-```bash
-scripts/bump-sops.sh              # use the latest release
-scripts/bump-sops.sh v3.13.4      # or a specific version
-```
-
-The script updates `SOPS_VERSION` and `SOPS_SHA256` together and checks the
-binary against the release's published checksum. Review the diff, then commit
-both lines in the same commit.
-
-### Update Fedora base image
-
-Renovate opens this PR when Fedora marks a release stable (see
-[Renovate](#renovate)). To move by hand instead:
-
-1. Check the [Fedora release schedule](https://fedoraproject.org/wiki/Releases)
-   and pick the release to move to. Stay on a currently supported release.
+1. Check [`releases.json`](https://fedoraproject.org/releases.json) for the
+   latest **stable** release. A beta appears as `45 Beta`. Quay.io publishes
+   tags such as `45` before they're stable, so don't pin one until it's listed.
 2. Change the `FROM` line in `Containerfile`.
-3. Open a PR and wait for the build to pass. Check the build logs for package
+3. Open a PR and wait for the build to pass. Check the build log for package
    names that changed between releases.
 4. Merge. Then upgrade the server with `sudo bootc upgrade` and reboot.
 
 Test the new release on a pull request before you move the server to it.
 
-Renovate only proposes stable releases, and `releases.json` is the source of
-truth. quay.io publishes tags such as `45` and `46` before they're stable, so
-don't pin one until `releases.json` lists it as a stable release.
+### Update GitHub Actions
+
+The actions are pinned to commit SHAs, with the version in a comment. To update
+one, find the commit for the new tag, then change both the SHA and the comment:
+
+```bash
+gh api repos/actions/checkout/commits/v7 --jq .sha
+```
+
+Don't replace a SHA pin with a tag. Tags can move, and a SHA can't.
 
 ### Weekly rebuild
 
@@ -312,10 +279,6 @@ Scripts in `scripts/image-fingerprint.sh` define what's covered. The excluded
 paths are listed at the top of that file. The server applies new images in its
 weekly upgrade (see [Automatic upgrades](#automatic-upgrades)).
 
-### Update GitHub Actions
-
-Renovate proposes updates to the actions, including the SHA pins. Review them
-the same way as other Renovate PRs. Don't replace a SHA pin with a tag.
 
 ### Upgrade to a new image
 
