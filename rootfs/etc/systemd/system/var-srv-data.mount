@@ -1,5 +1,9 @@
 [Unit]
 Description=Data SSD for service and document storage
+# Check the filesystem before mounting. systemd only adds this automatically for
+# /etc/fstab entries, not for mount units like this one.
+Requires=systemd-fsck@dev-disk-by\x2dlabel-data.service
+After=systemd-fsck@dev-disk-by\x2dlabel-data.service
 
 [Mount]
 # Mounted by filesystem label. The label is set once, during the install,
