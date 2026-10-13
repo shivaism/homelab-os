@@ -57,13 +57,13 @@ only put data here that's safe to share.
 /var/srv/data/
 ├── services/<name>/        # live state for each service
 │   └── dumps/              # consistent copies of databases, overwritten each night
-├── documents/              # bisync with Google account A, mirrored to account B
+├── documents/              # two-way sync with Google account A, backed up by restic
 │   └── code-view/          # generated Forgejo checkouts, exported one-way
-└── media/photos/           # local only, backed up by Google Photos on your phone
+└── photos/                 # local only, backed up by Google Photos on your phone
 ```
 
 - **Documents** sync both ways with Google account A, so you can edit them in
-  Drive Web or the mobile app. Account B is a read-only mirror.
+  Drive Web or the mobile app. Account B holds the restic snapshots.
 - **`code-view`** holds plain-file checkouts of each Forgejo repo. It's exported
   from Git, so edits made in Drive are overwritten on the next export.
 - **Photos** are local only. The Google Photos app on your phone is the backup.
@@ -90,12 +90,14 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 Restic runs nightly and backs up two paths:
 
 ```bash
-restic backup /var/srv/data/services /var/lib/secrets \
+restic backup /var/srv/data/services /var/srv/data/documents /var/lib/secrets \
   --exclude-caches --exclude-file /etc/homelab/restic-excludes
 ```
 
 - **`services/`** includes each service's `dumps/` directory, and skips
   directories that contain a `CACHEDIR.TAG` file. Those directories hold caches.
+- **`documents/`** is backed up in full, except `code-view/`, which is generated
+  from Git. The exclude file lists `/var/srv/data/documents/code-view`.
 - **`/var/lib/secrets/`** holds the keys and encrypted values, and it's backed up
   in full.
 - **`/etc/homelab/restic-excludes`** lists any other paths to skip, one pattern per
@@ -119,8 +121,8 @@ matters, pause Forgejo for a few seconds before the backup runs.
 Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
 weekly.
 
-Documents aren't in restic. Their protection is the two-way sync, Drive's
-version history, and the mirror in account B.
+Because documents are in restic, a file deleted in Drive or on the server can be
+restored from an earlier snapshot, even after Drive's trash is emptied.
 
 Photos, container images and the rclone bisync cache aren't backed up.
 
