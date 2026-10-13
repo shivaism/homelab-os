@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ingests photos and videos uploaded from the phone.
 #
-#   inbox/    new uploads (FolderSync writes here)
+#   inbox/    new uploads (FolderSync writes here). Only top-level files are read.
 #   YYYY/MM/  the permanent archive, laid out like the Google Photos tree
 #   outbox/   hard links to newly added files, synced to the Pixels
 #   manifest  one line per archived file: "<original sha256>  <archived sha256>  <path>"
@@ -9,15 +9,22 @@
 #             written by photos-review when you save a date in the web page
 #
 # A file in inbox/ is ingested only if it's:
-#   - a camera original (it has a camera make and a capture date), or
+#   - a camera original (it names a device maker or model, and has a capture date), or
 #   - reviewed in photos-review, and unchanged since the review.
 # Anything else stays in inbox/ and is listed as needing a date.
 #
 # Each ingested file is either a duplicate of an archived file (removed from the
 # inbox), or moved into YYYY/MM/ and linked into outbox/.
 #
-# Usage: photos-ingest [--dry-run]
+# Usage: sudo photos-ingest [--dry-run]
 set -euo pipefail
+
+# Run as the photos user. When started with sudo, switch to it, so files sent by
+# other people are never parsed or written as root.
+if [ "$(id -u)" -eq 0 ]; then
+    exec runuser -u photos -- "$0" "$@"
+fi
+umask 0002
 
 root="${PHOTOS_ROOT:-/var/srv/data/photos}"
 inbox="$root/inbox"
@@ -39,7 +46,7 @@ run() {
     fi
 }
 
-# Only one ingest at a time.
+# Only one ingest at a time. photos-review takes the same lock when it saves.
 mkdir -p "$root"
 exec 9>"$root/.ingest.lock"
 flock -n 9 || { log "another ingest is running; exiting"; exit 0; }
@@ -63,22 +70,28 @@ reviewed_original() {
     awk -v h="$1" '$1 == h { print $2; exit }' "$review"
 }
 
-# True if the file came from a camera: it has a make and a capture date.
-is_camera_original() {
-    exiftool -j -Make -DateTimeOriginal "$1" 2>/dev/null \
-        | jq -e '.[0].Make != null and .[0].DateTimeOriginal != null' >/dev/null 2>&1
+# Read every tag this script needs in one ExifTool call, as JSON. Dates come
+# back formatted as YYYY/MM. Videos keep their date in CreateDate or
+# MediaCreateDate, and Android videos name the device in AndroidManufacturer.
+read_meta() {
+    exiftool -j -d '%Y/%m' -Make -Model -AndroidManufacturer -AndroidModel \
+        -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null || echo '[{}]'
 }
 
-# Print YYYY/MM from the capture date. Fails if there's no usable date, so the
-# file is held rather than filed under a guessed month.
-folder_for() {
-    local d=""
-    d="$(exiftool -s3 -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null | head -n1 || true)"
-    if [[ "$d" =~ ^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$ ]]; then
-        printf '%s' "$d"
-    else
-        return 1
-    fi
+# True if the file came from a camera: it names a device maker or model.
+is_camera() {
+    jq -e '.[0] | [.Make, .Model, .AndroidManufacturer, .AndroidModel]
+           | map(select(. != null and (tostring) != "")) | length > 0' \
+        >/dev/null 2>&1 <<<"$1"
+}
+
+# Print YYYY/MM from the first usable capture date. Prints nothing if there's
+# none, so the file is held rather than filed under a guessed month.
+folder_from() {
+    jq -r '.[0] | [.DateTimeOriginal, .CreateDate, .MediaCreateDate]
+           | map(select(. != null) | tostring)
+           | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$")))
+           | first // empty' <<<"$1" 2>/dev/null || true
 }
 
 added=0
@@ -98,11 +111,12 @@ while IFS= read -r -d '' f; do
     fi
 
     sha="$(sha256sum "$f" | cut -d' ' -f1)"
+    meta="$(read_meta "$f")"
 
     # The original hash is the content as it arrived, before any review edits.
     if orig="$(reviewed_original "$sha")" && [ -n "$orig" ]; then
         :
-    elif is_camera_original "$f"; then
+    elif is_camera "$meta"; then
         orig="$sha"
     else
         log "needs a date (open photos-review): $name"
@@ -118,7 +132,8 @@ while IFS= read -r -d '' f; do
         continue
     fi
 
-    if ! rel_dir="$(folder_for "$f")"; then
+    rel_dir="$(folder_from "$meta")"
+    if [ -z "$rel_dir" ]; then
         log "no usable capture date, held: $name"
         held=$((held + 1))
         continue
@@ -137,17 +152,42 @@ while IFS= read -r -d '' f; do
     run mkdir -p -- "$dest_dir"
     run mv -n -- "$f" "$dest"
 
-    # Only record the file once it's safely in the archive.
-    if ! $dry_run && [ -f "$dest" ]; then
-        printf '%s  %s  %s\n' "$orig" "$sha" "${dest#"$root"/}" >> "$manifest"
-
-        out="$outbox/$(basename "$dest")"
-        [ -e "$out" ] && out="$outbox/$(basename "${dest%.*}")_${sha:0:8}.${ext}"
-        run ln -- "$dest" "$out"
+    if $dry_run; then
+        log "would add: $name -> ${dest#"$root"/}"
+        added=$((added + 1))
+        continue
     fi
+
+    # Only record the file once it has really moved. mv -n refuses to overwrite,
+    # so a file that appeared at $dest meanwhile leaves the inbox copy in place.
+    if [ -e "$f" ] || [ ! -f "$dest" ]; then
+        log "could not move, left in inbox: $name"
+        held=$((held + 1))
+        continue
+    fi
+
+    printf '%s  %s  %s\n' "$orig" "$sha" "${dest#"$root"/}" >> "$manifest"
+
+    out="$outbox/$(basename "$dest")"
+    [ -e "$out" ] && out="$outbox/$(basename "${dest%.*}")_${sha:0:8}.${ext}"
+    ln -- "$dest" "$out"
 
     log "added: $name -> ${dest#"$root"/}"
     added=$((added + 1))
-done < <(find "$inbox" -type f -mmin +1 -print0)
+done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
+
+# Drop review entries for files that are no longer in the inbox.
+if ! $dry_run; then
+    tmp="$review.tmp"
+    : > "$tmp"
+    while IFS= read -r line; do
+        # Fields are separated by two spaces; the name is everything after the second pair.
+        entry_name="$(printf '%s' "$line" | cut -d' ' -f5-)"
+        if [ -n "$entry_name" ] && [ -e "$inbox/$entry_name" ]; then
+            printf '%s\n' "$line" >> "$tmp"
+        fi
+    done < "$review"
+    mv -f -- "$tmp" "$review"
+fi
 
 log "done: added=$added duplicates_removed=$dupes held=$held skipped=$skipped"

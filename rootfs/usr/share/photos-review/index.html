@@ -4,25 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Photo dates</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"
+      integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+      crossorigin="anonymous" referrerpolicy="no-referrer">
 <style>
   :root { color-scheme: light dark; --gap: 16px; }
   body { font: 15px/1.4 system-ui, sans-serif; margin: 0; }
-  header { padding: 12px var(--gap); border-bottom: 1px solid #8884; }
-  header h1 { font-size: 18px; margin: 0; }
+  header { padding: 12px var(--gap); border-bottom: 1px solid #8884; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
   main { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.2fr); gap: var(--gap); padding: var(--gap); }
   @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
   #list { display: grid; gap: 10px; align-content: start; }
-  .card { display: grid; grid-template-columns: 96px 1fr; gap: 10px; padding: 8px; border: 1px solid #8884; border-radius: 8px; cursor: pointer; }
+  .card { display: grid; grid-template-columns: auto 96px 1fr; gap: 10px; align-items: start; padding: 8px; border: 1px solid #8884; border-radius: 8px; cursor: pointer; }
   .card.selected { border-color: #3b82f6; box-shadow: 0 0 0 2px #3b82f655; }
-  .card.saved { opacity: .5; }
+  .card input[type=checkbox] { width: 18px; height: 18px; margin: 4px 0 0; }
   .thumb { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; background: #8882; display: grid; place-items: center; font-size: 12px; color: #888; }
   .meta { font-size: 13px; color: #888; word-break: break-all; }
   .meta strong { color: inherit; font-size: 14px; }
   #editor { border: 1px solid #8884; border-radius: 8px; padding: var(--gap); position: sticky; top: var(--gap); align-self: start; }
   #editor .preview { max-width: 100%; max-height: 260px; display: block; margin: 0 auto 12px; border-radius: 6px; }
   label { display: block; margin: 10px 0 4px; font-weight: 600; font-size: 13px; }
-  input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; width: 100%; box-sizing: border-box; }
+  input[type=text], input[type=date], input[type=time] { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; width: 100%; box-sizing: border-box; }
   .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
   #map { height: 240px; border-radius: 8px; margin-top: 8px; }
   .buttons { display: flex; gap: 8px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
@@ -37,7 +39,11 @@
 </style>
 </head>
 <body>
-<header><h1>Photo dates</h1></header>
+<header>
+  <h1>Photo dates</h1>
+  <button type="button" id="select-all">Select all</button>
+  <button type="button" id="select-none">Select none</button>
+</header>
 <main>
   <section>
     <div id="list"></div>
@@ -54,7 +60,7 @@
       <input type="time" id="time" step="1">
       <input type="text" id="offset" placeholder="+07:00" pattern="[+-]\d{2}:\d{2}">
     </div>
-    <div class="meta" id="offset-help">Time zone offset from UTC, for example +07:00 for WIB or +08:00 for China.</div>
+    <div class="meta">Time zone offset from UTC, for example +07:00 for WIB, +08:00 for China or +09:00 for Korea. The date, time and offset carry over between files.</div>
 
     <label>Location (optional)</label>
     <div class="row">
@@ -72,13 +78,23 @@
   </section>
 </main>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"
+        integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+        crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
   let items = [];
+  let lastListJson = '';
   let current = null;
+  const checked = new Set();
   let marker = null;
+
+  // Remembered settings. Storage can be unavailable, so every access is guarded.
+  const store = {
+    get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+    set(key, value) { try { localStorage.setItem(key, value); } catch { /* ignore */ } },
+  };
 
   // Map: one shared map for whichever file is selected.
   const map = L.map('map').setView([0, 0], 2);
@@ -101,8 +117,10 @@
     if (marker) { map.removeLayer(marker); marker = null; }
   }
 
-  // Default the offset to this browser's time zone, so it's right for where you are.
-  function browserOffset() {
+  // Default to the last offset used, or this browser's time zone.
+  function defaultOffset() {
+    const saved = store.get('offset');
+    if (saved && /^[+-]\d{2}:\d{2}$/.test(saved)) return saved;
     const mins = -new Date().getTimezoneOffset();
     const sign = mins >= 0 ? '+' : '-';
     const abs = Math.abs(mins);
@@ -120,6 +138,25 @@
     return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
   }
 
+  // Files the Save button will apply to: the ticked ones, or the open one.
+  function targets() {
+    const names = items.map((i) => i.name).filter((n) => checked.has(n));
+    if (names.length) return names;
+    return current ? [current.name] : [];
+  }
+
+  function updateSaveLabel() {
+    const n = targets().length;
+    $('save').textContent = n > 1 ? `Save date to ${n} files` : 'Save date';
+  }
+
+  function placeholder(item) {
+    const div = document.createElement('div');
+    div.className = 'thumb';
+    div.textContent = item.kind === 'video' ? 'video' : 'no preview';
+    return div;
+  }
+
   function render() {
     const list = $('list');
     list.innerHTML = '';
@@ -127,35 +164,52 @@
     for (const item of items) {
       const card = document.createElement('div');
       card.className = 'card' + (current && current.name === item.name ? ' selected' : '');
-      card.dataset.name = item.name;
 
-      const thumb = document.createElement(item.thumb ? 'img' : 'div');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = checked.has(item.name);
+      box.title = 'Include in batch save';
+      box.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (box.checked) checked.add(item.name); else checked.delete(item.name);
+        updateSaveLabel();
+      });
+
+      const thumb = document.createElement('img');
       thumb.className = 'thumb';
-      if (item.thumb) { thumb.src = item.thumb; thumb.alt = ''; thumb.loading = 'lazy'; }
-      else thumb.textContent = 'video';
+      thumb.alt = '';
+      thumb.loading = 'lazy';
+      thumb.src = item.thumb;
+      thumb.addEventListener('error', () => thumb.replaceWith(placeholder(item)));
 
       const meta = document.createElement('div');
       meta.className = 'meta';
-      meta.innerHTML = `<strong></strong><br>${formatSize(item.size)}${item.hint ? '<br>' + item.hint : ''}${item.has_gps ? '<br>has location' : ''}`;
-      meta.querySelector('strong').textContent = item.name;
+      const strong = document.createElement('strong');
+      strong.textContent = item.name;
+      meta.append(strong);
+      for (const line of [formatSize(item.size), item.hint, item.has_gps ? 'has location' : null]) {
+        if (!line) continue;
+        meta.append(document.createElement('br'), document.createTextNode(line));
+      }
 
-      card.append(thumb, meta);
+      card.append(box, thumb, meta);
       card.addEventListener('click', () => select(item));
       list.append(card);
     }
+    updateSaveLabel();
   }
 
   function select(item) {
     current = item;
     $('editor').hidden = false;
     const preview = $('preview');
-    if (item.thumb) { preview.src = item.thumb; preview.hidden = false; }
-    else preview.hidden = true;
+    preview.hidden = false;
+    preview.onerror = () => { preview.hidden = true; };
+    preview.src = item.thumb;
     $('file').textContent = item.name;
-    $('date').value = '';
-    $('time').value = '';
-    $('offset').value = browserOffset();
-    clearLocation();
+    // Keep the date, time and offset from the last file: batches usually share them.
+    if (!$('offset').value) $('offset').value = defaultOffset();
+    if (!$('date').value && store.get('date')) $('date').value = store.get('date');
     setStatus('');
     $('save').disabled = false;
     render();
@@ -163,49 +217,76 @@
 
   async function loadPending() {
     const res = await fetch('/api/pending');
-    items = await res.json();
-    if (current && !items.some((i) => i.name === current.name)) {
+    const text = await res.text();
+    if (text === lastListJson) return;  // unchanged: keep the list, and its thumbnails, as is
+    lastListJson = text;
+    items = JSON.parse(text);
+    const names = new Set(items.map((i) => i.name));
+    for (const n of [...checked]) if (!names.has(n)) checked.delete(n);
+    if (current && !names.has(current.name)) {
       current = null;
       $('editor').hidden = true;
     }
     render();
   }
 
+  async function saveOne(name, body) {
+    const res = await fetch('/api/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, name }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`${name}: ${data.error || 'save failed'}`);
+    return data.warning ? `${name}: ${data.warning}` : null;
+  }
+
   $('save').addEventListener('click', async () => {
-    if (!current) return;
+    const names = targets();
+    if (!names.length) return;
     const date = $('date').value;
-    const time = $('time').value || '00:00';
+    let time = $('time').value;
     const offset = $('offset').value.trim();
     if (!date) return setStatus('Choose a date.', 'error');
     if (!/^[+-]\d{2}:\d{2}$/.test(offset)) return setStatus('Time zone must look like +07:00.', 'error');
+    if (!time) {
+      if (!confirm('No time is set. Save as midnight (00:00)?')) return;
+      time = '00:00';
+    }
 
-    const body = { name: current.name, date, time, offset };
+    const body = { date, time, offset };
     if ($('lat').value.trim() !== '' || $('lon').value.trim() !== '') {
       body.lat = Number($('lat').value);
       body.lon = Number($('lon').value);
     }
+    store.set('offset', offset);
+    store.set('date', date);
 
     $('save').disabled = true;
-    setStatus('Saving…');
-    try {
-      const res = await fetch('/api/save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Save failed');
-      const saved = current.name;
-      setStatus(data.warning ? 'Saved. ' + data.warning : 'Saved. It will be filed on the next ingest.', data.warning ? 'warn' : 'ok');
-      await loadPending();
-      if (!items.some((i) => i.name === saved)) $('editor').hidden = true;
-    } catch (err) {
-      setStatus(err.message, 'error');
-    } finally {
-      $('save').disabled = false;
+    const warnings = [];
+    const errors = [];
+    let done = 0;
+    for (const name of names) {
+      setStatus(`Saving ${done + 1} of ${names.length}…`);
+      try {
+        const warning = await saveOne(name, body);
+        if (warning) warnings.push(warning);
+        checked.delete(name);
+        done += 1;
+      } catch (err) {
+        errors.push(err.message);
+      }
     }
+    if (errors.length) setStatus(`Saved ${done} of ${names.length}. ${errors.join(' ')}`, 'error');
+    else if (warnings.length) setStatus(`Saved ${done}. ${warnings.join(' ')}`, 'warn');
+    else setStatus(`Saved ${done}. They'll be filed on the next ingest.`, 'ok');
+    $('save').disabled = false;
+    lastListJson = '';
+    await loadPending();
   });
 
+  $('select-all').addEventListener('click', () => { items.forEach((i) => checked.add(i.name)); render(); });
+  $('select-none').addEventListener('click', () => { checked.clear(); render(); });
   $('clear-loc').addEventListener('click', clearLocation);
   $('lat').addEventListener('change', syncMarkerFromInputs);
   $('lon').addEventListener('change', syncMarkerFromInputs);
@@ -217,6 +298,7 @@
     }
   }
 
+  $('offset').value = defaultOffset();
   loadPending();
   setInterval(loadPending, 30000);
 })();

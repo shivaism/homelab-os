@@ -5,41 +5,56 @@
 # the date, time zone and optional location into each file with ExifTool. Every
 # save is recorded in photos/.review, which photos-ingest reads.
 #
-# Served on the homelab VLAN only, with no login.
+# Served on the homelab network only, with no login. To limit cross-site abuse
+# without a login, it only answers requests addressed to this server (its IP
+# addresses, its hostname, or names in PHOTOS_REVIEW_HOSTS), and only accepts
+# JSON saves from its own page.
 import datetime as dt
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
-import tempfile
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote, urlsplit
 
 ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/photos"))
 INBOX = ROOT / "inbox"
 REVIEW = ROOT / ".review"
 LOCK = ROOT / ".ingest.lock"
 STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review"))
-CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE", "/var/cache/photos-review"))
+# systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit.
+CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE")
+             or os.environ.get("CACHE_DIRECTORY")
+             or "/var/cache/photos-review")
 BIND = os.environ.get("PHOTOS_REVIEW_BIND", "0.0.0.0")
 PORT = int(os.environ.get("PHOTOS_REVIEW_PORT", "8765"))
+# Extra hostnames this page may be reached by, comma-separated, for example a
+# local DNS name. IP addresses, localhost and the server's hostname always work.
+EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("PHOTOS_REVIEW_HOSTS", "").split(",") if h.strip()}
 
 MEDIA_RE = re.compile(r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$", re.IGNORECASE)
 VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp)$", re.IGNORECASE)
-HEIC_RE = re.compile(r"\.(heic|heif)$", re.IGNORECASE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
 OFFSET_RE = re.compile(r"^[+-]\d{2}:\d{2}$")
+FOLDER_RE = re.compile(r"^(199\d|20\d{2})/(0[1-9]|1[0-2])$")
 # WhatsApp: the date the file was saved or received, not taken.
 WA_RE = re.compile(r"^(IMG|VID)-(\d{4})(\d{2})(\d{2})-WA\d+", re.IGNORECASE)
 # WeChat: epoch milliseconds, when WeChat created the file.
 WECHAT_RE = re.compile(r"^mmexport(\d{13})", re.IGNORECASE)
 MAX_BODY = 10_000
+
+# Must match photos-ingest: a camera original names a device and has a usable date.
+DEVICE_TAGS = ("Make", "Model", "AndroidManufacturer", "AndroidModel")
+DATE_TAGS = ("DateTimeOriginal", "CreateDate", "MediaCreateDate")
 
 
 class BadRequest(ValueError):
@@ -56,7 +71,8 @@ def sha256(path):
 
 def inbox_file(name):
     """Return the path of a media file in inbox/, or raise BadRequest."""
-    if not name or "/" in name or "\\" in name or "\x00" in name or name in (".", ".."):
+    if (not name or "/" in name or "\\" in name or "\x00" in name
+            or name.startswith(".")):
         raise BadRequest("bad file name")
     if not MEDIA_RE.search(name):
         raise BadRequest("not a photo or video")
@@ -78,10 +94,12 @@ def read_review():
 
 
 def read_exif(path):
+    """Read the tags we need in one call. Dates come back formatted as YYYY/MM."""
     out = subprocess.run(
-        ["exiftool", "-j", "-Make", "-DateTimeOriginal", "-CreateDate",
+        ["exiftool", "-j", "-d", "%Y/%m",
+         *[f"-{t}" for t in DEVICE_TAGS + DATE_TAGS],
          "-GPSLatitude", "-GPSLongitude", str(path)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, timeout=60,
     )
     try:
         return json.loads(out.stdout)[0]
@@ -90,7 +108,40 @@ def read_exif(path):
 
 
 def is_camera_original(meta):
-    return bool(meta.get("Make")) and bool(meta.get("DateTimeOriginal"))
+    has_device = any(str(meta.get(t) or "").strip() for t in DEVICE_TAGS)
+    has_date = any(FOLDER_RE.match(str(meta.get(t) or "")) for t in DATE_TAGS)
+    return has_device and has_date
+
+
+# Hashing and ExifTool are slow, and the page polls, so results are cached per
+# file version: the same name, inode, size and modification time.
+_info_cache = {}
+_info_lock = threading.Lock()
+
+
+def file_key(path):
+    st = path.stat()
+    return (path.name, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def file_info(path):
+    """Return (sha256, exif) for a file, cached until the file changes."""
+    key = file_key(path)
+    with _info_lock:
+        hit = _info_cache.get(key)
+    if hit:
+        return hit
+    info = (sha256(path), read_exif(path))
+    with _info_lock:
+        for stale in [k for k in _info_cache if k[0] == path.name]:
+            del _info_cache[stale]
+        _info_cache[key] = info
+    return info
+
+
+def version_tag(path):
+    """A short tag that changes whenever the file changes, for thumbnail URLs."""
+    return hashlib.sha256(repr(file_key(path)).encode()).hexdigest()[:16]
 
 
 def filename_hint(name):
@@ -110,13 +161,15 @@ def filename_hint(name):
 def pending():
     reviewed = read_review()
     items = []
+    present = set()
     for path in sorted(INBOX.iterdir()):
-        if not path.is_file() or not MEDIA_RE.search(path.name):
+        if (not path.is_file() or path.name.startswith(".")
+                or not MEDIA_RE.search(path.name)):
             continue
-        sha = sha256(path)
+        present.add(path.name)
+        sha, meta = file_info(path)
         if sha in reviewed:
             continue  # reviewed and unchanged: photos-ingest will file it
-        meta = read_exif(path)
         if is_camera_original(meta):
             continue  # trusted: photos-ingest will file it
         hint, _ = filename_hint(path.name)
@@ -126,35 +179,36 @@ def pending():
             "size": path.stat().st_size,
             "hint": hint,
             "has_gps": meta.get("GPSLatitude") is not None,
-            "thumb": None if VIDEO_RE.search(path.name) else f"/thumb/{path.name}",
+            "thumb": f"/thumb/{quote(path.name)}?v={version_tag(path)}",
         })
+    # Forget cached results for files that have left the inbox.
+    with _info_lock:
+        for stale in [k for k in _info_cache if k[0] not in present]:
+            del _info_cache[stale]
     return items
 
 
 def thumbnail(name):
-    """Return JPEG bytes for a photo's thumbnail, or None if it can't be made."""
-    if VIDEO_RE.search(name):
-        return None
+    """Return JPEG bytes for a thumbnail, or None if it can't be made."""
     path = inbox_file(name)
-    stat = path.stat()
-    key = hashlib.sha256(f"{name}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()
-    cached = CACHE / f"{key}.jpg"
+    cached = CACHE / f"{version_tag(path)}.jpg"
     if cached.exists():
         return cached.read_bytes()
 
     CACHE.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        src = path
-        if HEIC_RE.search(name):
-            # ImageMagick can't always read HEIC, so convert it to JPEG first.
-            src = Path(tmp) / "source.jpg"
-            subprocess.run(["heif-convert", "-q", "90", str(path), str(src)],
-                           check=True, capture_output=True)
-        subprocess.run(
-            ["magick", f"{src}[0]", "-auto-orient", "-thumbnail", "800x800>",
-             "-quality", "80", str(cached)],
-            check=True, capture_output=True,
-        )
+    tmp = CACHE / f"{version_tag(path)}.tmp.jpg"
+    try:
+        if VIDEO_RE.search(name):
+            # Only works for codecs Fedora's ffmpeg can decode. Others show a placeholder.
+            cmd = ["ffmpegthumbnailer", "-i", str(path), "-o", str(tmp), "-s", "800", "-q", "8"]
+        else:
+            # vipsthumbnail reads JPEG, PNG, WebP and HEIC, and applies the EXIF rotation.
+            cmd = ["vipsthumbnail", str(path), "--size", "800x800", "-o", f"{tmp}[Q=80]"]
+        subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+        os.replace(tmp, cached)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        tmp.unlink(missing_ok=True)
+        return None
     return cached.read_bytes()
 
 
@@ -175,19 +229,19 @@ def warning_for(name, local, utc_instant):
 def write_metadata(path, local, offset, lat, lon, is_video):
     if is_video:
         # Video dates are stored in UTC.
-        stamp_dt = local.astimezone(dt.timezone.utc)
-        stamp = stamp_dt.strftime("%Y:%m:%d %H:%M:%S")
+        stamp = local.astimezone(dt.timezone.utc).strftime("%Y:%m:%d %H:%M:%S")
         args = [f"-CreateDate={stamp}", f"-MediaCreateDate={stamp}",
                 f"-TrackCreateDate={stamp}"]
     else:
         stamp = local.strftime("%Y:%m:%d %H:%M:%S")
         args = [f"-DateTimeOriginal={stamp}", f"-CreateDate={stamp}",
-                f"-OffsetTimeOriginal={offset}", f"-OffsetTime={offset}"]
+                f"-OffsetTimeOriginal={offset}", f"-OffsetTimeDigitized={offset}",
+                f"-OffsetTime={offset}"]
     if lat is not None and lon is not None:
         args += [f"-GPSLatitude={abs(lat)}", f"-GPSLatitudeRef={'N' if lat >= 0 else 'S'}",
                  f"-GPSLongitude={abs(lon)}", f"-GPSLongitudeRef={'E' if lon >= 0 else 'W'}"]
     subprocess.run(["exiftool", "-overwrite_original", "-q", *args, str(path)],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=120)
 
 
 def record_review(name, reviewed_sha, original_sha):
@@ -198,7 +252,7 @@ def record_review(name, reviewed_sha, original_sha):
             if len(parts) == 3 and parts[2] != name:
                 lines.append(line)
     lines.append(f"{reviewed_sha}  {original_sha}  {name}")
-    tmp = REVIEW.with_suffix(".tmp")
+    tmp = REVIEW.with_name(REVIEW.name + ".tmp")
     tmp.write_text("\n".join(lines) + "\n")
     os.replace(tmp, REVIEW)
 
@@ -223,11 +277,11 @@ def save(body):
     time_s = body.get("time", "")
     offset = body.get("offset", "")
 
-    if not DATE_RE.match(date_s):
+    if not isinstance(date_s, str) or not DATE_RE.match(date_s):
         raise BadRequest("date must be YYYY-MM-DD")
-    if not TIME_RE.match(time_s):
+    if not isinstance(time_s, str) or not TIME_RE.match(time_s):
         raise BadRequest("time must be HH:MM or HH:MM:SS")
-    if not OFFSET_RE.match(offset):
+    if not isinstance(offset, str) or not OFFSET_RE.match(offset):
         raise BadRequest("time zone must look like +07:00")
     if len(time_s) == 5:
         time_s += ":00"
@@ -242,16 +296,40 @@ def save(body):
     is_video = bool(VIDEO_RE.search(name))
 
     LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOCK, "w") as lock:
+    with open(LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # wait for any ingest run to finish
-        current = sha256(path)
+        current, _ = file_info(path)
         original = read_review().get(current, (current, None))[0]
         write_metadata(path, local, offset, lat, lon, is_video)
-        new_sha = sha256(path)
+        new_sha, _ = file_info(path)
         record_review(name, new_sha, original)
 
     warning = warning_for(name, local, local.astimezone(dt.timezone.utc))
     return {"ok": True, "sha": new_sha, "warning": warning}
+
+
+def _split_host(value):
+    """Return the hostname part of a Host header value, without the port."""
+    value = (value or "").strip().lower()
+    if value.startswith("["):  # [IPv6]:port
+        return value[1:value.find("]")] if "]" in value else value
+    if value.count(":") == 1:
+        return value.rsplit(":", 1)[0]
+    return value
+
+
+def host_allowed(host_header):
+    """Only answer requests addressed to this server. Blocks DNS rebinding."""
+    host = _split_host(host_header)
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True  # an IP address can't be rebound to another server
+    except ValueError:
+        pass
+    local = {"localhost", socket.gethostname().lower(), socket.getfqdn().lower()}
+    return host in local or host in EXTRA_HOSTS
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -260,19 +338,28 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, status, body, content_type):
+    def _send(self, status, body, content_type, cache="no-store"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
     def _json(self, status, obj):
         self._send(status, json.dumps(obj).encode(), "application/json")
 
+    def _host_ok(self):
+        if host_allowed(self.headers.get("Host")):
+            return True
+        self.send_error(HTTPStatus.FORBIDDEN, "unknown host; add it to PHOTOS_REVIEW_HOSTS")
+        return False
+
     def do_GET(self):
-        path = unquote(self.path.split("?", 1)[0])
+        if not self._host_ok():
+            return
+        path = unquote(urlsplit(self.path).path)
         if path in ("/", "/index.html"):
             return self._send(HTTPStatus.OK, (STATIC / "index.html").read_bytes(),
                               "text/html; charset=utf-8")
@@ -281,16 +368,33 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/thumb/"):
             try:
                 data = thumbnail(path[len("/thumb/"):])
-            except (BadRequest, subprocess.CalledProcessError):
+            except BadRequest:
                 data = None
             if data is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
-            return self._send(HTTPStatus.OK, data, "image/jpeg")
+            # The URL carries a version tag that changes with the file, so the
+            # browser can keep the thumbnail.
+            return self._send(HTTPStatus.OK, data, "image/jpeg",
+                              cache="private, max-age=31536000, immutable")
         self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self):
-        if self.path != "/api/save":
+        if not self._host_ok():
+            return
+        if urlsplit(self.path).path != "/api/save":
             return self.send_error(HTTPStatus.NOT_FOUND)
+
+        # Requiring JSON forces browsers to preflight cross-site requests, which
+        # this server never approves. A form on another site can't send JSON.
+        content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            return self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                              {"error": "send JSON with Content-Type: application/json"})
+        # Browsers send Origin with POSTs. It must be this page's own address.
+        origin = self.headers.get("Origin")
+        if origin and urlsplit(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
+            return self._json(HTTPStatus.FORBIDDEN, {"error": "cross-site request refused"})
+
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length > MAX_BODY:
             return self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
@@ -301,8 +405,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except (ValueError, TypeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
-        except subprocess.CalledProcessError as exc:
-            sys.stderr.write(f"exiftool or thumbnail failed: {exc.stderr!r}\n")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            sys.stderr.write(f"exiftool failed: {getattr(exc, 'stderr', '')!r}\n")
             return self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
                               {"error": "could not write metadata"})
         self._json(HTTPStatus.OK, result)
