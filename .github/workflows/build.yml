@@ -1,10 +1,15 @@
 name: Build bootc OS image
 
 on:
+  # Documentation changes don't affect the image, so they don't trigger a build.
   pull_request:
+    paths-ignore:
+      - "**.md"
   push:
     branches:
       - main
+    paths-ignore:
+      - "**.md"
   # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC). It publishes only
   # when the image contents changed, so the server reboots only when there's
   # something new. The server upgrades two hours later (see schedule.conf).
@@ -59,8 +64,18 @@ jobs:
           tags: homelab-os:candidate
 
       - name: Fingerprint image contents
+        # The per-file list is kept as an artifact, so two builds can be diffed
+        # if their fingerprints differ unexpectedly.
         run: |
-          echo "FINGERPRINT=$(scripts/image-fingerprint.sh homelab-os:candidate)" >> "$GITHUB_ENV"
+          scripts/image-fingerprint.sh --list homelab-os:candidate > "$RUNNER_TEMP/fingerprint-files.txt"
+          echo "FINGERPRINT=$(sha256sum "$RUNNER_TEMP/fingerprint-files.txt" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Upload fingerprint file list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fingerprint-files-${{ env.SHORT_SHA }}
+          path: ${{ runner.temp }}/fingerprint-files.txt
+          retention-days: 14
 
       - name: Decide whether to publish
         id: decide
@@ -71,6 +86,7 @@ jobs:
         run: |
           publish=false
           reason=""
+          label='org.homelab.image-fingerprint'
 
           if [ "$EVENT" = "pull_request" ]; then
             reason="pull requests never publish"
@@ -80,13 +96,19 @@ jobs:
             publish=true
             reason="forced by workflow input"
           else
-            # Read the fingerprint label from the published image. If the image
-            # can't be pulled or has no label, the published value is empty and
-            # we publish. That fails open: a publish is never skipped by mistake.
+            # Read the fingerprint label from the published image. skopeo reads
+            # only the manifest and config. docker pull is a fallback that
+            # downloads the whole image. If neither works, or there's no label,
+            # the published value is empty and we publish. That fails open: a
+            # publish is never skipped by mistake.
             published=""
-            if docker pull -q "$IMAGE:stable" >/dev/null 2>&1; then
-              published="$(docker image inspect --format '{{ index .Config.Labels "org.homelab.image-fingerprint" }}' "$IMAGE:stable" 2>/dev/null || true)"
+            if command -v skopeo >/dev/null 2>&1; then
+              published="$(skopeo inspect --format "{{ index .Labels \"$label\" }}" "docker://$IMAGE:stable" 2>/dev/null || true)"
+            elif docker pull -q "$IMAGE:stable" >/dev/null 2>&1; then
+              published="$(docker image inspect --format "{{ index .Config.Labels \"$label\" }}" "$IMAGE:stable" 2>/dev/null || true)"
             fi
+            # Go templates print "<no value>" for a missing label.
+            [ "$published" = "<no value>" ] && published=""
             if [ -n "$published" ] && [ "$published" = "$FINGERPRINT" ]; then
               reason="image contents unchanged since the published :stable"
             else

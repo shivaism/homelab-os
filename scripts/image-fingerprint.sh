@@ -5,20 +5,48 @@
 # is identical to the published one.
 #
 # Excluded paths hold runtime or build-time noise, not image contents:
-#   /proc /sys /dev /run /tmp      kernel and runtime mounts
-#   /var/cache /var/log /var/tmp   build leftovers
-#   /var/lib/dnf                   dnf history and metadata
-#   RPM database files             the package list below covers what's installed
+#   /proc /sys /dev /run /tmp                kernel and runtime mounts
+#   /etc/hostname /etc/hosts /etc/resolv.conf /.dockerenv
+#                                            injected by Docker into the container
+#                                            that computes the fingerprint
+#   /var/cache /var/log /var/tmp             build leftovers
+#   /var/lib/dnf /usr/lib/sysimage/libdnf5   dnf history, with timestamps
+#   RPM database files                       the package list below covers them
+#   /etc/shadow /etc/shadow-                 hold the day each account was created
 #
-# Usage: scripts/image-fingerprint.sh <image>
+# Usage:
+#   scripts/image-fingerprint.sh <image>          print the fingerprint
+#   scripts/image-fingerprint.sh --list <image>   print the per-file lines it's
+#                                                 built from, to diff two builds
 set -euo pipefail
 
-image="${1:?usage: image-fingerprint.sh <image>}"
+list=false
+if [ "${1:-}" = "--list" ]; then
+    list=true
+    shift
+fi
+image="${1:?usage: image-fingerprint.sh [--list] <image>}"
 
-docker run --rm -i --entrypoint /bin/sh "$image" -s <<'SCRIPT' | sha256sum | cut -d' ' -f1
+lines() {
+    # A fixed hostname and no network keep Docker's injected files stable, and
+    # they're excluded anyway.
+    docker run --rm -i --network none --hostname fingerprint \
+        --entrypoint /bin/sh "$image" -s <<'SCRIPT'
 set -eu
-skip='-path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /var/cache -o -path /var/log -o -path /var/tmp -o -path /var/lib/dnf -o -path /usr/lib/sysimage/rpm -o -path /var/lib/rpm'
+skip='-path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp
+      -o -path /etc/hostname -o -path /etc/hosts -o -path /etc/resolv.conf -o -path /.dockerenv
+      -o -path /var/cache -o -path /var/log -o -path /var/tmp
+      -o -path /var/lib/dnf -o -path /usr/lib/sysimage/libdnf5
+      -o -path /usr/lib/sysimage/rpm -o -path /var/lib/rpm
+      -o -path /etc/shadow -o -path /etc/shadow-'
 find / -xdev \( $skip \) -prune -o -type f -print0 | sort -z | xargs -0 sha256sum
 find / -xdev \( $skip \) -prune -o -type l -printf '%p -> %l\n' | sort
 rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH} %{SIGMD5}\n' | sort
 SCRIPT
+}
+
+if $list; then
+    lines
+else
+    lines | sha256sum | cut -d' ' -f1
+fi
