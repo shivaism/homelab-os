@@ -149,7 +149,7 @@ archive.
 ```
 Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos/YYYY/MM (permanent)
                                                   └─► photos/outbox (hard links)
-                                                          │  Syncthing, two-way
+                                                  FolderSync (two-way, manual)
                                                   ┌───────┴───────┐
                                                 Pixel A         Pixel B
                                               (Account A)     (Account B)
@@ -161,10 +161,13 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
    and videos to `photos/inbox/` over Samba, then deletes each one from the
    phone after it uploads.
 2. **Ingest on the server.** Run `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do.
-3. **Back up on the Pixels.** Turn on each Pixel and charge it. Google Photos uploads the new files to its account.
+3. **Pull the batch onto the Pixels.** Turn on each Pixel and charge it. Run its
+   FolderSync profile, which copies the outbox from the server into a folder that
+   Google Photos backs up. Google Photos then uploads the new files to its account.
 4. **Free up space on one Pixel.** Once both Pixels show the batch as backed up,
-   use Google Photos' **Free Up Space** on either one. The outbox syncs that
-   deletion to both Pixels, and clears the outbox.
+   use Google Photos' **Free Up Space** on either one. The FolderSync profile
+   removes the deleted files from the outbox, and from the other Pixel the next
+   time it runs.
 
 **What `photos-ingest` does.** For each file in `inbox/`:
 
@@ -184,7 +187,7 @@ The script takes a lock, so two runs can't overlap.
 
 - **Never clear the outbox early.** Free Up Space removes a file from the other
   Pixel as well, so run it only after both Pixels have backed up the batch.
-  Syncthing's sync isn't enough. The Google Photos backup is what counts.
+  The sync alone isn't enough. The Google Photos backup is what counts.
 - **Keep nothing on the phones after upload.** FolderSync removes files from the
   phone once they're on the server.
 - **Check the counts.** Before you clear the outbox, check that both Pixels show
@@ -193,8 +196,8 @@ The script takes a lock, so two runs can't overlap.
   security updates, so keep it away from your general devices.
 
 **If something goes missing.** The library is the safety net. If a Pixel missed
-a batch, hard-link those files from `YYYY/MM/` into `outbox/` again. Syncthing
-sends them out, and the Pixel backs them up.
+a batch, hard-link those files from `YYYY/MM/` into `outbox/` again. The next
+FolderSync run sends them to the Pixels, and the Pixel backs them up.
 
 **Checking the Google Photos copy.** Google's API no longer lets rclone or other
 tools read your full library, so this check is manual. Every few months, export
@@ -490,8 +493,8 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
   still to be added as quadlets.
 - **No backups yet.** A restic service and timer are still to be added.
 - **The photo workflow isn't configured yet.** It still needs a Samba share for
-  `photos/inbox/`, a FolderSync profile on the phone, Syncthing on the server and
-  both Pixels, and the directories created on the data disk.
+  `photos/inbox/` and `photos/outbox/`, FolderSync profiles on the phone and on
+  each Pixel, and the directories created on the data disk.
 - **Drive changes are polled.** Edits made in Drive or the mobile app are picked
   up by a 15-minute timer. Google Drive's Changes API could report them within
   about a minute, with a cheap check that starts a sync only when something
