@@ -11,7 +11,7 @@ Type=oneshot
 RemainAfterExit=yes
 # install -d creates missing directories, and resets the owner and mode of
 # existing ones, so this is safe to run on every boot.
-ExecStart=/usr/bin/install -d -m 0755 /var/srv/data/services /var/srv/data/documents
+ExecStart=/usr/bin/install -d -m 0755 /var/srv/data/apps /var/srv/data/documents
 # The setgid bit (2) keeps new files in the photos group, whoever writes them.
 ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/photos /var/srv/data/photos/inbox /var/srv/data/photos/outbox
 

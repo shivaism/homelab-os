@@ -74,13 +74,13 @@ owners. It only runs once the disk is mounted, so it never creates them on the O
 disk by mistake.
 
 Only some directories are shared over Samba: `documents/`, `photos/inbox/` and
-`photos/outbox/`. Never share `services/`, which holds service state and database
+`photos/outbox/`. Never share `apps/`, which holds service state and database
 dumps, including Vaultwarden's. Don't share the `photos/` root either, since it
 holds `manifest` and `.review`, which control what gets filed.
 
 ```
 /var/srv/data/
-├── services/<name>/        # live state for each service
+├── apps/<name>/        # live state for each service
 │   └── dumps/              # consistent copies of databases, overwritten each night
 ├── documents/              # two-way sync with Google account A, backed up by restic
 │   └── code-view/          # generated Forgejo checkouts, exported one-way
@@ -128,11 +128,11 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 Restic runs nightly and backs up three paths:
 
 ```bash
-restic backup /var/srv/data/services /var/srv/data/documents /var/lib/secrets \
+restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/secrets \
   --exclude-caches --exclude-file /etc/homelab/restic-excludes
 ```
 
-- **`services/`** includes each service's `dumps/` directory, and skips
+- **`apps/`** includes each service's `dumps/` directory, and skips
   directories that contain a `CACHEDIR.TAG` file. Those directories hold caches.
 - **`documents/`** is backed up in full, except `code-view/`, which is generated
   from Git. The exclude file lists `/var/srv/data/documents/code-view`.
@@ -396,7 +396,7 @@ sudo systemctl start var-srv-data.mount homelab-data-dirs.service
 
 The image mounts the data disk at `/var/srv/data` on each boot, using the
 `data` label, after an fsck. `homelab-data-dirs.service` then creates
-`services/`, `documents/` and `photos/` (with `inbox/` and `outbox/`, owned by the
+`apps/`, `documents/` and `photos/` (with `inbox/` and `outbox/`, owned by the
 `photos` user). If the disk is missing, the server still boots, and services
 that depend on the data stay down. Check with:
 
