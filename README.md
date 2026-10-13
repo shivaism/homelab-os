@@ -59,11 +59,11 @@ only put data here that's safe to share.
 │   └── dumps/              # consistent copies of databases, overwritten each night
 ├── documents/              # two-way sync with Google account A, backed up by restic
 │   └── code-view/          # generated Forgejo checkouts, exported one-way
-└── photos/                 # phone uploads, archive and Pixel staging (see Photos)
+└── photos/                 # archive laid out like Google Photos, plus two staging folders
+    ├── YYYY/MM/            # permanent archive, sorted by capture date
     ├── inbox/              # uploads from the phone, processed by photos-ingest
-    ├── library/YYYY/MM/    # permanent archive, sorted by capture date
     ├── outbox/             # hard links to new files, synced to the Pixels
-    └── manifest            # SHA-256 of each library file, for duplicate checks
+    └── manifest            # SHA-256 of each archived file, for duplicate checks
 ```
 
 - **Documents** sync both ways with Google account A, so you can edit them in
@@ -147,7 +147,7 @@ server is the hub between them, and the library on the server is the permanent
 archive.
 
 ```
-Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos/library (permanent)
+Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos/YYYY/MM (permanent)
                                                   └─► photos/outbox (hard links)
                                                           │  Syncthing, two-way
                                                   ┌───────┴───────┐
@@ -171,7 +171,7 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
 - Files that aren't photos or videos are left alone.
 - A file whose content (SHA-256) is already in the library is removed from the
   inbox. The library copy is checked on disk before the inbox copy is removed.
-- Any other file is moved into `library/YYYY/MM/`, using its EXIF capture date,
+- Any other file is moved into `YYYY/MM/`, using its EXIF capture date,
   and falls back to its modification time if the date is missing. A name clash
   keeps both files, with a short hash added to the new name.
 - A hard link to the file is placed in `outbox/`.
@@ -193,15 +193,15 @@ The script takes a lock, so two runs can't overlap.
   security updates, so keep it away from your general devices.
 
 **If something goes missing.** The library is the safety net. If a Pixel missed
-a batch, hard-link those files from `library/` into `outbox/` again. Syncthing
+a batch, hard-link those files from `YYYY/MM/` into `outbox/` again. Syncthing
 sends them out, and the Pixel backs them up.
 
 **Checking the Google Photos copy.** Google's API no longer lets rclone or other
 tools read your full library, so this check is manual. Every few months, export
 your library from [Google Takeout](https://takeout.google.com), and compare it
-with `library/` by file name, date and size. Copy anything missing into place:
-from the export into `library/`, or from `library/` into `outbox/` if the
-Pixels need it.
+with `photos/YYYY/MM/` by file name, date and size. Copy anything missing into
+place: from the export into `photos/YYYY/MM/`, or from there into `outbox/` if
+the Pixels need it.
 
 ### Recovery
 
@@ -222,7 +222,7 @@ A rebuild goes in this order:
 3. Restore the service data and dumps. Restore Vaultwarden first, if you use it.
 4. Start the services. The restored `.cred` files decrypt without re-entering values.
 
-The photo library isn't in restic. If the server is lost, rebuild `photos/library/`
+The photo library isn't in restic. If the server is lost, rebuild `photos/YYYY/MM/`
 from Google Takeout, which holds everything the Pixels have backed up. Anything
 still on the phone or in Google Photos on the Pixels is also a source.
 

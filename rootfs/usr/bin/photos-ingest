@@ -2,19 +2,19 @@
 # Ingests photos and videos uploaded from the phone.
 #
 #   inbox/    new uploads (FolderSync writes here)
-#   library/  permanent archive, sorted into YYYY/MM/
+#   YYYY/MM/  the permanent archive, laid out like the Google Photos tree
 #   outbox/   hard links to newly added files, synced to the Pixels
-#   manifest  one line per library file: "<sha256>  <path relative to library/>"
+#   manifest  one line per archived file: "<sha256>  <path relative to the root>"
 #
-# Each file in inbox/ is either a duplicate of a library file (removed from the
-# inbox), or moved into library/ and linked into outbox/.
+# Each file in inbox/ is either a duplicate of an archived file (removed from the
+# inbox), or moved into YYYY/MM/ and linked into outbox/.
 #
 # Usage: photos-ingest [--dry-run]
 set -euo pipefail
 
 root="${PHOTOS_ROOT:-/var/srv/data/photos}"
 inbox="$root/inbox"
-library="$root/library"
+library="$root"   # the archive is the photos root itself: YYYY/MM/
 outbox="$root/outbox"
 manifest="$root/manifest"
 dry_run=false
