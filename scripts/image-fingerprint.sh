@@ -12,6 +12,9 @@
 #   /var/cache /var/log /var/tmp             build leftovers
 #   /var/lib/dnf /usr/lib/sysimage/libdnf5   dnf history, with timestamps
 #   RPM database files                       the package list below covers them
+#                                            (/usr/share/rpm on this image)
+#   /usr/lib/fontconfig/cache                rebuilt with timestamps on every install;
+#                                            the font files themselves are covered
 #   /etc/shadow /etc/shadow-                 hold the day each account was created
 #
 # Usage:
@@ -37,7 +40,8 @@ skip='-path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp
       -o -path /etc/hostname -o -path /etc/hosts -o -path /etc/resolv.conf -o -path /.dockerenv
       -o -path /var/cache -o -path /var/log -o -path /var/tmp
       -o -path /var/lib/dnf -o -path /usr/lib/sysimage/libdnf5
-      -o -path /usr/lib/sysimage/rpm -o -path /var/lib/rpm
+      -o -path /usr/lib/sysimage/rpm -o -path /var/lib/rpm -o -path /usr/share/rpm
+      -o -path /usr/lib/fontconfig/cache
       -o -path /etc/shadow -o -path /etc/shadow-'
 find / -xdev \( $skip \) -prune -o -type f -print0 | sort -z | xargs -0 sha256sum
 find / -xdev \( $skip \) -prune -o -type l -printf '%p -> %l\n' | sort
