@@ -416,6 +416,11 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
 - **No service definitions yet.** Caddy, Vaultwarden and the other services are
   still to be added as quadlets.
 - **No backups yet.** A restic service and timer are still to be added.
+- **Drive changes are polled.** Edits made in Drive or the mobile app are picked
+  up by a 15-minute timer. Google Drive's Changes API could report them within
+  about a minute, with a cheap check that starts a sync only when something
+  changed. Explore this once the basic sync is working, and test it against the
+  account before relying on it.
 
 ## Pre-change checklist
 
