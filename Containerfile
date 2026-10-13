@@ -4,29 +4,35 @@ FROM quay.io/fedora/fedora-bootc:44
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
 # Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.
-# Backup: restic, rclone
-# Data: jq, yq
+# Backup: restic, rclone, sqlite (for consistent sqlite3 .backup dumps)
+# Time: chrony (TLS certificates and TOTP codes depend on an accurate clock)
+# Admin: sudo (for the shiva account)
+# Data: jq
 # Storage: e2fsprogs, smartmontools, nvme-cli
 # Sharing: samba, samba-client
 # Remote access: openssh-server
-# Utilities: git, curl, wget, htop, bind-utils, iputils, iproute, tar, gzip, unzip
+# Hardware: pciutils, usbutils
+# Utilities: git, curl, htop, bind-utils, iputils, iproute, tar, gzip, unzip
 RUN dnf install -y \
         cockpit-ws \
         cockpit-system \
         cockpit-podman \
         restic \
         rclone \
+        sqlite \
+        chrony \
+        sudo \
         jq \
-        yq \
         e2fsprogs \
         smartmontools \
         nvme-cli \
         samba \
         samba-client \
         openssh-server \
+        pciutils \
+        usbutils \
         git \
         curl \
-        wget \
         htop \
         bind-utils \
         iputils \
@@ -45,6 +51,7 @@ RUN systemctl mask firewalld.service
 RUN systemctl enable \
         cockpit.socket \
         sshd.service \
+        chronyd.service \
         smartd.service \
         podman.socket \
         bootc-fetch-apply-updates.timer \
