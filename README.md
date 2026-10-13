@@ -63,7 +63,15 @@ only put data here that's safe to share.
 ```
 
 - **Documents** sync both ways with Google account A, so you can edit them in
-  Drive Web or the mobile app. Account B holds the restic snapshots.
+  Drive Web, the mobile app, or over Samba from your desktop and laptop. Account
+  B holds the restic snapshots.
+  - A change made on the server syncs shortly after the last save. A watcher
+    starts a sync a few seconds after activity stops. Changes made in Drive are
+    picked up by a timer every 15 minutes, since the server can't see them
+    directly.
+  - Syncs don't overlap. A lock file makes a second run wait for the first.
+  - `code-view/` is excluded from the watcher. It's exported on its own
+    schedule, so it wouldn't trigger a sync.
 - **`code-view`** holds plain-file checkouts of each Forgejo repo. It's exported
   from Git, so edits made in Drive are overwritten on the next export.
 - **Photos** are local only. The Google Photos app on your phone is the backup.
