@@ -12,6 +12,8 @@ RemainAfterExit=yes
 # install -d creates missing directories, and resets the owner and mode of
 # existing ones, so this is safe to run on every boot.
 ExecStart=/usr/bin/install -d -m 0755 /var/srv/data/apps /var/srv/data/documents
+# Caddy's certificates and config, owned by its rootless user.
+ExecStart=/usr/bin/install -d -m 0750 -o caddy -g caddy /var/srv/data/apps/caddy /var/srv/data/apps/caddy/data /var/srv/data/apps/caddy/config
 # The setgid bit (2) keeps new files in the photos group, whoever writes them.
 ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/photos /var/srv/data/photos/inbox /var/srv/data/photos/outbox
 

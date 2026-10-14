@@ -79,7 +79,18 @@ RUN systemctl enable \
         greenboot-healthcheck.service \
         var-srv-data.mount \
         homelab-data-dirs.service \
+        homelab-caddy-creds.service \
         photos-review.service
+
+# Rootless containers need a range of subordinate user IDs. useradd normally sets
+# these, but the caddy user is created at boot by sysusers, so its range is listed
+# here. The range sits well away from the ranges useradd gives normal users.
+RUN printf 'caddy:2000000:65536\n' >> /etc/subuid \
+    && printf 'caddy:2000000:65536\n' >> /etc/subgid
+
+# Podman's auto-update also runs for rootless containers. Enabling the user timer
+# globally turns it on for every user, including caddy.
+RUN systemctl --global enable podman-auto-update.timer
 
 # Fail the build if the image is not a valid bootc image.
 RUN bootc container lint

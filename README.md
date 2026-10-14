@@ -606,13 +606,89 @@ one, find the commit for the new tag, then change both the SHA and the comment:
 gh api repos/actions/checkout/commits/v7 --jq .sha
 ```
 
+## Services
+
+### Caddy
+
+Caddy is the reverse proxy for every web service. It runs as a rootless container,
+as the `caddy` user, using our own build with the Cloudflare DNS plugin. It
+gets one wildcard certificate for `*.shiva.co` through a Cloudflare DNS challenge,
+so names don't need to be reachable from the internet to get a certificate.
+
+| Name | Access | Upstream |
+|---|---|---|
+| `code.shiva.co` | Public | Forgejo, `127.0.0.1:3000` |
+| `vault.shiva.co` | VPN and home network only | Vaultwarden, `127.0.0.1:8000` |
+| `home.shiva.co` | VPN and home network only | Homepage, `127.0.0.1:3001` |
+
+Other names under `shiva.co` get the certificate and a 404.
+
+**Setup, once.**
+
+1. **Create a Cloudflare token.** In the Cloudflare dashboard, create an API token
+   with *Zone → DNS → Edit*, limited to the `shiva.co` zone only.
+2. **Encrypt the token on the server.** Read it from the terminal, so it doesn't
+   reach shell history:
+   ```bash
+   sudo install -d -m 0700 /var/lib/secrets
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=cloudflare_token - /var/lib/secrets/cloudflare_token.cred
+   unset TOKEN
+   ```
+3. **Set the allow-list.** Start the preparation service, which creates the
+   allow-list if it's missing, then add your networks:
+   ```bash
+   sudo systemctl start homelab-caddy-creds.service
+   sudo vi /etc/homelab/caddy-allowed.caddyfile
+   ```
+   Until you add your networks, only loopback can reach the VPN-only sites. The
+   file looks like this, with your own ranges in place of the placeholders:
+   ```
+   (home_networks) {
+   	@home remote_ip <homelab-vlan>/24 <vpn-client-subnet>/24
+   }
+   ```
+   Your LAN and VPN ranges live only in this host file, not in the repo.
+4. **Make the image public.** In GitHub, set the `caddy-cloudflare` package to
+   public, as with `homelab-os`, so the server can pull it without a login.
+5. **Set the DNS records.** In Cloudflare, add an `A` record for `code` pointing
+   to your public IP, with the proxy off (DNS only). Don't add public records for
+   `vault` or `home`. Those names should resolve only on your internal DNS, which
+   needs to be set up first (see below).
+6. **Internal DNS.** Point `vault.shiva.co` and `home.shiva.co` to the server's
+   home-network address on your internal resolver. The VPN clients need this too,
+   so they can reach the names over the tunnel.
+7. **Forward the ports.** On your router, forward TCP 80 and 443 to the server.
+   Port 80 redirects to HTTPS, and certificates use DNS, so port 80 is only for
+   redirects.
+8. **Reboot.** The port setting and the user services start at boot.
+
+**Checking it.**
+
+```bash
+sudo systemctl --user -M caddy@ status caddy.service
+curl -sI https://code.shiva.co | head -n 1
+curl -sI https://vault.shiva.co | head -n 1
+```
+
+From the home network or the VPN, `vault` and `home` should answer. From anywhere
+else they should return 403. Until the upstream services exist, the proxied names
+return 502, which is expected.
+
+**Where it lives.** The quadlet is in `/etc/containers/systemd/users/901/`, which
+is the directory for the `caddy` user's UID. The Caddyfile is in
+`/usr/share/homelab/caddy/`. The token and the allow-list are never in the image.
+
+**Updates.** The Caddy container tracks latest, and Podman's daily auto-update
+pulls each new build. A new image that fails to start rolls back to the previous
+one. Check Caddy after an update with the commands above.
+
 ## Known gaps
 
 - **Scheduled rebuilds stop after 60 days without repo activity.** GitHub
   disables scheduled workflows on repos with no commits for 60 days. Re-enable
   the workflow from the Actions tab if that happens, or push a commit.
-- **No service definitions yet.** Caddy, Vaultwarden and the other services are
-  still to be added as quadlets.
+- **Most services aren't defined yet.** Caddy is. Forgejo, Vaultwarden and
+  Homepage still need their quadlets, and their backup dump steps.
 - **No backups yet.** A restic service and timer are still to be added.
 - **The photo workflow isn't configured yet.** It still needs a Samba share for
   `photos/inbox/` and `photos/outbox/` (writing as a member of the `photos` group),

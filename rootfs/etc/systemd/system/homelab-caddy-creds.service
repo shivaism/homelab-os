@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare the Caddy token and allow-list for the rootless caddy user
+After=systemd-sysusers.service
+Before=user@901.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Decrypted by root with the host key, which the caddy user can't read.
+LoadCredentialEncrypted=cloudflare_token:/var/lib/secrets/cloudflare_token.cred
+ExecStart=/usr/libexec/homelab/caddy-prepare
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,50 @@
+# Caddy for the homelab. Certificates come from Let's Encrypt, using a DNS challenge
+# on Cloudflare, so the names don't need to be reachable from the internet.
+#
+# One wildcard certificate covers *.shiva.co. Names don't appear in certificate
+# transparency logs, because each subdomain reuses that certificate.
+
+# Defines the (home_networks) snippet: the networks allowed to reach VPN-only sites.
+# It's host-specific, so it lives in /etc/homelab, not in this repo. Until it's set,
+# only loopback is allowed.
+import /etc/caddy/allowed.caddyfile
+
+# The Cloudflare token, read from a file the root prepare service writes into a
+# RAM-backed directory. It's never stored in this image or in an environment variable.
+(cloudflare_dns) {
+	tls {
+		dns cloudflare {file./run/secrets/cloudflare_token}
+	}
+}
+
+# Anything else under shiva.co gets the same certificate, and a 404.
+*.shiva.co {
+	import cloudflare_dns
+	respond 404
+}
+
+# Public: Forgejo at 127.0.0.1:3000.
+code.shiva.co {
+	import cloudflare_dns
+	reverse_proxy 127.0.0.1:3000
+}
+
+# VPN-only: Vaultwarden at 127.0.0.1:8000.
+vault.shiva.co {
+	import cloudflare_dns
+	import home_networks
+	handle @home {
+		reverse_proxy 127.0.0.1:8000
+	}
+	respond 403
+}
+
+# VPN-only: Homepage at 127.0.0.1:3001.
+home.shiva.co {
+	import cloudflare_dns
+	import home_networks
+	handle @home {
+		reverse_proxy 127.0.0.1:3001
+	}
+	respond 403
+}

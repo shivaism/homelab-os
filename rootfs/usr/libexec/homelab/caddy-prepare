@@ -1,0 +1,22 @@
+#!/bin/bash
+# Runs as root before the rootless caddy user starts. Decrypts the Cloudflare token
+# into a RAM-backed directory the caddy user can read, and makes sure the allow-list
+# exists. Both are needed before Caddy starts.
+set -eu
+
+# The token: copied from the decrypted credential, readable only by caddy.
+install -d -m 0700 -o caddy -g caddy /run/homelab-creds/caddy
+install -m 0400 -o caddy -g caddy \
+    "$CREDENTIALS_DIRECTORY/cloudflare_token" /run/homelab-creds/caddy/cloudflare_token
+
+# The allow-list: host-specific, so it's created here only if missing. The default
+# fails closed, allowing loopback only, until you add your own networks.
+install -d -m 0755 /etc/homelab
+if [ ! -f /etc/homelab/caddy-allowed.caddyfile ]; then
+    cat > /etc/homelab/caddy-allowed.caddyfile <<'EOF'
+(home_networks) {
+	@home remote_ip 127.0.0.1/32
+}
+EOF
+    chmod 0644 /etc/homelab/caddy-allowed.caddyfile
+fi
