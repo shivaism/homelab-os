@@ -53,7 +53,7 @@ SSH key. That's a deliberate choice for convenience. The router keeps port 9090
 private, so keep the sudo password strong. To close it later, bind Cockpit to
 localhost and reach it through `ssh -L 9090:localhost:9090`, or remove it.
 
-## Storage and backups
+## Storage
 
 > **Status: partly planned.** The data disk mount and the directory unit are in
 > the repo. The secrets tmpfiles rules and the backup and sync jobs aren't yet.
@@ -469,7 +469,7 @@ and `allowusers shiva`.
 Test a new login from a second terminal first. Mistakes in this file can lock
 you out. Keep the Fedora live USB for recovery.
 
-## Day-to-day operations
+## Maintenance
 
 ```bash
 bootc status                 # current, staged and rollback deployments
@@ -515,9 +515,7 @@ now, run `sudo bootc upgrade` and then `sudo systemctl reboot`.
 **Before you rely on it,** run one manual upgrade and one `bootc rollback` on
 the server, so you've seen both work.
 
-## Repo maintenance
-
-### Keeping the image current
+### Repo maintenance
 
 Nothing updates automatically except the weekly rebuild. Each rebuild installs
 the latest Fedora packages, so packages stay current without any changes here.
@@ -529,7 +527,7 @@ Check these by hand:
 | GitHub Actions pins | Every few months | See below |
 | Fedora packages | Automatic | Weekly rebuild, plus a merge when you change something |
 
-### Update the Fedora base image
+### Fedora base image
 
 Fedora releases roughly every six months. Move to a new release when the
 previous one is near end-of-life, or when you want its newer packages.
@@ -544,7 +542,7 @@ previous one is near end-of-life, or when you want its newer packages.
 
 Test the new release on a pull request before you move the server to it.
 
-### Update GitHub Actions
+### GitHub Actions
 
 The actions are pinned to commit SHAs, with the version in a comment. To update
 one, find the commit for the new tag, then change both the SHA and the comment:
@@ -584,7 +582,6 @@ it to the exclusions. The server applies new images in its weekly upgrade (see
 
 **Documentation changes don't build.** Pushes and pull requests that only change
 Markdown files skip CI, since they can't change the image.
-
 
 ### Upgrade to a new image
 
@@ -627,7 +624,7 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
   changed. Explore this once the basic sync is working, and test it against the
   account before relying on it.
 
-## Pre-change checklist
+## Checklist
 
 - [ ] No secrets, keys, passwords or real hostnames in the diff (public keys are fine)
 - [ ] Any key change adds or removes exactly the lines you intended
