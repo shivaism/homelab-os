@@ -332,7 +332,7 @@ Test a restore into a scratch directory every few months, including
 These steps assume an Intel J6412 with a 256 GB NVMe for the OS and a 2 TB SATA
 SSD for data. The installer writes only to the NVMe.
 
-No install config file is needed. The image creates the `shiva` user, and its
+No install config file is needed. The image defines the `shiva` user, and its
 SSH keys come from the repo (see [SSH access](#ssh-access)). Make sure every
 device's key is merged before you install, because the server only accepts keys
 that are in the image.

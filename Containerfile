@@ -58,12 +58,10 @@ RUN dnf install -y \
 # Masking (not just disabling) stops firewalld from starting even if a package pulls it in.
 RUN systemctl mask firewalld.service
 
-# Admin user, in wheel for sudo. No password is set in the image.
-# SSH keys come from rootfs/usr/share/homelab/ssh/authorized_keys/ (see the README).
-# The sudo password is set at install time.
-# Service users are defined in rootfs/usr/lib/sysusers.d/ instead, because users
-# added here with useradd may not reach a server whose /etc/shadow has changed.
-RUN useradd -m -G wheel shiva
+# Users are defined in rootfs/usr/lib/sysusers.d/ and created at boot, not here.
+# The admin user, shiva, is in wheel for sudo. No password is set in the image.
+# SSH keys come from rootfs/usr/share/homelab/ssh/authorized_keys/ (see the README),
+# and the sudo password is set at install time.
 
 # Repo-managed files: SSH policy, authorized keys, units, scripts and config.
 COPY rootfs/ /
@@ -91,6 +89,11 @@ RUN printf 'caddy:2000000:65536\n' >> /etc/subuid \
 # Podman's auto-update also runs for rootless containers. Enabling the user timer
 # globally turns it on for every user, including caddy.
 RUN systemctl --global enable podman-auto-update.timer
+
+# Remove build leftovers that lint reports: dnf and cockpit runtime files, logs
+# and caches. None of them belong in the image.
+RUN rm -rf /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos /var/log/dnf5.log \
+    && find /run /tmp -mindepth 1 -delete 2>/dev/null || true
 
 # Fail the build if the image is not a valid bootc image.
 RUN bootc container lint
