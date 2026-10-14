@@ -63,9 +63,13 @@ jobs:
           docker run --rm caddy-cloudflare:candidate caddy list-modules | grep -q 'dns.providers.cloudflare'
           mkdir -p "$RUNNER_TEMP/caddy-etc"
           printf '(home_networks) {\n\t@home remote_ip 127.0.0.1/32\n}\n' > "$RUNNER_TEMP/caddy-etc/allowed.caddyfile"
+          # Caddy reads the token file while validating. This is an obvious placeholder,
+          # not a credential, and it exists only on the runner.
+          printf 'ci-placeholder-not-a-token' > "$RUNNER_TEMP/caddy-etc/cloudflare_token"
           docker run --rm \
             -v "$PWD/rootfs/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             -v "$RUNNER_TEMP/caddy-etc/allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro" \
+            -v "$RUNNER_TEMP/caddy-etc/cloudflare_token:/run/secrets/cloudflare_token:ro" \
             caddy-cloudflare:candidate caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
       - name: Log in to GitHub Container Registry
