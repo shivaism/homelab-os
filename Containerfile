@@ -1,7 +1,8 @@
-# Pinned to a Fedora release so builds don't change underneath us. Move to a new
-# release deliberately (see the README). Don't pin a digest: the weekly rebuild
-# relies on picking up the latest base image for this release.
-FROM quay.io/fedora/fedora-bootc:44
+# Tracks the latest stable Fedora release. A new release is published by the weekly
+# build without review, so the smoke test (scripts/smoke-test.sh) gates each publish,
+# and greenboot rolls the server back if a boot or a required service fails.
+# See the README, "Fedora release tracking", before changing this.
+FROM quay.io/fedora/fedora-bootc:latest
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
 # Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.

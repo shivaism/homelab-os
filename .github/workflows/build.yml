@@ -37,6 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read  # read earlier build artifacts for the package diff
 
     steps:
       - name: Checkout repository
@@ -63,6 +64,11 @@ jobs:
           push: false
           tags: homelab-os:candidate
 
+      - name: Smoke test
+        # A failing check fails the job before anything is published, so a broken
+        # image never reaches the server. Results appear in the job summary.
+        run: scripts/smoke-test.sh homelab-os:candidate
+
       - name: Fingerprint image contents
         # The per-file list is kept as an artifact, so two builds can be diffed
         # if their fingerprints differ unexpectedly.
@@ -76,6 +82,19 @@ jobs:
           name: fingerprint-files-${{ env.SHORT_SHA }}
           path: ${{ runner.temp }}/fingerprint-files.txt
           retention-days: 14
+
+      - name: Package changes since the last main build
+        # Informational. Shows what changed in the installed packages, so a major
+        # version jump is visible in the job summary. It never fails the build.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/package-diff.sh "$RUNNER_TEMP/fingerprint-files.txt" > "$RUNNER_TEMP/package-diff.md" || true
+          {
+            echo "### Package changes"
+            cat "$RUNNER_TEMP/package-diff.md"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Decide whether to publish
         id: decide
@@ -143,3 +162,19 @@ jobs:
             | docker build -t "$IMAGE:stable" -t "$IMAGE:sha-$SHORT_SHA" -
           docker push "$IMAGE:stable"
           docker push "$IMAGE:sha-$SHORT_SHA"
+
+      - name: Notify on publish
+        # Optional. Set the NTFY_TOPIC secret to a hard-to-guess ntfy.sh topic
+        # name, and the phone app for that topic will show each publish. Without
+        # the secret, this step does nothing.
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "NTFY_TOPIC is not set; skipping the notification."
+            exit 0
+          fi
+          curl -fsS -H "Title: homelab-os published" \
+            -d "New :stable image ($SHORT_SHA). The server applies it on Thursday at 04:00 KST." \
+            "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || echo "notification failed"

@@ -498,8 +498,9 @@ journalctl -u bootc-fetch-apply-updates.service -b -1   # the previous run
 ```
 
 **Rollback.** After each boot, greenboot runs health checks. The required checks
-are in `rootfs/etc/greenboot/check/required.d/`, and they currently test `sshd`
-and `cockpit.socket`. If the checks keep failing, greenboot rolls back to the
+are in `rootfs/etc/greenboot/check/required.d/`. They test `sshd`, `cockpit.socket`
+and `chronyd`, and `photos-review` when the data disk is mounted. Each unit gets 60
+seconds to start. If the checks keep failing, greenboot rolls back to the
 previous image. Check the outcome with:
 
 ```bash
@@ -523,24 +524,41 @@ Check these by hand:
 
 | What | When | How |
 |---|---|---|
-| Fedora release | Each April and October | Check [`releases.json`](https://fedoraproject.org/releases.json) for a new stable release |
+| Fedora release | Automatic | The image tracks `latest` (currently the stable 44 release). The smoke test gates each publish. See [Fedora release tracking](#fedora-release-tracking) |
 | GitHub Actions pins | Every few months | See below |
 | Fedora packages | Automatic | Weekly rebuild, plus a merge when you change something |
 
-### Fedora base image
+### Fedora release tracking
 
-Fedora releases roughly every six months. Move to a new release when the
-previous one is near end-of-life, or when you want its newer packages.
+The image's `FROM` line uses `fedora-bootc:latest`, which points to the latest
+stable Fedora release. When Fedora moves to a new release, the weekly build
+starts using it, and publishes it without a PR. Each publish is gated, and a
+server that fails after an upgrade rolls back:
 
-1. Check [`releases.json`](https://fedoraproject.org/releases.json) for the
-   latest **stable** release. A beta appears as `45 Beta`. Quay.io publishes
-   tags such as `45` before they're stable, so don't pin one until it's listed.
-2. Change the `FROM` line in `Containerfile`.
-3. Open a PR and wait for the build to pass. Check the build log for package
-   names that changed between releases.
-4. Merge. Then upgrade the server with `sudo bootc upgrade` and reboot.
+1. **The smoke test** runs against the built image before anything is published.
+   It checks that the tools exist, `sshd` accepts its config, the units and
+   service users are valid, and the photo scripts parse. A failing check fails
+   the build, so nothing is published. The results appear in the job summary.
+2. **The package changes** section of the job summary lists what changed in the
+   installed packages since the last main build, so a major version jump is
+   visible.
+3. **A notification** is sent on each publish, if you've set the `NTFY_TOPIC`
+   secret (see below).
+4. **Greenboot** rolls the server back if the services it requires don't start
+   after an upgrade. See [Automatic upgrades](#automatic-upgrades).
 
-Test the new release on a pull request before you move the server to it.
+**Notifications.** To get a phone notification for each publish, install the ntfy
+app, subscribe to a topic with a long, random name, and add that name as the
+`NTFY_TOPIC` repository secret. Keep the topic name private: anyone who knows it
+can read the notifications.
+
+**Freezing on a release.** To stop tracking `latest`, change the `FROM` line to a
+release number, such as `fedora-bootc:44`, in a PR, and the image stays on that
+release. Switch back to `latest` the same way when you're ready.
+
+**What the smoke test doesn't cover.** It doesn't boot the image, so a service
+that fails only at start-up, or a change in behaviour, isn't caught. Greenboot
+covers the services it requires, and the rollback covers the rest.
 
 #### Weekly rebuild
 
