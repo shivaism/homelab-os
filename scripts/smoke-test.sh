@@ -24,7 +24,7 @@ check() {
 
 # Every tool the server or the photo workflow runs.
 for tool in sshd chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
-            sqlite3 podman sudo python3 jq bootc greenboot; do
+            sqlite3 podman sudo python3 jq bootc; do
     check "tool $tool" command -v "$tool"
 done
 
@@ -63,6 +63,9 @@ check_scripts() {
     test -f /usr/share/photos-review/index.html
 }
 check "photo scripts" check_scripts
+
+# greenboot is a package of services and scripts, not a command, so check the package.
+check "greenboot package" rpm -q greenboot
 
 # The greenboot checks are installed and executable.
 check "greenboot checks" test -x /etc/greenboot/check/required.d/50-homelab-services.sh
