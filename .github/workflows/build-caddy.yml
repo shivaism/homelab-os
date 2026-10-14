@@ -65,7 +65,7 @@ jobs:
           printf '(home_networks) {\n\t@home remote_ip 127.0.0.1/32\n}\n' > "$RUNNER_TEMP/caddy-etc/allowed.caddyfile"
           # Caddy reads the token file while validating. This is an obvious placeholder,
           # not a credential, and it exists only on the runner.
-          printf 'ci-placeholder-not-a-token' > "$RUNNER_TEMP/caddy-etc/cloudflare_token"
+          printf 'ci00000000000000000000000000000000000000' > "$RUNNER_TEMP/caddy-etc/cloudflare_token"
           docker run --rm \
             -v "$PWD/rootfs/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             -v "$RUNNER_TEMP/caddy-etc/allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro" \
