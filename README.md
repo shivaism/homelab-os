@@ -542,18 +542,7 @@ previous one is near end-of-life, or when you want its newer packages.
 
 Test the new release on a pull request before you move the server to it.
 
-### GitHub Actions
-
-The actions are pinned to commit SHAs, with the version in a comment. To update
-one, find the commit for the new tag, then change both the SHA and the comment:
-
-```bash
-gh api repos/actions/checkout/commits/v7 --jq .sha
-```
-
-Don't replace a SHA pin with a tag. Tags can move, and a SHA can't.
-
-### Weekly rebuild
+#### Weekly rebuild
 
 CI rebuilds the image every Thursday at 02:00 KST (Wednesday 17:00 UTC). This
 picks up Fedora package fixes even when nothing in the repo has changed.
@@ -583,12 +572,21 @@ it to the exclusions. The server applies new images in its weekly upgrade (see
 **Documentation changes don't build.** Pushes and pull requests that only change
 Markdown files skip CI, since they can't change the image.
 
-### Upgrade to a new image
+#### Server OS upgrade
 
 Once a change is merged and `:stable` is published, the server picks it up in
 its next weekly upgrade. To apply it sooner, run
 `sudo bootc upgrade` and reboot. If a boot fails, greenboot rolls back on its
 own; to roll back by hand, run `sudo bootc rollback` and reboot.
+
+### GitHub Actions
+
+The actions are pinned to commit SHAs, with the version in a comment. To update
+one, find the commit for the new tag, then change both the SHA and the comment:
+
+```bash
+gh api repos/actions/checkout/commits/v7 --jq .sha
+```
 
 ## Known gaps
 
