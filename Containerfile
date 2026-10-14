@@ -93,6 +93,7 @@ RUN systemctl --global enable podman-auto-update.timer
 # Remove build leftovers that lint reports: dnf and cockpit runtime files, logs
 # and caches. None of them belong in the image.
 RUN rm -rf /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos /var/log/dnf5.log \
+        /var/lib/samba/drivers /var/cache/ldconfig/aux-cache \
     && find /run /tmp -mindepth 1 -delete 2>/dev/null || true
 
 # Fail the build if the image is not a valid bootc image.
