@@ -1,0 +1,30 @@
+#!/bin/bash
+# Called by smartd (see /etc/smartd.conf) when a drive reports a warning or failure.
+# smartd passes the details in the environment: SMARTD_DEVICESTRING, SMARTD_FAILTYPE,
+# and SMARTD_MESSAGE.
+#
+# The message goes to the journal, and to ntfy if a topic is configured. The topic
+# is kept out of the image, since the image is public. Create the file on the
+# server with the topic, for example: echo 'topic-name' | sudo tee /etc/homelab/ntfy-topic
+#
+# Always exits 0. A failed notification must not stop smartd from logging the warning.
+set -u
+
+device="${SMARTD_DEVICESTRING:-unknown device}"
+fail="${SMARTD_FAILTYPE:-warning}"
+message="${SMARTD_MESSAGE:-SMART warning}"
+text="SMART $fail on $device: $message"
+
+logger -t smart-notify -p user.warning -- "$text"
+
+topic_file=/etc/homelab/ntfy-topic
+if [ -r "$topic_file" ]; then
+    topic="$(tr -d '[:space:]' < "$topic_file")"
+    if [ -n "$topic" ]; then
+        curl -fsS -m 20 -H "Title: SMART $fail" -H "Priority: high" \
+            -d "$text" "https://ntfy.sh/$topic" >/dev/null \
+            || logger -t smart-notify -p user.err -- "ntfy notification failed"
+    fi
+fi
+
+exit 0

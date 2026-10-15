@@ -20,6 +20,8 @@ updates.
 | `Containerfile` | The OS: base image, packages, services, users |
 | `rootfs/` | Files copied into the image: SSH policy, authorized keys, units, scripts and config |
 | `rootfs/usr/lib/sysusers.d/homelab.conf` | Service users, such as `photos`, created at boot |
+| `rootfs/etc/smartd.conf` | Drive health monitoring and self-test schedule |
+| `rootfs/usr/libexec/homelab/smart-notify` | Sends SMART warnings to the journal and to ntfy |
 | `rootfs/etc/systemd/system/homelab-data-dirs.service` | Creates the data disk's directory layout, with owners, once it's mounted |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
@@ -122,6 +124,35 @@ One flat directory, owned by root with mode `0700`, outside the shared data disk
 
 The symlinks are created at boot by a tmpfiles rule. The real files stay in
 `/var/lib/secrets/`, so backups always capture the actual keys, not links.
+
+### Drive health (SMART)
+
+The drives were bought used, so `smartd` watches both the NVMe and the SATA SSD.
+Its config is `rootfs/etc/smartd.conf`:
+
+- A short self-test runs daily at 03:00, and a long one runs Sundays at 04:00.
+- Temperature warnings at 50°C and 60°C.
+- Any warning or failure goes to the journal, and to ntfy when a topic is set.
+
+To set the ntfy topic on the server, keep it out of the repo:
+
+```bash
+echo 'your-topic-name' | sudo tee /etc/homelab/ntfy-topic
+```
+
+Check the results after install, and after each long test:
+
+```bash
+sudo smartctl -x /dev/nvme0        # NVMe: Percentage Used, Media and Data Integrity Errors
+sudo smartctl -x /dev/sda          # SATA SSD: Reallocated_Sector_Ct, Current_Pending_Sector, UDMA_CRC_Error_Count
+sudo smartctl -l selftest /dev/sda # self-test history
+```
+
+Run a long test on each drive before storing data on it (`sudo smartctl -t long /dev/sda`),
+and check the result when it finishes. Adjust device names to match the server.
+
+SMART only gives early warning. A warning doesn't roll back the OS, since it's a
+data-disk problem. Restic backups are the real safety net.
 
 ### Backups
 
@@ -605,8 +636,12 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
 
 ### GitHub Actions
 
-The actions are pinned to commit SHAs, with the version in a comment. To update
-one, find the commit for the new tag, then change both the SHA and the comment:
+The actions are pinned to commit SHAs, with the version in a comment, except
+`sigstore/cosign-installer`. It uses the floating `@v4` tag so cosign updates
+without a manual change. Its new releases reach the signing step without review,
+so check the signing step in the build log after a cosign major release. To
+update a pinned action, find the commit for the new tag, then change both the SHA
+and the comment:
 
 ```bash
 gh api repos/actions/checkout/commits/v7 --jq .sha

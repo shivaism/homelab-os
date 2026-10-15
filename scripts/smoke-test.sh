@@ -69,6 +69,15 @@ check "greenboot package" rpm -q greenboot
 
 # The greenboot checks are installed and executable.
 check "greenboot checks" test -x /etc/greenboot/check/required.d/50-homelab-services.sh
+
+# smartd monitors every drive with our schedule, and its alert script is installed.
+# No drives exist in CI, so this checks the config text, not a live run.
+check_smart() {
+    grep -q '^DEVICESCAN .*-s (S/../.././03|L/../../7/04)' /etc/smartd.conf
+    test -x /usr/libexec/homelab/smart-notify
+    bash -n /usr/libexec/homelab/smart-notify
+}
+check "smartd config" check_smart
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"
