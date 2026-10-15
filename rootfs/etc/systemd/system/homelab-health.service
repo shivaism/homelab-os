@@ -1,0 +1,6 @@
+[Unit]
+Description=Homelab health checks and alerts
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/homelab/homelab-health

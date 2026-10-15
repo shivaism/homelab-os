@@ -24,7 +24,7 @@ check() {
 
 # Every tool the server or the photo workflow runs.
 for tool in sshd chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
-            sqlite3 podman sudo python3 jq bootc; do
+            sqlite3 podman sudo python3 jq bootc msmtp; do
     check "tool $tool" command -v "$tool"
 done
 
@@ -41,7 +41,12 @@ check_units() {
     systemd-analyze verify \
         /etc/systemd/system/photos-review.service \
         /etc/systemd/system/homelab-data-dirs.service \
-        /etc/systemd/system/var-srv-data.mount
+        /etc/systemd/system/var-srv-data.mount \
+        /etc/systemd/system/homelab-health.service \
+        /etc/systemd/system/homelab-health.timer \
+        /etc/systemd/system/homelab-digest.service \
+        /etc/systemd/system/homelab-digest.timer \
+        /etc/systemd/system/homelab-boot-report.service
 }
 check "unit files" check_units
 
@@ -73,11 +78,28 @@ check "greenboot checks" test -x /etc/greenboot/check/required.d/50-homelab-serv
 # smartd monitors every drive with our schedule, and its alert script is installed.
 # No drives exist in CI, so this checks the config text, not a live run.
 check_smart() {
-    grep -q '^DEVICESCAN .*-s (S/../.././03|L/../../7/04)' /etc/smartd.conf
+    grep -q '^DEVICESCAN .*-s (S/../\[1-6\]/04|L/../../7/04)' /etc/smartd.conf
     test -x /usr/libexec/homelab/smart-notify
     bash -n /usr/libexec/homelab/smart-notify
 }
 check "smartd config" check_smart
+
+# The monitoring scripts are installed and parse, and the files they read exist.
+check_monitoring() {
+    for script in /usr/libexec/homelab/homelab-notify /usr/libexec/homelab/homelab-health \
+                  /usr/libexec/homelab/homelab-digest /usr/libexec/homelab/homelab-boot-report \
+                  /usr/libexec/homelab/backup-succeeded /etc/greenboot/red.d/50-homelab-boot-failed; do
+        test -x "$script"
+        bash -n "$script"
+    done
+    test -f /usr/share/homelab/health/expected-backups
+    test -f /usr/share/homelab/health/probes
+    test -s /usr/share/homelab/health/cert-host
+    test -f /usr/share/homelab/mail/msmtprc.example
+    test -f /usr/lib/tmpfiles.d/homelab-dirs.conf
+    test -f /usr/share/homelab/restic-excludes
+}
+check "monitoring scripts" check_monitoring
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"

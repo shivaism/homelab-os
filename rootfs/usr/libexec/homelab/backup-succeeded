@@ -1,0 +1,14 @@
+#!/bin/bash
+# Called by a backup job after it succeeds: backup-succeeded <name>. The name must match
+# a line in /usr/share/homelab/health/expected-backups. homelab-health alerts when no
+# success has been recorded for 26 hours.
+set -eu
+
+name="${1:?usage: backup-succeeded <name>}"
+case "$name" in
+    */*|.*) echo "invalid backup name: $name" >&2; exit 2 ;;
+esac
+
+dir=/var/lib/homelab-health/backups
+mkdir -p "$dir"
+touch "$dir/$name"

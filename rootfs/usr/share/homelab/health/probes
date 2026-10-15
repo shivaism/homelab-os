@@ -1,0 +1,2 @@
+# Local endpoints to check, as "name URL". An alert fires on the first failed hourly check.
+caddy-admin http://127.0.0.1:2019/config/

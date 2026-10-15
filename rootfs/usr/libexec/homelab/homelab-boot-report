@@ -1,0 +1,29 @@
+#!/bin/bash
+# Runs once per boot, after the network is up. Reports a boot that failed its greenboot
+# checks before this boot (see /etc/greenboot/red.d), and a change in the booted image,
+# which is how a bootc upgrade shows up.
+set -u
+
+STATE=/var/lib/homelab-health
+NOTIFY=/usr/libexec/homelab/homelab-notify
+mkdir -p "$STATE"
+
+pending="$STATE/greenboot-failed"
+if [ -f "$pending" ]; then
+    if "$NOTIFY" urgent "Boot failed greenboot checks" "$(cat "$pending")"; then
+        rm -f "$pending"
+    fi
+fi
+
+booted="$(bootc status --json 2>/dev/null | jq -r '.status.booted.image.imageDigest // empty')"
+if [ -z "$booted" ]; then
+    logger -t homelab-boot-report -p user.warning -- "could not read the booted image digest"
+    exit 0
+fi
+
+last="$(cat "$STATE/booted-digest" 2>/dev/null || true)"
+if [ -n "$last" ] && [ "$last" != "$booted" ]; then
+    "$NOTIFY" default "Homelab image changed" "Booted image is now ${booted:0:19}..."
+fi
+printf '%s\n' "$booted" > "$STATE/booted-digest"
+exit 0

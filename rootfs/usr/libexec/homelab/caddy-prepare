@@ -11,12 +11,12 @@ install -m 0400 -o caddy -g caddy \
 
 # The allow-list: host-specific, so it's created here only if missing. The default
 # fails closed, allowing loopback only, until you add your own networks.
-install -d -m 0755 /etc/homelab
-if [ ! -f /etc/homelab/caddy-allowed.caddyfile ]; then
-    cat > /etc/homelab/caddy-allowed.caddyfile <<'EOF'
+install -d -m 0755 /var/lib/homelab/config
+if [ ! -f /var/lib/homelab/config/caddy-allowed.caddyfile ]; then
+    cat > /var/lib/homelab/config/caddy-allowed.caddyfile <<'EOF'
 (home_networks) {
 	@home remote_ip 127.0.0.1/32
 }
 EOF
-    chmod 0644 /etc/homelab/caddy-allowed.caddyfile
+    chmod 0644 /var/lib/homelab/config/caddy-allowed.caddyfile
 fi

@@ -1,0 +1,6 @@
+[Unit]
+Description=Send the daily homelab status summary
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/homelab/homelab-digest

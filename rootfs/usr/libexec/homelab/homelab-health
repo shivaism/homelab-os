@@ -1,0 +1,198 @@
+#!/bin/bash
+# Runs every hour (homelab-health.timer). Checks the server, and alerts through
+# homelab-notify. A problem alerts when it first appears, then again daily until it
+# clears. Each run also writes the status summary for homelab-digest, and pings the
+# healthchecks.io heartbeat if one is configured (see the README).
+#
+# Monitoring must never roll the OS back, so these checks are not greenboot checks.
+set -u
+
+STATE=/var/lib/homelab-health
+ALERTS="$STATE/alerts"
+NOTIFY=/usr/libexec/homelab/homelab-notify
+now="$(date +%s)"
+
+active="$(mktemp)"
+status="$(mktemp)"
+keep="$(mktemp)"
+trap 'rm -f "$active" "$status" "$keep"' EXIT
+mkdir -p "$ALERTS" "$STATE/backups" "$STATE/probes"
+
+# raise <key> <priority> <message>: records a problem that is present now.
+raise() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$active"; }
+
+# note <text>: adds a line to the status summary.
+note() { printf '%s\n' "$*" >> "$status"; }
+
+# alert_file <key>: where the last alert time for a key is stored.
+alert_file() { printf '%s/%s' "$ALERTS" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"; }
+
+# Filesystems over 80%, and the data disk, which is optional, so a missing disk is
+# reported without being treated as a boot failure.
+check_disks() {
+    local mount pct
+    for mount in / /var /var/srv/data; do
+        if [ "$mount" = /var/srv/data ] && ! mountpoint -q "$mount"; then
+            raise data-disk-missing high "The data disk is not mounted at /var/srv/data"
+            note "data disk: not mounted"
+            continue
+        fi
+        pct="$(df --output=pcent "$mount" | tail -n 1 | tr -dc '0-9')"
+        note "disk $mount: ${pct}% used"
+        if [ "$pct" -gt 80 ]; then
+            raise "disk-$mount" high "$mount is ${pct}% full"
+        fi
+    done
+}
+
+# Units in the failed state. A failed backup or ingest job shows up here too.
+check_units() {
+    local unit count=0
+    while read -r unit _; do
+        [ -n "$unit" ] || continue
+        count=$((count + 1))
+        raise "unit-$unit" urgent "systemd unit failed: $unit"
+    done < <(systemctl --failed --plain --no-legend)
+    note "failed units: $count"
+}
+
+# Overall health of every drive. smartd alerts on its own warnings. This check
+# catches a drive whose self-assessment fails.
+check_smart() {
+    local dev
+    while read -r dev _; do
+        [ -n "$dev" ] || continue
+        if smartctl -H "$dev" 2>/dev/null | grep -qE 'result: +(PASSED|OK)'; then
+            note "smart $dev: passed"
+        else
+            note "smart $dev: not passed"
+            raise "smart-$dev" urgent "SMART health check did not pass on $dev"
+        fi
+    done < <(smartctl --scan 2>/dev/null)
+}
+
+# Backups listed in expected-backups. A backup calls backup-succeeded on success, so a
+# backup that stops running is caught even when its unit never fails.
+check_backups() {
+    local name stamp age_h
+    while read -r name _; do
+        case "$name" in ''|'#'*) continue ;; esac
+        stamp="$STATE/backups/$name"
+        if [ ! -f "$stamp" ]; then
+            raise "backup-$name" urgent "Backup $name has never succeeded"
+            note "backup $name: never succeeded"
+            continue
+        fi
+        age_h=$(( (now - $(stat -c %Y "$stamp")) / 3600 ))
+        if [ "$age_h" -gt 26 ]; then
+            raise "backup-$name" urgent "Backup $name last succeeded ${age_h}h ago"
+            note "backup $name: last success ${age_h}h ago"
+        else
+            note "backup $name: ok, ${age_h}h ago"
+        fi
+    done < /usr/share/homelab/health/expected-backups
+}
+
+# The certificate Caddy serves on 443. Reading it over the network also catches a
+# failed renewal, since the old certificate eventually expires.
+check_cert() {
+    local host cert end
+    host="$(cat /usr/share/homelab/health/cert-host)"
+    cert="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null)"
+    if ! printf '%s\n' "$cert" | openssl x509 -noout >/dev/null 2>&1; then
+        raise cert-unreadable high "Could not read the certificate for $host from Caddy"
+        note "certificate $host: unreadable"
+        return
+    fi
+    end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | cut -d= -f2)"
+    note "certificate $host: expires $end"
+    if ! printf '%s\n' "$cert" | openssl x509 -noout -checkend $((14 * 86400)) >/dev/null; then
+        raise cert-expiry high "The certificate for $host expires within 14 days ($end)"
+    fi
+}
+
+# Local endpoints from the probes file. The checks run hourly, so a single failure is
+# already a sustained signal, and the alert fires on it.
+check_probes() {
+    local name url fails n
+    while read -r name url _; do
+        case "$name" in ''|'#'*) continue ;; esac
+        fails="$STATE/probes/$name"
+        if curl -fsS -m 5 -o /dev/null "$url"; then
+            rm -f "$fails"
+            note "service $name: ok"
+        else
+            n=$(( $(cat "$fails" 2>/dev/null || echo 0) + 1 ))
+            echo "$n" > "$fails"
+            note "service $name: not responding ($n)"
+            if [ "$n" -ge 1 ]; then
+                raise "service-$name" urgent "Service $name is not responding at $url"
+            fi
+        fi
+    done < /usr/share/homelab/health/probes
+}
+
+# Photos left in the inbox for more than a week. Photos are often reviewed over several
+# days, so a shorter age would alert on normal use. Dotfiles are review sidecars.
+check_photos() {
+    local inbox=/var/srv/data/photos/inbox old
+    mountpoint -q /var/srv/data || return
+    [ -d "$inbox" ] || return
+    old="$(find "$inbox" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -ctime +7 | wc -l | tr -d ' ')"
+    note "photos in inbox over a week: $old"
+    if [ "$old" -gt 0 ]; then
+        raise photos-inbox-stale high "$old photo file(s) have been in the inbox for over a week"
+    fi
+}
+
+# Sends new alerts, and repeats an alert daily until it clears. A failed send isn't
+# recorded, so the next run retries it.
+send_alerts() {
+    local key prio msg file last
+    while IFS=$'\t' read -r key prio msg; do
+        file="$(alert_file "$key")"
+        printf '%s\n' "$file" >> "$keep"
+        last="$(cat "$file" 2>/dev/null || echo 0)"
+        if [ $((now - last)) -ge 86400 ] && "$NOTIFY" "$prio" "Homelab alert" "$msg" < /dev/null; then
+            printf '%s\n' "$now" > "$file"
+        fi
+    done < "$active"
+
+    local old
+    for old in "$ALERTS"/*; do
+        [ -e "$old" ] || continue
+        grep -qxF "$old" "$keep" || rm -f "$old"
+    done
+}
+
+write_status() {
+    {
+        echo "Checked $(date '+%Y-%m-%d %H:%M %Z')"
+        cat "$status"
+        if [ -s "$active" ]; then
+            echo "Active alerts:"
+            cut -f3 "$active" | sed 's/^/- /'
+        else
+            echo "Active alerts: none"
+        fi
+    } > "$STATE/status.txt"
+}
+
+check_disks
+check_units
+check_smart
+check_backups
+check_cert
+check_probes
+check_photos
+send_alerts
+write_status
+
+# The heartbeat means this check ran, not that everything is healthy. If the server
+# goes down, the pings stop, and healthchecks.io alerts.
+url_file=/var/lib/homelab/alerting/healthchecks-url
+if [ -r "$url_file" ]; then
+    curl -fsS -m 10 --retry 2 -o /dev/null "$(tr -d '[:space:]' < "$url_file")" \
+        || logger -t homelab-health -p user.warning -- "heartbeat ping failed"
+fi
+exit 0

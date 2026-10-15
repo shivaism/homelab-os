@@ -15,7 +15,7 @@ AutoUpdate=registry
 Network=host
 # No SELinux label option here: /usr is read-only, so it can't be relabelled.
 Volume=/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-Volume=/etc/homelab/caddy-allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro,z
+Volume=/var/lib/homelab/config/caddy-allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro,z
 Volume=/run/homelab-creds/caddy/cloudflare_token:/run/secrets/cloudflare_token:ro
 Volume=/var/srv/data/apps/caddy/data:/data:Z
 Volume=/var/srv/data/apps/caddy/config:/config:Z

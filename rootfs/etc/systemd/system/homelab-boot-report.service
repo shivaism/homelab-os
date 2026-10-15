@@ -1,0 +1,11 @@
+[Unit]
+Description=Report greenboot failures and image changes after boot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/homelab/homelab-boot-report
+
+[Install]
+WantedBy=multi-user.target

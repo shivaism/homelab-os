@@ -1,0 +1,11 @@
+#!/bin/bash
+# Sends the daily status summary, from the last homelab-health run.
+set -u
+
+status=/var/lib/homelab-health/status.txt
+if [ -r "$status" ]; then
+    body="$(cat "$status")"
+else
+    body="No health data yet. Check that homelab-health.timer is running."
+fi
+exec /usr/libexec/homelab/homelab-notify default "Homelab daily status" "$body"

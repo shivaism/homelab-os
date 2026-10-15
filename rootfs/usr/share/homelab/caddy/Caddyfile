@@ -5,7 +5,7 @@
 # transparency logs, because each subdomain reuses that certificate.
 
 # Defines the (home_networks) snippet: the networks allowed to reach VPN-only sites.
-# It's host-specific, so it lives in /etc/homelab, not in this repo. Until it's set,
+# It's host-specific, so it lives in /var/lib/homelab/config, not in this repo. Until it's set,
 # only loopback is allowed.
 import /etc/caddy/allowed.caddyfile
 

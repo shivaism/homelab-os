@@ -7,7 +7,7 @@ After=var-srv-data.mount homelab-data-dirs.service
 [Service]
 # Optional overrides, such as PHOTOS_REVIEW_BIND or PHOTOS_REVIEW_HOSTS.
 # The file doesn't have to exist.
-EnvironmentFile=-/etc/homelab/photos-review.env
+EnvironmentFile=-/var/lib/homelab/config/photos-review.env
 ExecStart=/usr/bin/photos-review
 Restart=on-failure
 

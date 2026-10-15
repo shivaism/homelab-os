@@ -21,7 +21,9 @@ updates.
 | `rootfs/` | Files copied into the image: SSH policy, authorized keys, units, scripts and config |
 | `rootfs/usr/lib/sysusers.d/homelab.conf` | Service users, such as `photos`, created at boot |
 | `rootfs/etc/smartd.conf` | Drive health monitoring and self-test schedule |
-| `rootfs/usr/libexec/homelab/smart-notify` | Sends SMART warnings to the journal and to ntfy |
+| `rootfs/usr/libexec/homelab/homelab-notify` | Sends one alert to the journal and to ntfy |
+| `rootfs/usr/libexec/homelab/homelab-health` | Checks disks, units, SMART, backups, certificates, services, and photos |
+| `rootfs/usr/libexec/homelab/smart-notify` | Passes smartd warnings to `homelab-notify` |
 | `rootfs/etc/systemd/system/homelab-data-dirs.service` | Creates the data disk's directory layout, with owners, once it's mounted |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
@@ -65,7 +67,7 @@ Data falls into three areas, by where it lives and how it's protected.
 | Location | What | Backup |
 |---|---|---|
 | `/var/srv/data/` (SATA SSD) | Service state and dumps, documents, photos | See below |
-| `/var/lib/secrets/` (NVMe, root only) | Keys, encrypted credentials, tool configs | Restic |
+| `/var/lib/homelab/` (NVMe, root only) | Secrets, alerting settings, and host config | Restic |
 | Container images, caches, rclone bisync state | Rebuildable | None |
 
 ### Data disk: `/var/srv/data`
@@ -108,36 +110,49 @@ holds `manifest` and `.review`, which control what gets filed.
   from Git, so edits made in Drive are overwritten on the next export.
 - **Photos** follow the flow described in [Photos](#photos) below.
 
-### Secrets: `/var/lib/secrets/`
+### Homelab state: `/var/lib/homelab/`
 
-One flat directory, owned by root with mode `0700`, outside the shared data disk.
+All host-specific state lives in one root-owned directory, outside the shared data
+disk. The three subdirectories split it by sensitivity. The tmpfiles rule in
+`rootfs/usr/lib/tmpfiles.d/homelab-dirs.conf` creates them at boot, with these modes.
 
 ```
-/var/lib/secrets/
-├── ssh_host_ed25519_key(.pub)   # linked from /etc/ssh
-├── id_ed25519_homelab(.pub)     # the server's outbound key, for the routers
-├── credential.secret            # systemd-creds host key, linked from /var/lib/systemd
-├── rclone.conf                  # Google OAuth tokens, read via RCLONE_CONFIG
-├── restic_password              # read via RESTIC_PASSWORD_FILE
-└── *.cred                       # systemd-creds encrypted values, one per secret
+/var/lib/homelab/
+├── secrets/                     # 0700: keys and encrypted values
+│   ├── ssh_host_ed25519_key(.pub)   # linked from /etc/ssh
+│   ├── id_ed25519_homelab(.pub)     # the server's outbound key, for the routers
+│   ├── credential.secret            # systemd-creds host key, linked from /var/lib/systemd
+│   ├── rclone.conf                  # Google OAuth tokens, read via RCLONE_CONFIG
+│   ├── restic_password              # read via RESTIC_PASSWORD_FILE
+│   ├── gmail_app_password.cred      # systemd-creds encrypted, read by msmtp
+│   └── *.cred                       # systemd-creds encrypted values, one per secret
+├── alerting/                    # 0700: where alerts go
+│   ├── ntfy-topic
+│   ├── healthchecks-url
+│   ├── alert-email
+│   └── msmtprc
+└── config/                      # 0755: host settings the services read
+    ├── caddy-allowed.caddyfile
+    └── photos-review.env        # optional
 ```
 
 The symlinks are created at boot by a tmpfiles rule. The real files stay in
-`/var/lib/secrets/`, so backups always capture the actual keys, not links.
+`/var/lib/homelab/`, so backups always capture the actual keys, not links.
 
 ### Drive health (SMART)
 
 The drives were bought used, so `smartd` watches both the NVMe and the SATA SSD.
 Its config is `rootfs/etc/smartd.conf`:
 
-- A short self-test runs daily at 03:00, and a long one runs Sundays at 04:00.
+- A self-test runs at 04:00 every day: a short test Monday to Saturday, and a long
+  test on Sunday in place of the short one.
 - Temperature warnings at 50°C and 60°C.
 - Any warning or failure goes to the journal, and to ntfy when a topic is set.
 
 To set the ntfy topic on the server, keep it out of the repo:
 
 ```bash
-echo 'your-topic-name' | sudo tee /etc/homelab/ntfy-topic
+echo 'your-topic-name' | sudo tee /var/lib/homelab/alerting/ntfy-topic
 ```
 
 Check the results after install, and after each long test:
@@ -154,23 +169,104 @@ and check the result when it finishes. Adjust device names to match the server.
 SMART only gives early warning. A warning doesn't roll back the OS, since it's a
 data-disk problem. Restic backups are the real safety net.
 
+### Monitoring and alerts
+
+Every alert goes through `homelab-notify`, which writes to the journal, sends to ntfy,
+and for urgent and high alerts also sends email. Priorities map to the phone's
+notification levels.
+
+| Alert | Priority | Source |
+|---|---|---|
+| Backup failed, or no success in 26 hours | urgent | `homelab-health`, via `backup-succeeded` |
+| SMART health check failed | urgent | `homelab-health`, and `smartd` |
+| systemd unit failed | urgent | `homelab-health` (`systemctl --failed`) |
+| Service not responding | urgent | `homelab-health` probes |
+| Boot failed greenboot checks | urgent | `/etc/greenboot/red.d`, reported on the next boot |
+| SMART warning | high | `smartd` |
+| Filesystem over 80% | high | `homelab-health` |
+| Data disk not mounted | high | `homelab-health` |
+| Certificate expires within 14 days, or can't be read | high | `homelab-health` |
+| Photos in `inbox/` over a week old | high | `homelab-health` |
+| Booted image changed (an upgrade) | default | `homelab-boot-report` |
+| Daily status summary, 08:00 | default | `homelab-digest` |
+
+An alert repeats once a day until its problem clears. The health checks run hourly,
+so a failed unit or service alerts within an hour.
+
+**Set up on the server:**
+
+1. Set the ntfy topic (see the SMART section).
+2. Create a check at healthchecks.io with a 60-minute period and a 30-minute grace
+   period. Store its ping URL outside the repo:
+
+   ```bash
+   echo 'https://hc-ping.com/your-uuid' | sudo tee /var/lib/homelab/alerting/healthchecks-url
+   ```
+
+3. Test it: `sudo systemctl start homelab-health.service`, then check the journal
+   with `journalctl -t homelab-notify`.
+
+**Email alerts (Gmail):** urgent and high alerts are also emailed, through Gmail's
+SMTP server. Gmail needs an app password, which requires 2-Step Verification on the
+account.
+
+1. Create an app password at `https://myaccount.google.com/apppasswords`. Give it a
+   name such as `homelab`, and copy the 16-character password.
+2. Encrypt the password on the server. It's read from the encrypted file at send time,
+   and never written to disk in plain text:
+
+   ```bash
+   read -rs APP_PASSWORD && printf %s "$APP_PASSWORD" | sudo systemd-creds encrypt --with-key=host --name=gmail_app_password - /var/lib/homelab/secrets/gmail_app_password.cred
+   unset APP_PASSWORD
+   ```
+
+3. Create the mail config from the template, and replace both `<your-gmail-address>`
+   placeholders with your Gmail address:
+
+   ```bash
+   sudo install -m 0600 /usr/share/homelab/mail/msmtprc.example /var/lib/homelab/alerting/msmtprc
+   sudoedit /var/lib/homelab/alerting/msmtprc
+   ```
+
+4. Set the address that receives alerts. It can be the same Gmail address:
+
+   ```bash
+   echo 'you@example.com' | sudo tee /var/lib/homelab/alerting/alert-email
+   ```
+
+5. Test it. Then check the mail log in the journal with `journalctl -t msmtp` if it
+   doesn't arrive:
+
+   ```bash
+   sudo /usr/libexec/homelab/homelab-notify urgent "Test alert" "Email test"
+   ```
+
+**Adding a backup:** list its name in `/usr/share/homelab/health/expected-backups`, and
+have the backup job run `backup-succeeded <name>` after it succeeds.
+
+**Adding a service probe:** add a `name URL` line to
+`/usr/share/homelab/health/probes`.
+
+The status summary is in `/var/lib/homelab-health/status.txt`. Monitoring is never a
+greenboot check, so an alert can't roll the OS back.
+
 ### Backups
 
 Restic runs nightly and backs up three paths:
 
 ```bash
-restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/secrets \
-  --exclude-caches --exclude-file /etc/homelab/restic-excludes
+restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/homelab \
+  --exclude-caches --exclude-file /usr/share/homelab/restic-excludes
 ```
 
 - **`apps/`** includes each service's `dumps/` directory, and skips
   directories that contain a `CACHEDIR.TAG` file. Those directories hold caches.
 - **`documents/`** is backed up in full, except `code-view/`, which is generated
   from Git. The exclude file lists `/var/srv/data/documents/code-view`.
-- **`/var/lib/secrets/`** holds the keys and encrypted values, and it's backed up
-  in full.
-- **`/etc/homelab/restic-excludes`** lists any other paths to skip, one pattern per
-  line. It lives in `rootfs/etc/homelab/` in the repo. It's empty until you need it.
+- **`/var/lib/homelab/`** holds the secrets, alerting settings, and host config, and
+  it's backed up in full.
+- **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
+  per line. It lives in `rootfs/usr/share/homelab/` in the repo.
 
 Each database service writes a consistent copy into `dumps/` before the backup
 runs. Vaultwarden uses `sqlite3 .backup`. Forgejo uses `forgejo dump` with
@@ -299,7 +395,7 @@ inbox.
   to `PHOTOS_REVIEW_HOSTS`, comma-separated. Anything else gets a 403. This stops
   other websites from reaching the page through DNS rebinding.
 - **Configuration.** Set `PHOTOS_REVIEW_BIND` (one listening address) or
-  `PHOTOS_REVIEW_HOSTS` in `/etc/homelab/photos-review.env`. The file is optional.
+  `PHOTOS_REVIEW_HOSTS` in `/var/lib/homelab/config/photos-review.env`. The file is optional.
   Then run `sudo systemctl restart photos-review`.
 - **Operating it.** Check its state with `systemctl status photos-review`, and
   read its log with `journalctl -u photos-review`.
@@ -347,7 +443,7 @@ check that it includes the `credential.secret` attachment and the plaintext secr
 A rebuild goes in this order:
 
 1. Install the image, then mount the data disk.
-2. Restore `/var/lib/secrets/` from restic, using the password from paper.
+2. Restore `/var/lib/homelab/` from restic, using the password from paper.
 3. Restore the service data and dumps. Restore Vaultwarden first, if you use it.
 4. Start the services. The restored `.cred` files decrypt without re-entering values.
 
@@ -667,15 +763,14 @@ Other names under `shiva.co` get the certificate and a 404.
 2. **Encrypt the token on the server.** Read it from the terminal, so it doesn't
    reach shell history:
    ```bash
-   sudo install -d -m 0700 /var/lib/secrets
-   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=cloudflare_token - /var/lib/secrets/cloudflare_token.cred
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=cloudflare_token - /var/lib/homelab/secrets/cloudflare_token.cred
    unset TOKEN
    ```
 3. **Set the allow-list.** Start the preparation service, which creates the
    allow-list if it's missing, then add your networks:
    ```bash
    sudo systemctl start homelab-caddy-creds.service
-   sudo vi /etc/homelab/caddy-allowed.caddyfile
+   sudo vi /var/lib/homelab/config/caddy-allowed.caddyfile
    ```
    Until you add your networks, only loopback can reach the VPN-only sites. The
    file looks like this, with your own ranges in place of the placeholders:

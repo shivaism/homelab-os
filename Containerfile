@@ -45,6 +45,8 @@ RUN dnf install -y \
         curl \
         htop \
         bind-utils \
+        openssl \
+        msmtp \
         iputils \
         iproute \
         tar \
@@ -78,7 +80,10 @@ RUN systemctl enable \
         var-srv-data.mount \
         homelab-data-dirs.service \
         homelab-caddy-creds.service \
-        photos-review.service
+        photos-review.service \
+        homelab-health.timer \
+        homelab-digest.timer \
+        homelab-boot-report.service
 
 # Rootless containers need a range of subordinate user IDs. useradd normally sets
 # these, but the caddy user is created at boot by sysusers, so its range is listed

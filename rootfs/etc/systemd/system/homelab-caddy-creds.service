@@ -7,7 +7,7 @@ Before=user@901.service
 Type=oneshot
 RemainAfterExit=yes
 # Decrypted by root with the host key, which the caddy user can't read.
-LoadCredentialEncrypted=cloudflare_token:/var/lib/secrets/cloudflare_token.cred
+LoadCredentialEncrypted=cloudflare_token:/var/lib/homelab/secrets/cloudflare_token.cred
 ExecStart=/usr/libexec/homelab/caddy-prepare
 
 [Install]

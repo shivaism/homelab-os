@@ -1,0 +1,21 @@
+# msmtp configuration for alert email. Copy to /var/lib/homelab/alerting/msmtprc (mode 0600), then
+# replace both <your-gmail-address> placeholders. See the README, "Email alerts".
+#
+# The app password is decrypted at send time from an encrypted credential, so it never
+# appears in this file or in the image.
+
+defaults
+auth on
+tls on
+tls_starttls on
+tls_trust_file /etc/pki/tls/certs/ca-bundle.crt
+syslog on
+
+account gmail
+host smtp.gmail.com
+port 587
+from <your-gmail-address>
+user <your-gmail-address>
+passwordeval systemd-creds decrypt --name=gmail_app_password /var/lib/homelab/secrets/gmail_app_password.cred -
+
+account default : gmail

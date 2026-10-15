@@ -1,0 +1,2 @@
+# Backups that must succeed. One name per line. Each backup job calls
+# backup-succeeded <name> on success. An alert fires after 26 hours with no success.

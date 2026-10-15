@@ -1,0 +1,10 @@
+#!/bin/bash
+# Greenboot runs this on a boot that fails its required checks, before it reboots or
+# rolls back. The network may be down by then, so this only records the event.
+# homelab-boot-report sends the alert on the next boot.
+set -u
+
+mkdir -p /var/lib/homelab-health
+printf 'A boot failed its greenboot checks at %s. Greenboot retries, then rolls back if needed.\n' \
+    "$(date -Is)" > /var/lib/homelab-health/greenboot-failed
+exit 0
