@@ -87,7 +87,7 @@ holds `manifest` and `.review`, which control what gets filed.
 ├── apps/<name>/        # live state for each service
 │   └── dumps/              # consistent copies of databases, overwritten each night
 ├── documents/              # two-way sync with Google account A, backed up by restic
-│   └── code-view/          # generated Forgejo checkouts, exported one-way
+│   └── Projects/          # generated Forgejo checkouts, exported one-way
 └── photos/                 # archive laid out like Google Photos, plus two staging folders
     ├── YYYY/MM/            # permanent archive, sorted by capture date
     ├── inbox/              # uploads from the phone, dated in photos-review, then ingested
@@ -104,9 +104,9 @@ holds `manifest` and `.review`, which control what gets filed.
     picked up by a timer every 15 minutes, since the server can't see them
     directly.
   - Syncs don't overlap. A lock file makes a second run wait for the first.
-  - `code-view/` is excluded from the watcher. It's exported on its own
+  - `Projects/` is excluded from the watcher. It's exported on its own
     schedule, so it wouldn't trigger a sync.
-- **`code-view`** holds plain-file checkouts of each Forgejo repo. It's exported
+- **`Projects`** holds plain-file checkouts of each Forgejo repo. It's exported
   from Git, so edits made in Drive are overwritten on the next export.
 - **Photos** follow the flow described in [Photos](#photos) below.
 
@@ -261,8 +261,8 @@ restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/homelab \
 
 - **`apps/`** includes each service's `dumps/` directory, and skips
   directories that contain a `CACHEDIR.TAG` file. Those directories hold caches.
-- **`documents/`** is backed up in full, except `code-view/`, which is generated
-  from Git. The exclude file lists `/var/srv/data/documents/code-view`.
+- **`documents/`** is backed up in full, except `Projects/`, which is generated
+  from Git. The exclude file lists `/var/srv/data/documents/Projects`.
 - **`/var/lib/homelab/`** holds the secrets, alerting settings, and host config, and
   it's backed up in full.
 - **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
@@ -313,8 +313,8 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
 1. **Upload from the phone.** Run FolderSync on the phone. It uploads new photos
    and videos to `photos/inbox/` over Samba, then deletes each one from the
    phone after it uploads.
-2. **Date the new files.** Open the review page at `http://<server>:8765` on
-   the homelab network. It lists the files that need a date: WhatsApp, WeChat
+2. **Date the new files.** Open the review page at `https://photos.shiva.co` from
+   the home network or the VPN. It lists the files that need a date: WhatsApp, WeChat
    and any other file without a camera date. For each one, set the date, time and
    time zone offset, and optionally pin a location on the map. Save it. Camera
    originals aren't listed, since they already have their dates.
@@ -387,16 +387,16 @@ inbox.
   only the photo tree and the cache are writable. It parses files other people
   sent you, so it doesn't run as root.
 - **How to reach it.** It runs as the `photos-review` service on port 8765, and
-  it listens on all interfaces by default. Open `http://<server address>:8765`
-  from any device on the homelab network, or over the AmneziaWG VPN if that can
-  reach the VLAN.
+  it listens on loopback only. Caddy serves it at `https://photos.shiva.co`, and
+  Caddy's allow-list applies, the same as for Homepage and Vaultwarden. Nothing
+  can reach port 8765 directly from the network.
 - **Hostnames.** The page answers requests to the server's IP addresses, its own
-  hostname and `localhost`. To use another name, such as a local DNS name, add it
-  to `PHOTOS_REVIEW_HOSTS`, comma-separated. Anything else gets a 403. This stops
-  other websites from reaching the page through DNS rebinding.
-- **Configuration.** Set `PHOTOS_REVIEW_BIND` (one listening address) or
-  `PHOTOS_REVIEW_HOSTS` in `/var/lib/homelab/config/photos-review.env`. The file is optional.
-  Then run `sudo systemctl restart photos-review`.
+  hostname, `localhost`, and `photos.shiva.co`. Caddy keeps the requested name in
+  the Host header, so the name must be listed. It's set in the unit. Anything else
+  gets a 403. This stops other websites from reaching the page through DNS rebinding.
+- **Configuration.** Set `PHOTOS_REVIEW_BIND` or `PHOTOS_REVIEW_HOSTS` in
+  `/var/lib/homelab/config/photos-review.env` to override the defaults. The file is
+  optional. Then run `sudo systemctl restart photos-review`.
 - **Operating it.** Check its state with `systemctl status photos-review`, and
   read its log with `journalctl -u photos-review`.
 - **Limits.** There's no login, and the host has no firewall, so the router is the
@@ -753,6 +753,7 @@ so names don't need to be reachable from the internet to get a certificate.
 | `code.shiva.co` | Public | Forgejo, `127.0.0.1:3000` |
 | `vault.shiva.co` | VPN and home network only | Vaultwarden, `127.0.0.1:8000` |
 | `home.shiva.co` | VPN and home network only | Homepage, `127.0.0.1:3001` |
+| `photos.shiva.co` | VPN and home network only | Photo review, `127.0.0.1:8765` |
 
 Other names under `shiva.co` get the certificate and a 404.
 
@@ -776,17 +777,18 @@ Other names under `shiva.co` get the certificate and a 404.
    file looks like this, with your own ranges in place of the placeholders:
    ```
    (home_networks) {
-   	@home remote_ip <homelab-vlan>/24 <vpn-client-subnet>/24
+   	@home remote_ip <main-vlan>/24 <vpn-subnet>/24
    }
    ```
-   Your LAN and VPN ranges live only in this host file, not in the repo.
+   List the main client VLAN and the VPN client subnet, and nothing else. Your
+   ranges live only in this host file, not in the repo.
 4. **Make the image public.** In GitHub, set the `caddy-cloudflare` package to
    public, as with `homelab-os`, so the server can pull it without a login.
 5. **Set the DNS records.** In Cloudflare, add an `A` record for `code` pointing
    to your public IP, with the proxy off (DNS only). Don't add public records for
-   `vault` or `home`. Those names should resolve only on your internal DNS, which
-   needs to be set up first (see below).
-6. **Internal DNS.** Point `vault.shiva.co` and `home.shiva.co` to the server's
+   `vault`, `home` or `photos`. Those names should resolve only on your internal DNS,
+   which needs to be set up first (see below).
+6. **Internal DNS.** Point `vault.shiva.co`, `home.shiva.co` and `photos.shiva.co` to the server's
    home-network address on your internal resolver. The VPN clients need this too,
    so they can reach the names over the tunnel.
 7. **Forward the ports.** On your router, forward TCP 80 and 443 to the server.
@@ -800,6 +802,7 @@ Other names under `shiva.co` get the certificate and a 404.
 sudo systemctl --user -M caddy@ status caddy.service
 curl -sI https://code.shiva.co | head -n 1
 curl -sI https://vault.shiva.co | head -n 1
+curl -sI https://photos.shiva.co | head -n 1
 ```
 
 From the home network or the VPN, `vault` and `home` should answer. From anywhere

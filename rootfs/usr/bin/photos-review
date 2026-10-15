@@ -34,7 +34,8 @@ STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review")
 CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE")
              or os.environ.get("CACHE_DIRECTORY")
              or "/var/cache/photos-review")
-BIND = os.environ.get("PHOTOS_REVIEW_BIND", "0.0.0.0")
+# Loopback only. Caddy is the one way in, so its allow-list and TLS apply.
+BIND = os.environ.get("PHOTOS_REVIEW_BIND", "127.0.0.1")
 PORT = int(os.environ.get("PHOTOS_REVIEW_PORT", "8765"))
 # Extra hostnames this page may be reached by, comma-separated, for example a
 # local DNS name. IP addresses, localhost and the server's hostname always work.

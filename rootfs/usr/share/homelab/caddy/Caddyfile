@@ -48,3 +48,13 @@ home.shiva.co {
 	}
 	respond 403
 }
+
+# VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
+photos.shiva.co {
+	import cloudflare_dns
+	import home_networks
+	handle @home {
+		reverse_proxy 127.0.0.1:8765
+	}
+	respond 403
+}
