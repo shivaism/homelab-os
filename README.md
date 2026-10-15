@@ -636,12 +636,8 @@ own; to roll back by hand, run `sudo bootc rollback` and reboot.
 
 ### GitHub Actions
 
-The actions are pinned to commit SHAs, with the version in a comment, except
-`sigstore/cosign-installer`. It uses the floating `@v4` tag so cosign updates
-without a manual change. Its new releases reach the signing step without review,
-so check the signing step in the build log after a cosign major release. To
-update a pinned action, find the commit for the new tag, then change both the SHA
-and the comment:
+The actions are pinned to commit SHAs, with the version in a comment. To update
+one, find the commit for the new tag, then change both the SHA and the comment:
 
 ```bash
 gh api repos/actions/checkout/commits/v7 --jq .sha
