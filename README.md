@@ -405,6 +405,12 @@ findmnt /var/srv/data
 ls -l /var/srv/data /var/srv/data/photos
 ```
 
+### 5. Check the image signature
+
+Before you rely on the server, check that the image you installed is signed by
+this repo's build. See [Image signing](#image-signing) for the commands, and for
+turning on enforcement once the server is working.
+
 ## SSH access
 
 Authorized keys live in the repo at
@@ -682,6 +688,67 @@ is the directory for the `caddy` user's UID. The Caddyfile is in
 pulls each new build. A new image that fails to start rolls back to the previous
 one. Check Caddy after an update with the commands above.
 
+### Image signing
+
+Both published images are signed in CI with [cosign](https://docs.sigstore.dev/cosign/)
+using keyless signing. There's no signing key to store or lose. Instead, each
+build proves its identity with GitHub's OIDC token, and the signature is recorded
+in the public Rekor transparency log. Each signature is made over the image's
+digest, not its tag, so a signature can't be moved to a different image.
+
+The signing identity for each image is the workflow that built it, on `main`:
+
+| Image | Identity |
+|---|---|
+| `ghcr.io/shivaism/homelab-os` | `https://github.com/shivaism/homelab-os/.github/workflows/build.yml@refs/heads/main` |
+| `ghcr.io/shivaism/caddy-cloudflare` | `https://github.com/shivaism/homelab-os/.github/workflows/build-caddy.yml@refs/heads/main` |
+
+**Verify an image.** Install `cosign` on your workstation, then run:
+
+```bash
+cosign verify ghcr.io/shivaism/homelab-os:stable \
+  --certificate-identity https://github.com/shivaism/homelab-os/.github/workflows/build.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+cosign verify ghcr.io/shivaism/caddy-cloudflare:latest \
+  --certificate-identity https://github.com/shivaism/homelab-os/.github/workflows/build-caddy.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+A signed image prints its signature details and exits with status 0. Anything
+else means the image wasn't built by this repo's workflow, and it shouldn't be
+installed or run.
+
+**The first signed publish.** Images published before signing was added have no
+signature. To sign the current `:stable`, run the build workflow manually from
+the Actions tab with `force` set to true. That publishes a signed image even
+though its contents haven't changed. The Caddy workflow signs on every publish,
+so it's signed as soon as it next runs on `main`.
+
+**Enforcing signatures on the server.** Enforcement tells Podman and `bootc` to
+refuse any image that isn't signed by the identities above. Set it up after the
+server is installed and working, and not before. Do these steps:
+
+1. **Confirm the signatures are there.** Run the `cosign verify` commands above
+   from your workstation, and check that both pass.
+2. **Write a policy for each image.** Add an entry to `/etc/containers/policy.json`
+   for each image, with a `sigstoreSigned` requirement that names the identity
+   above and the OIDC issuer `https://token.actions.githubusercontent.com`. The
+   default for everything else should be `reject`. The exact field names for
+   keyless Fulcio identities depend on your Podman version, so take them from
+   `man containers-policy.json` on the server, and don't copy an example blindly.
+3. **Test that an unsigned image is refused.** Try to pull an image you know is
+   unsigned, such as a public one from another project. The pull should fail with
+   a signature error. If it succeeds, the policy isn't working, so don't go on.
+4. **Test that a signed image still pulls.** Pull `ghcr.io/shivaism/caddy-cloudflare:latest`,
+   and confirm it succeeds. Then check the next `bootc upgrade --check`.
+5. **Keep a note of the policy.** Record the identities and the policy file's
+   location, so you can update them if a workflow file moves.
+
+If a policy blocks an upgrade you want, the server stays on its current image. It
+doesn't get a broken one. Fix the policy, or roll back to the last good image with
+`bootc rollback`.
+
 ## Known gaps
 
 - **Scheduled rebuilds stop after 60 days without repo activity.** GitHub
@@ -705,11 +772,10 @@ one. Check Caddy after an update with the commands above.
   `photos-ingest` and `photos-review`, which share the same rule.
 - **The review page has no login.** It's meant for the homelab network only.
 - **Cockpit accepts password logins.** See [Image contents](#image-contents).
-- **Published images aren't signed.** The server installs whatever `:stable`
-  points to, every week. Signing images in CI with cosign, and having the server
-  accept only signed images, would stop a compromised GitHub account from pushing
-  an OS image the server installs. Deferred until the server and its upgrades are
-  proven, because a misconfigured signature policy can block upgrades.
+- **The server doesn't yet require signatures.** Both images are signed in CI
+  (see [Image signing](#image-signing)), but the server doesn't check them until
+  the policy in that section is set up. Set it up once the server is running, and
+  test it before relying on it, because a wrong policy can block upgrades.
 - **Drive changes are polled.** Edits made in Drive or the mobile app are picked
   up by a 15-minute timer. Google Drive's Changes API could report them within
   about a minute, with a cheap check that starts a sync only when something
