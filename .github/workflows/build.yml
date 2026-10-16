@@ -38,7 +38,6 @@ jobs:
       contents: read
       packages: write
       actions: read  # read earlier build artifacts for the package diff
-      id-token: write  # request a keyless signing identity from GitHub
 
     steps:
       - name: Checkout repository
@@ -160,15 +159,17 @@ jobs:
 
       - name: Label and publish image
         if: steps.decide.outputs.publish == 'true'
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           # Add the fingerprint as a label. The label is metadata, so the layers
           # and contents stay the same as the image that was fingerprinted.
           printf 'FROM homelab-os:candidate\nLABEL org.homelab.image-fingerprint=%s\n' "$FINGERPRINT" \
             | docker build -t "$IMAGE:stable" -t "$IMAGE:sha-$SHORT_SHA" -
           # Sign the pushed digest, not the tag, so the signature can't be moved
-          # to another image. The signature is keyless: the identity is this
-          # workflow on main, proven by GitHub's OIDC token, and recorded in the
-          # public Rekor transparency log.
+          # to another image. The private key is a GitHub secret. Its public half is
+          # in the image, so servers can check the signature against it.
           push_output="$(docker push "$IMAGE:stable" 2>&1)"
           echo "$push_output"
           digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)"
@@ -177,7 +178,7 @@ jobs:
               exit 1
           fi
           docker push "$IMAGE:sha-$SHORT_SHA"
-          cosign sign --yes "$IMAGE@$digest"
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
           echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify on publish

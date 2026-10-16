@@ -100,6 +100,17 @@ check_monitoring() {
     test -f /usr/share/homelab/restic-excludes
 }
 check "monitoring scripts" check_monitoring
+
+# The signature policy parses, and the public key it names is in the image. Without
+# the key, every pull would fail, so the build must catch this.
+check_signing() {
+    python3 -c 'import json; json.load(open("/etc/containers/policy.json"))'
+    key="$(python3 -c 'import json; print(json.load(open("/etc/containers/policy.json"))["transports"]["docker"]["ghcr.io/shivaism/homelab-os"][0]["keyPath"])')"
+    test -s "$key"
+    grep -q 'BEGIN PUBLIC KEY' "$key"
+}
+check "signature policy" check_signing
+check "monitoring scripts" check_monitoring
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"

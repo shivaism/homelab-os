@@ -31,7 +31,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write  # request a keyless signing identity from GitHub
 
     steps:
       - name: Checkout repository
@@ -87,11 +86,14 @@ jobs:
 
       - name: Publish image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           docker tag caddy-cloudflare:candidate "$IMAGE:latest"
           docker tag caddy-cloudflare:candidate "$IMAGE:sha-$SHORT_SHA"
-          # Sign the pushed digest, not the tag. The identity is this workflow on
-          # main, proven by GitHub's OIDC token, and recorded in Rekor.
+          # Sign the pushed digest, not the tag. The private key is a GitHub secret.
+          # Its public half is in the image, so servers can check the signature.
           push_output="$(docker push "$IMAGE:latest" 2>&1)"
           echo "$push_output"
           digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)"
@@ -100,5 +102,5 @@ jobs:
               exit 1
           fi
           docker push "$IMAGE:sha-$SHORT_SHA"
-          cosign sign --yes "$IMAGE@$digest"
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
           echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"

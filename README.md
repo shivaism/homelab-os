@@ -139,117 +139,6 @@ disk. The three subdirectories split it by sensitivity. The tmpfiles rule in
 The symlinks are created at boot by a tmpfiles rule. The real files stay in
 `/var/lib/homelab/`, so backups always capture the actual keys, not links.
 
-### Drive health (SMART)
-
-The drives were bought used, so `smartd` watches both the NVMe and the SATA SSD.
-Its config is `rootfs/etc/smartd.conf`:
-
-- A self-test runs at 04:00 every day: a short test Monday to Saturday, and a long
-  test on Sunday in place of the short one.
-- Temperature warnings at 50°C and 60°C.
-- Any warning or failure goes to the journal, and to ntfy when a topic is set.
-
-To set the ntfy topic on the server, keep it out of the repo:
-
-```bash
-echo 'your-topic-name' | sudo tee /var/lib/homelab/alerting/ntfy-topic
-```
-
-Check the results after install, and after each long test:
-
-```bash
-sudo smartctl -x /dev/nvme0        # NVMe: Percentage Used, Media and Data Integrity Errors
-sudo smartctl -x /dev/sda          # SATA SSD: Reallocated_Sector_Ct, Current_Pending_Sector, UDMA_CRC_Error_Count
-sudo smartctl -l selftest /dev/sda # self-test history
-```
-
-Run a long test on each drive before storing data on it (`sudo smartctl -t long /dev/sda`),
-and check the result when it finishes. Adjust device names to match the server.
-
-SMART only gives early warning. A warning doesn't roll back the OS, since it's a
-data-disk problem. Restic backups are the real safety net.
-
-### Monitoring and alerts
-
-Every alert goes through `homelab-notify`, which writes to the journal, sends to ntfy,
-and for urgent and high alerts also sends email. Priorities map to the phone's
-notification levels.
-
-| Alert | Priority | Source |
-|---|---|---|
-| Backup failed, or no success in 26 hours | urgent | `homelab-health`, via `backup-succeeded` |
-| SMART health check failed | urgent | `homelab-health`, and `smartd` |
-| systemd unit failed | urgent | `homelab-health` (`systemctl --failed`) |
-| Service not responding | urgent | `homelab-health` probes |
-| Boot failed greenboot checks | urgent | `/etc/greenboot/red.d`, reported on the next boot |
-| SMART warning | high | `smartd` |
-| Filesystem over 80% | high | `homelab-health` |
-| Data disk not mounted | high | `homelab-health` |
-| Certificate expires within 14 days, or can't be read | high | `homelab-health` |
-| Photos in `inbox/` over a week old | high | `homelab-health` |
-| Booted image changed (an upgrade) | default | `homelab-boot-report` |
-| Daily status summary, 08:00 | default | `homelab-digest` |
-
-An alert repeats once a day until its problem clears. The health checks run hourly,
-so a failed unit or service alerts within an hour.
-
-**Set up on the server:**
-
-1. Set the ntfy topic (see the SMART section).
-2. Create a check at healthchecks.io with a 60-minute period and a 30-minute grace
-   period. Store its ping URL outside the repo:
-
-   ```bash
-   echo 'https://hc-ping.com/your-uuid' | sudo tee /var/lib/homelab/alerting/healthchecks-url
-   ```
-
-3. Test it: `sudo systemctl start homelab-health.service`, then check the journal
-   with `journalctl -t homelab-notify`.
-
-**Email alerts (Gmail):** urgent and high alerts are also emailed, through Gmail's
-SMTP server. Gmail needs an app password, which requires 2-Step Verification on the
-account.
-
-1. Create an app password at `https://myaccount.google.com/apppasswords`. Give it a
-   name such as `homelab`, and copy the 16-character password.
-2. Encrypt the password on the server. It's read from the encrypted file at send time,
-   and never written to disk in plain text:
-
-   ```bash
-   read -rs APP_PASSWORD && printf %s "$APP_PASSWORD" | sudo systemd-creds encrypt --with-key=host --name=gmail_app_password - /var/lib/homelab/secrets/gmail_app_password.cred
-   unset APP_PASSWORD
-   ```
-
-3. Create the mail config from the template, and replace both `<your-gmail-address>`
-   placeholders with your Gmail address:
-
-   ```bash
-   sudo install -m 0600 /usr/share/homelab/mail/msmtprc.example /var/lib/homelab/alerting/msmtprc
-   sudoedit /var/lib/homelab/alerting/msmtprc
-   ```
-
-4. Set the address that receives alerts. It can be the same Gmail address:
-
-   ```bash
-   echo 'you@example.com' | sudo tee /var/lib/homelab/alerting/alert-email
-   ```
-
-5. Test it. Then check the mail log in the journal with `journalctl -t msmtp` if it
-   doesn't arrive:
-
-   ```bash
-   sudo /usr/libexec/homelab/homelab-notify urgent "Test alert" "Email test"
-   ```
-
-**Adding a backup:** list its name in `/usr/share/homelab/health/expected-backups`, and
-have the backup job run `backup-succeeded <name>` after it succeeds.
-
-**Adding a service probe:** add a `name URL` line to
-`/usr/share/homelab/health/probes`.
-
-The status summary is in `/var/lib/homelab-health/status.txt`. Monitoring is never a
-greenboot check, so an alert can't roll the OS back.
-
 ### Backups
 
 Restic runs nightly and backs up three paths:
@@ -460,6 +349,117 @@ still on the phone or in Google Photos on the Pixel XL is also a source.
 Test a restore into a scratch directory every few months, including
 `credential.secret` and one database.
 
+## Monitoring and alerts
+
+Every alert goes through `homelab-notify`, which writes to the journal, sends to ntfy,
+and for urgent and high alerts also sends email. Priorities map to the phone's
+notification levels.
+
+| Alert | Priority | Source |
+|---|---|---|
+| Backup failed, or no success in 26 hours | urgent | `homelab-health`, via `backup-succeeded` |
+| SMART health check failed | urgent | `homelab-health`, and `smartd` |
+| systemd unit failed | urgent | `homelab-health` (`systemctl --failed`) |
+| Service not responding | urgent | `homelab-health` probes |
+| Boot failed greenboot checks | urgent | `/etc/greenboot/red.d`, reported on the next boot |
+| SMART warning | high | `smartd` |
+| Filesystem over 80% | high | `homelab-health` |
+| Data disk not mounted | high | `homelab-health` |
+| Certificate expires within 14 days, or can't be read | high | `homelab-health` |
+| Photos in `inbox/` over a week old | high | `homelab-health` |
+| Booted image changed (an upgrade) | default | `homelab-boot-report` |
+| Daily status summary, 08:00 | default | `homelab-digest` |
+
+An alert repeats once a day until its problem clears. The health checks run hourly,
+so a failed unit or service alerts within an hour.
+
+**Set up on the server:**
+
+1. Set the ntfy topic (see the SMART section).
+2. Create a check at healthchecks.io with a 60-minute period and a 30-minute grace
+   period. Store its ping URL outside the repo:
+
+   ```bash
+   echo 'https://hc-ping.com/your-uuid' | sudo tee /var/lib/homelab/alerting/healthchecks-url
+   ```
+
+3. Test it: `sudo systemctl start homelab-health.service`, then check the journal
+   with `journalctl -t homelab-notify`.
+
+**Email alerts (Gmail):** urgent and high alerts are also emailed, through Gmail's
+SMTP server. Gmail needs an app password, which requires 2-Step Verification on the
+account.
+
+1. Create an app password at `https://myaccount.google.com/apppasswords`. Give it a
+   name such as `homelab`, and copy the 16-character password.
+2. Encrypt the password on the server. It's read from the encrypted file at send time,
+   and never written to disk in plain text:
+
+   ```bash
+   read -rs APP_PASSWORD && printf %s "$APP_PASSWORD" | sudo systemd-creds encrypt --with-key=host --name=gmail_app_password - /var/lib/homelab/secrets/gmail_app_password.cred
+   unset APP_PASSWORD
+   ```
+
+3. Create the mail config from the template, and replace both `<your-gmail-address>`
+   placeholders with your Gmail address:
+
+   ```bash
+   sudo install -m 0600 /usr/share/homelab/mail/msmtprc.example /var/lib/homelab/alerting/msmtprc
+   sudoedit /var/lib/homelab/alerting/msmtprc
+   ```
+
+4. Set the address that receives alerts. It can be the same Gmail address:
+
+   ```bash
+   echo 'you@example.com' | sudo tee /var/lib/homelab/alerting/alert-email
+   ```
+
+5. Test it. Then check the mail log in the journal with `journalctl -t msmtp` if it
+   doesn't arrive:
+
+   ```bash
+   sudo /usr/libexec/homelab/homelab-notify urgent "Test alert" "Email test"
+   ```
+
+**Adding a backup:** list its name in `/usr/share/homelab/health/expected-backups`, and
+have the backup job run `backup-succeeded <name>` after it succeeds.
+
+**Adding a service probe:** add a `name URL` line to
+`/usr/share/homelab/health/probes`.
+
+The status summary is in `/var/lib/homelab-health/status.txt`. Monitoring is never a
+greenboot check, so an alert can't roll the OS back.
+
+### Drive health
+
+The drives were bought used, so `smartd` watches both the NVMe and the SATA SSD.
+Its config is `rootfs/etc/smartd.conf`:
+
+- A self-test runs at 04:00 every day: a short test Monday to Saturday, and a long
+  test on Sunday in place of the short one.
+- Temperature warnings at 50°C and 60°C.
+- Any warning or failure goes to the journal, and to ntfy when a topic is set.
+
+To set the ntfy topic on the server, keep it out of the repo:
+
+```bash
+echo 'your-topic-name' | sudo tee /var/lib/homelab/alerting/ntfy-topic
+```
+
+Check the results after install, and after each long test:
+
+```bash
+sudo smartctl -x /dev/nvme0        # NVMe: Percentage Used, Media and Data Integrity Errors
+sudo smartctl -x /dev/sda          # SATA SSD: Reallocated_Sector_Ct, Current_Pending_Sector, UDMA_CRC_Error_Count
+sudo smartctl -l selftest /dev/sda # self-test history
+```
+
+Run a long test on each drive before storing data on it (`sudo smartctl -t long /dev/sda`),
+and check the result when it finishes. Adjust device names to match the server.
+
+SMART only gives early warning. A warning doesn't roll back the OS, since it's a
+data-disk problem. Restic backups are the real safety net.
+
 ## Fresh installation
 
 These steps assume an Intel J6412 with a 256 GB NVMe for the OS and a 2 TB SATA
@@ -538,11 +538,35 @@ findmnt /var/srv/data
 ls -l /var/srv/data /var/srv/data/photos
 ```
 
-### 5. Check the image signature
+### 5. Check the signature policy
 
-Before you rely on the server, check that the image you installed is signed by
-this repo's build. See [Image signing](#image-signing) for the commands, and for
-turning on enforcement once the server is working.
+The server enforces the signature policy from the image, so a pull that succeeds
+means the policy accepted the signature. Check that a signed image pulls, and that
+an unlisted one doesn't:
+
+```bash
+sudo podman pull ghcr.io/shivaism/caddy-cloudflare:latest
+sudo podman pull docker.io/library/alpine:latest
+```
+
+The first should succeed. The second should fail with a policy error, because
+Docker Hub images aren't in the policy. Then remove the test image:
+`sudo podman rmi docker.io/library/alpine:latest`. If the first pull fails, don't
+go on: the policy or the key is wrong, so fix it before upgrading. See
+[Image signing](#image-signing).
+
+### 6. Finish the one-time setup
+
+These steps need the server running, so they come after the install. Each one
+links to its own section.
+
+- **[Caddy](#caddy):** the Cloudflare token, the allow-list, DNS records, and port
+  forwards.
+- **[Monitoring and alerts](#monitoring-and-alerts):** the ntfy topic, the
+  healthchecks.io URL, and the Gmail app password for email alerts.
+- **[Photos](#photos):** the Samba share and the FolderSync profiles.
+- **[Drive health](#drive-health):** a long self-test on each drive, before
+  you store data on it.
 
 ## SSH access
 
@@ -825,64 +849,65 @@ one. Check Caddy after an update with the commands above.
 
 ### Image signing
 
-Both published images are signed in CI with [cosign](https://docs.sigstore.dev/cosign/)
-using keyless signing. There's no signing key to store or lose. Instead, each
-build proves its identity with GitHub's OIDC token, and the signature is recorded
-in the public Rekor transparency log. Each signature is made over the image's
-digest, not its tag, so a signature can't be moved to a different image.
+CI signs both published images with a key pair that lives outside the repo. The
+private key is a GitHub secret. The public key is in the image, at
+`rootfs/etc/containers/homelab-cosign.pub`, and the server uses it to check
+signatures. Each signature is made over the image's digest, not its tag, so it
+can't be moved to a different image.
 
-The signing identity for each image is the workflow that built it, on `main`:
+The signature policy is in the image, at `rootfs/etc/containers/policy.json`. It
+rejects any image that isn't listed. It accepts `homelab-os` and
+`caddy-cloudflare` only when they're signed with this key. Podman and `bootc` read
+the policy on every pull, so the server needs no setup beyond installing the image.
 
-| Image | Identity |
-|---|---|
-| `ghcr.io/shivaism/homelab-os` | `https://github.com/shivaism/homelab-os/.github/workflows/build.yml@refs/heads/main` |
-| `ghcr.io/shivaism/caddy-cloudflare` | `https://github.com/shivaism/homelab-os/.github/workflows/build-caddy.yml@refs/heads/main` |
-
-**Verify an image.** Install `cosign` on your workstation, then run:
+**Set up the key (once).** On a workstation, in a folder outside the repo:
 
 ```bash
-cosign verify ghcr.io/shivaism/homelab-os:stable \
-  --certificate-identity https://github.com/shivaism/homelab-os/.github/workflows/build.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-
-cosign verify ghcr.io/shivaism/caddy-cloudflare:latest \
-  --certificate-identity https://github.com/shivaism/homelab-os/.github/workflows/build-caddy.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign generate-key-pair
 ```
 
-A signed image prints its signature details and exits with status 0. Anything
-else means the image wasn't built by this repo's workflow, and it shouldn't be
-installed or run.
+It asks for a password, and writes `cosign.key` (encrypted) and `cosign.pub`. Then:
 
-**The first signed publish.** Images published before signing was added have no
-signature. To sign the current `:stable`, run the build workflow manually from
-the Actions tab with `force` set to true. That publishes a signed image even
-though its contents haven't changed. The Caddy workflow signs on every publish,
-so it's signed as soon as it next runs on `main`.
+1. Store `cosign.key` and its password in your password manager, and delete the
+   files from disk.
+2. Add both as secrets to the `homelab-os` repo, from the repo folder:
 
-**Enforcing signatures on the server.** Enforcement tells Podman and `bootc` to
-refuse any image that isn't signed by the identities above. Set it up after the
-server is installed and working, and not before. Do these steps:
+   ```bash
+   gh secret set COSIGN_PRIVATE_KEY < /path/to/cosign.key
+   gh secret set COSIGN_PASSWORD
+   ```
 
-1. **Confirm the signatures are there.** Run the `cosign verify` commands above
-   from your workstation, and check that both pass.
-2. **Write a policy for each image.** Add an entry to `/etc/containers/policy.json`
-   for each image, with a `sigstoreSigned` requirement that names the identity
-   above and the OIDC issuer `https://token.actions.githubusercontent.com`. The
-   default for everything else should be `reject`. The exact field names for
-   keyless Fulcio identities depend on your Podman version, so take them from
-   `man containers-policy.json` on the server, and don't copy an example blindly.
-3. **Test that an unsigned image is refused.** Try to pull an image you know is
-   unsigned, such as a public one from another project. The pull should fail with
-   a signature error. If it succeeds, the policy isn't working, so don't go on.
-4. **Test that a signed image still pulls.** Pull `ghcr.io/shivaism/caddy-cloudflare:latest`,
-   and confirm it succeeds. Then check the next `bootc upgrade --check`.
-5. **Keep a note of the policy.** Record the identities and the policy file's
-   location, so you can update them if a workflow file moves.
+   The second command prompts for the password.
+3. Copy `cosign.pub` to `rootfs/etc/containers/homelab-cosign.pub`, and commit it.
 
-If a policy blocks an upgrade you want, the server stays on its current image. It
-doesn't get a broken one. Fix the policy, or roll back to the last good image with
-`bootc rollback`.
+Don't run a build until both the secrets and the public key are in place. Without the
+key, the signing step fails. Without the key file, the policy can't be read, so every
+pull fails. The smoke test checks that the public key is in the image.
+
+**Verify an image.** From the repo folder, with `cosign` installed:
+
+```bash
+cosign verify --key rootfs/etc/containers/homelab-cosign.pub ghcr.io/shivaism/homelab-os:stable
+cosign verify --key rootfs/etc/containers/homelab-cosign.pub ghcr.io/shivaism/caddy-cloudflare:latest
+```
+
+A signed image prints its signature details and exits with status 0. Anything else
+means the image wasn't signed with this key, and it shouldn't be installed or run.
+
+**Sign the current images.** Images published before this key existed have no
+signature. After the key is in place, run both build workflows from the Actions tab:
+`build.yml` with `force` set to true, and `build-caddy.yml`. Then verify both images.
+
+**Rotate the key.** Generate a new pair, update both secrets and
+`homelab-cosign.pub`, and run both workflows. A server keeps trusting the old key
+until it upgrades to an image that carries the new public key, so rotate in one go.
+
+**If the policy blocks an upgrade.** The server stays on its current image, so
+nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade again.
+
+**Adding another registry.** Images not listed in `policy.json` are rejected. To pull
+an image from another registry, such as a future Forgejo or Vaultwarden image, add an
+entry for it. Use `insecureAcceptAnything` only for images you've checked yourself.
 
 ## Known gaps
 
@@ -907,10 +932,10 @@ doesn't get a broken one. Fix the policy, or roll back to the last good image wi
   `photos-ingest` and `photos-review`, which share the same rule.
 - **The review page has no login.** It's meant for the homelab network only.
 - **Cockpit accepts password logins.** See [Image contents](#image-contents).
-- **The server doesn't yet require signatures.** Both images are signed in CI
-  (see [Image signing](#image-signing)), but the server doesn't check them until
-  the policy in that section is set up. Set it up once the server is running, and
-  test it before relying on it, because a wrong policy can block upgrades.
+- **Signature enforcement is untested on a server.** The policy is in the image,
+  but it hasn't run on an installed server yet. Test it with
+  [Fresh installation](#fresh-installation), step 5, and fix the policy if a test
+  fails.
 - **Drive changes are polled.** Edits made in Drive or the mobile app are picked
   up by a 15-minute timer. Google Drive's Changes API could report them within
   about a minute, with a cheap check that starts a sync only when something

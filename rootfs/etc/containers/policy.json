@@ -1,0 +1,23 @@
+{
+    "default": [
+        {
+            "type": "reject"
+        }
+    ],
+    "transports": {
+        "docker": {
+            "ghcr.io/shivaism/homelab-os": [
+                {
+                    "type": "sigstoreSigned",
+                    "keyPath": "/etc/containers/homelab-cosign.pub"
+                }
+            ],
+            "ghcr.io/shivaism/caddy-cloudflare": [
+                {
+                    "type": "sigstoreSigned",
+                    "keyPath": "/etc/containers/homelab-cosign.pub"
+                }
+            ]
+        }
+    }
+}
