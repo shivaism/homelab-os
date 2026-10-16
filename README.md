@@ -157,6 +157,20 @@ restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/homelab \
 - **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
   per line. It lives in `rootfs/usr/share/homelab/` in the repo.
 
+**Router configs.** The two routers are backed up by the server, not by hand. A
+nightly job SSHes to each router with the server's outbound key, runs
+`sysupgrade -b` on it, and copies the archive to
+`/var/lib/homelab/backups/routers/<name>/`. Restic covers that path with the rest
+of `/var/lib/homelab`, so the archives go off-site with everything else.
+
+- **Restore** is one step on a reflashed router: copy the archive back, then run
+  `sysupgrade -r`. The archive holds the config and the secrets, so nothing needs
+  decrypting or editing.
+- **Custom files** must be listed in the router's `/etc/sysupgrade.conf`, such as
+  scripts and the AmneziaWG config. A file that isn't listed isn't in the archive.
+- **Test a restore** once on a spare router, or after a reset. An untested backup
+  isn't a backup.
+
 Each database service writes a consistent copy into `dumps/` before the backup
 runs. Vaultwarden uses `sqlite3 .backup`. Forgejo uses `forgejo dump` with
 `--skip-repository`, which writes the database and configuration, and leaves the
