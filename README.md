@@ -769,6 +769,98 @@ one, find the commit for the new tag, then change both the SHA and the comment:
 gh api repos/actions/checkout/commits/v7 --jq .sha
 ```
 
+### Image signing
+
+CI signs both published images with a key pair that lives outside the repo. The
+private key is a GitHub secret. The public key is in the image, at
+`rootfs/etc/containers/homelab-image-signing.pub`, and the server uses it to check
+signatures. Each signature is made over the image's digest, not its tag, so it
+can't be moved to a different image.
+
+The signature policy is in the image, at `rootfs/etc/containers/policy.json`. It
+rejects any image that isn't listed. It accepts `homelab-os` and
+`caddy-cloudflare` only when they're signed with this key. Podman and `bootc` read
+the policy on every pull, so the server needs no setup beyond installing the image.
+
+#### First-time setup
+
+These steps are done once. They're already complete for the current key.
+
+**Create the key.** On a workstation, in a folder outside the repo and outside any
+synced folder:
+
+```bash
+cosign generate-key-pair
+```
+
+It asks for a password, and writes `homelab-image-signing.key` (encrypted) and `homelab-image-signing.pub`. Then:
+
+1. Store `homelab-image-signing.key` and its password in your password manager, and delete the
+   files from disk.
+2. Add both as secrets to the `homelab-os` repo, from the repo folder:
+
+   ```bash
+   gh secret set COSIGN_PRIVATE_KEY < /path/to/homelab-image-signing.key
+   gh secret set COSIGN_PASSWORD
+   ```
+
+   The second command prompts for the password.
+3. Copy `homelab-image-signing.pub` to `rootfs/etc/containers/homelab-image-signing.pub`, and commit it.
+
+Don't run a build until both the secrets and the public key are in place. Without the
+key, the signing step fails. Without the key file, the policy can't be read, so every
+pull fails. The smoke test checks that the public key is in the image.
+
+**Sign the current images.** Images published before this key existed have no
+signature. After the key is in place, a push to `main` signs both images. Then verify
+them.
+
+**Verify an image.** From the repo folder, with `cosign` installed:
+
+```bash
+cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
+cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
+```
+
+A signed image prints its signature details and exits with status 0. Anything else
+means the image wasn't signed with this key, and it shouldn't be installed or run.
+
+**Check the policy on the server.** Once the server is installed, follow
+[Fresh installation](#fresh-installation), step 5.
+
+#### Ongoing
+
+Nothing needs doing for normal updates. CI signs each publish, and the server checks
+each pull against the policy. If a signing step fails, the publish fails with it, so
+an unsigned image never reaches the server. If an upgrade fails, check the signing
+step in the CI log for that build.
+
+#### Future actions
+
+- **Adding an image to the policy.** Do this when a new service image comes from
+  another registry, such as Forgejo or Vaultwarden, or when you publish a new image
+  of your own. Add an entry for it to `policy.json`. For your own images, use the
+  same key. Use `insecureAcceptAnything` only for images you've checked yourself.
+  Until then, the server rejects the image.
+- **Renaming or moving an image.** Do this if you rename or transfer a repo, or
+  change the owner of a published image. The key still works, but the policy names
+  the image path, so update the scope in `policy.json` and every image reference in
+  the quadlets and the README in the same change.
+- **Restoring the key.** Do this if the `COSIGN_PRIVATE_KEY` secret is deleted or
+  overwritten. Re-add it from your password manager with `gh secret set`. The secret
+  can't be read back, so the password manager copy is the only backup.
+- **Rotating the key.** Do this if the key or its password may have leaked, or if
+  you lose the password and the key file. Generate a new pair, update both secrets
+  and `homelab-image-signing.pub`, and push to `main` so both images are re-signed. A server
+  keeps trusting the old key until it upgrades to an image with the new public key,
+  so rotate in one go.
+- **Updating cosign.** Do this when Dependabot opens a PR to update
+  `sigstore/cosign-installer`. Check the signing step in the next build's log before
+  you rely on that build. A major cosign release may change the key format.
+
+**If the policy blocks an upgrade.** The server stays on its current image, so
+nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade again.
+
 ## Services
 
 ### Caddy
@@ -846,68 +938,6 @@ is the directory for the `caddy` user's UID. The Caddyfile is in
 **Updates.** The Caddy container tracks latest, and Podman's daily auto-update
 pulls each new build. A new image that fails to start rolls back to the previous
 one. Check Caddy after an update with the commands above.
-
-### Image signing
-
-CI signs both published images with a key pair that lives outside the repo. The
-private key is a GitHub secret. The public key is in the image, at
-`rootfs/etc/containers/homelab-cosign.pub`, and the server uses it to check
-signatures. Each signature is made over the image's digest, not its tag, so it
-can't be moved to a different image.
-
-The signature policy is in the image, at `rootfs/etc/containers/policy.json`. It
-rejects any image that isn't listed. It accepts `homelab-os` and
-`caddy-cloudflare` only when they're signed with this key. Podman and `bootc` read
-the policy on every pull, so the server needs no setup beyond installing the image.
-
-**Set up the key (once).** On a workstation, in a folder outside the repo:
-
-```bash
-cosign generate-key-pair
-```
-
-It asks for a password, and writes `cosign.key` (encrypted) and `cosign.pub`. Then:
-
-1. Store `cosign.key` and its password in your password manager, and delete the
-   files from disk.
-2. Add both as secrets to the `homelab-os` repo, from the repo folder:
-
-   ```bash
-   gh secret set COSIGN_PRIVATE_KEY < /path/to/cosign.key
-   gh secret set COSIGN_PASSWORD
-   ```
-
-   The second command prompts for the password.
-3. Copy `cosign.pub` to `rootfs/etc/containers/homelab-cosign.pub`, and commit it.
-
-Don't run a build until both the secrets and the public key are in place. Without the
-key, the signing step fails. Without the key file, the policy can't be read, so every
-pull fails. The smoke test checks that the public key is in the image.
-
-**Verify an image.** From the repo folder, with `cosign` installed:
-
-```bash
-cosign verify --key rootfs/etc/containers/homelab-cosign.pub ghcr.io/shivaism/homelab-os:stable
-cosign verify --key rootfs/etc/containers/homelab-cosign.pub ghcr.io/shivaism/caddy-cloudflare:latest
-```
-
-A signed image prints its signature details and exits with status 0. Anything else
-means the image wasn't signed with this key, and it shouldn't be installed or run.
-
-**Sign the current images.** Images published before this key existed have no
-signature. After the key is in place, run both build workflows from the Actions tab:
-`build.yml` with `force` set to true, and `build-caddy.yml`. Then verify both images.
-
-**Rotate the key.** Generate a new pair, update both secrets and
-`homelab-cosign.pub`, and run both workflows. A server keeps trusting the old key
-until it upgrades to an image that carries the new public key, so rotate in one go.
-
-**If the policy blocks an upgrade.** The server stays on its current image, so
-nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade again.
-
-**Adding another registry.** Images not listed in `policy.json` are rejected. To pull
-an image from another registry, such as a future Forgejo or Vaultwarden image, add an
-entry for it. Use `insecureAcceptAnything` only for images you've checked yourself.
 
 ## Known gaps
 

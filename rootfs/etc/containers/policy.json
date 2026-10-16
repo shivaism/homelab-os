@@ -9,13 +9,13 @@
             "ghcr.io/shivaism/homelab-os": [
                 {
                     "type": "sigstoreSigned",
-                    "keyPath": "/etc/containers/homelab-cosign.pub"
+                    "keyPath": "/etc/containers/homelab-image-signing.pub"
                 }
             ],
             "ghcr.io/shivaism/caddy-cloudflare": [
                 {
                     "type": "sigstoreSigned",
-                    "keyPath": "/etc/containers/homelab-cosign.pub"
+                    "keyPath": "/etc/containers/homelab-image-signing.pub"
                 }
             ]
         }
