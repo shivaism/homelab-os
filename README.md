@@ -91,7 +91,7 @@ holds `manifest` and `.review`, which control what gets filed.
 └── photos/                 # archive laid out like Google Photos, plus two staging folders
     ├── YYYY/MM/            # permanent archive, sorted by capture date
     ├── inbox/              # uploads from the phone, dated in photos-review, then ingested
-    ├── outbox/             # hard links to new files, synced to the Pixels
+    ├── outbox/             # hard links to new files, synced to the Pixel XL
     ├── manifest            # original and archived SHA-256 of each file, for duplicate checks
     └── .review             # which inbox files have been dated, and their hashes
 ```
@@ -290,22 +290,22 @@ Because documents are in restic, a file deleted in Drive or on the server can be
 restored from an earlier snapshot, even after Drive's trash is emptied.
 
 Container images and the rclone bisync cache aren't backed up. The photo library
-isn't in restic either. It's protected by the Pixels' Google Photos backups and
+isn't in restic either. It's protected by the Pixel XL's Google Photos backups and
 by the library itself, as described under [Photos](#photos).
 
 ### Photos
 
-The phone is the only camera, and the Pixels are the Google Photos backup. The
-server is the hub between them, and the library on the server is the permanent
-archive.
+The phone is the only camera, and the Pixel XL is the Google Photos backup. It's
+signed in to both Google accounts, and a batch goes to each account in turn. The
+server is the hub, and the library on the server is the permanent archive.
 
 ```
 Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos/YYYY/MM (permanent)
                                                   └─► photos/outbox (hard links)
                                                   FolderSync (two-way, manual)
-                                                  ┌───────┴───────┐
-                                                Pixel A         Pixel B
-                                              (Account A)     (Account B)
+                                                        │
+                                                    Pixel XL
+                                       Account A, then Account B
 ```
 
 **The steps, all manual:**
@@ -320,13 +320,15 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
    originals aren't listed, since they already have their dates.
 3. **Ingest on the server.** Run `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do.
    It switches to the `photos` user straight away, so it never parses files as root.
-4. **Pull the batch onto the Pixels.** Turn on each Pixel and charge it. Run its
+4. **Pull the batch onto the Pixel XL.** Turn it on and charge it. Run its
    FolderSync profile, which copies the outbox from the server into a folder that
-   Google Photos backs up. Google Photos then uploads the new files to its account.
-5. **Free up space on one Pixel.** Once both Pixels show the batch as backed up,
-   use Google Photos' **Free Up Space** on either one. The FolderSync profile
-   removes the deleted files from the outbox, and from the other Pixel the next
-   time it runs.
+   Google Photos backs up. With Google Photos set to account A, wait until the
+   batch shows as backed up.
+5. **Back up to account B.** Switch Google Photos to account B, and wait until the
+   batch shows as backed up there too. Don't free up space in between.
+6. **Free up space.** Once both accounts show the batch as backed up, use Google
+   Photos' **Free Up Space**. The FolderSync profile then removes the deleted
+   files from the outbox on its next run.
 
 **What the review page does.** When you save a date, it writes the date, time
 zone offset and any location into the file's EXIF with ExifTool, so Google Photos
@@ -405,28 +407,32 @@ inbox.
   cdnjs, with integrity checks, and map tiles from OpenStreetMap, so the browser
   needs internet access.
 
-**Rules for the Pixels:**
+**Rules for the Pixel XL:**
 
-- **Never clear the outbox early.** Free Up Space removes a file from the other
-  Pixel as well, so run it only after both Pixels have backed up the batch.
-  The sync alone isn't enough. The Google Photos backup is what counts.
-- **Keep nothing on the phones after upload.** FolderSync removes files from the
-  phone once they're on the server.
-- **Check the counts.** Before you clear the outbox, check that both Pixels show
-  the same number of files as the outbox.
-- **Keep the Pixels on a restricted network.** The Pixel XL no longer gets
-  security updates, so keep it away from your general devices.
+- **Never free up space before both accounts have the batch.** Free Up Space
+  removes the only local copy on the phone, so run it only after account A and
+  account B both show the batch as backed up. The sync alone isn't enough. The
+  Google Photos backup is what counts.
+- **Never clear the outbox early.** It's the source for the next batch, and the
+  library under `YYYY/MM/` is the copy of record.
+- **Check each account.** Before you free up space, compare the batch's file count
+  in account A and in account B with the count in the outbox.
+- **Check storage.** Each account needs room for the whole batch.
+- **Keep the Pixel XL on a restricted network.** It no longer gets security
+  updates, so keep it away from your general devices.
 
-**If something goes missing.** The library is the safety net. If a Pixel missed
-a batch, hard-link those files from `YYYY/MM/` into `outbox/` again. The next
-FolderSync run sends them to the Pixels, and the Pixel backs them up.
+**If something goes missing.** The library is the safety net. If a batch never
+reached one of the accounts and the phone still has the files, back them up
+before freeing space. If the space is already freed, hard-link those files from
+`YYYY/MM/` into `outbox/` again. The next FolderSync run sends them to the Pixel
+XL, and then back them up to each account in turn.
 
 **Checking the Google Photos copy.** Google's API no longer lets rclone or other
 tools read your full library, so this check is manual. Every few months, export
 your library from [Google Takeout](https://takeout.google.com), and compare it
 with `photos/YYYY/MM/` by file name, date and size. Copy anything missing into
 place: from the export into `photos/YYYY/MM/`, or from there into `outbox/` if
-the Pixels need it.
+the Pixel XL needs it.
 
 ### Recovery
 
@@ -448,8 +454,8 @@ A rebuild goes in this order:
 4. Start the services. The restored `.cred` files decrypt without re-entering values.
 
 The photo library isn't in restic. If the server is lost, rebuild `photos/YYYY/MM/`
-from Google Takeout, which holds everything the Pixels have backed up. Anything
-still on the phone or in Google Photos on the Pixels is also a source.
+from Google Takeout, which holds everything the Pixel XL has backed up. Anything
+still on the phone or in Google Photos on the Pixel XL is also a source.
 
 Test a restore into a scratch directory every few months, including
 `credential.secret` and one database.
@@ -888,7 +894,7 @@ doesn't get a broken one. Fix the policy, or roll back to the last good image wi
 - **No backups yet.** A restic service and timer are still to be added.
 - **The photo workflow isn't configured yet.** It still needs a Samba share for
   `photos/inbox/` and `photos/outbox/` (writing as a member of the `photos` group),
-  and FolderSync profiles on the phone and on each Pixel. The directories
+  and FolderSync profiles on the phone and on the Pixel XL. The directories
   themselves are created by `homelab-data-dirs.service`.
 - **The photo tools haven't run on the server.** They've been tested with stub
   tools on a Mac. On the server, check that ExifTool reads and writes dates, that
