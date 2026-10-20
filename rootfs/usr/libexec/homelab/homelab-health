@@ -56,19 +56,37 @@ check_units() {
     note "failed units: $count"
 }
 
-# Overall health of every drive. smartd alerts on its own warnings. This check
-# catches a drive whose self-assessment fails.
+# Overall health of every drive in /usr/share/homelab/health/expected-drives.
+# smartd alerts on its own warnings. This check catches a drive whose
+# self-assessment fails, and a drive that has disappeared from the scan, which
+# a scan-only check would silently drop.
 check_smart() {
-    local dev
+    local dev scan found scans
+    scans="$(smartctl --scan 2>/dev/null || true)"
     while read -r dev _; do
-        [ -n "$dev" ] || continue
+        case "$dev" in ''|'#'*) continue ;; esac
+        found=false
+        while read -r scan _; do
+            # A controller may appear as /dev/nvme0 or as a partition like
+            # /dev/nvme0n1, so a device counts as present if the scan entry is
+            # it or starts with it.
+            if [ "$scan" = "$dev" ] || [[ "$scan" == "$dev"n* ]] || [[ "$scan" == "$dev"/ ]]; then
+                found=true
+                break
+            fi
+        done <<< "$scans"
+        if ! "$found"; then
+            note "smart $dev: not found"
+            raise "smart-$dev" urgent "Expected drive $dev was not found by smartctl --scan"
+            continue
+        fi
         if smartctl -H "$dev" 2>/dev/null | grep -qE 'result: +(PASSED|OK)'; then
             note "smart $dev: passed"
         else
             note "smart $dev: not passed"
             raise "smart-$dev" urgent "SMART health check did not pass on $dev"
         fi
-    done < <(smartctl --scan 2>/dev/null)
+    done < /usr/share/homelab/health/expected-drives
 }
 
 # Backups listed in expected-backups. A backup calls backup-succeeded on success, so a
@@ -111,8 +129,9 @@ check_cert() {
     fi
 }
 
-# Local endpoints from the probes file. The checks run hourly, so a single failure is
-# already a sustained signal, and the alert fires on it.
+# Local endpoints from the probes file. One failed probe may be a blip, so a
+# service must fail three hourly runs in a row (about three hours) before the
+# urgent alert fires.
 check_probes() {
     local name url fails n
     while read -r name url _; do
@@ -124,9 +143,11 @@ check_probes() {
         else
             n=$(( $(cat "$fails" 2>/dev/null || echo 0) + 1 ))
             echo "$n" > "$fails"
-            note "service $name: not responding ($n)"
-            if [ "$n" -ge 1 ]; then
-                raise "service-$name" urgent "Service $name is not responding at $url"
+            if [ "$n" -ge 3 ]; then
+                raise "service-$name" urgent "Service $name has not responded for $n hours: $url"
+                note "service $name: not responding ($n hours)"
+            else
+                note "service $name: not responding ($n)"
             fi
         fi
     done < /usr/share/homelab/health/probes
