@@ -44,7 +44,8 @@ jobs:
           rootfs/etc/greenboot/red.d/*
 
       - name: actionlint
-        run: "$RUNNER_TEMP/actionlint"
+        run: |
+          "$RUNNER_TEMP/actionlint"
 
       - name: ruff
         # Newest ruff; findings it reports are style-level, not release gates.

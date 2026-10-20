@@ -282,7 +282,7 @@ def parse_number(value, low, high, label):
     try:
         number = float(value)
     except (TypeError, ValueError):
-        raise BadRequest(f"{label} must be a number")
+        raise BadRequest(f"{label} must be a number") from None
     if not low <= number <= high:
         raise BadRequest(f"{label} is out of range")
     return number
@@ -307,7 +307,7 @@ def save(body):
     try:
         local = dt.datetime.fromisoformat(f"{date_s}T{time_s}{offset}")
     except ValueError:
-        raise BadRequest("that date and time don't exist")
+        raise BadRequest("that date and time don't exist") from None
     lat = parse_number(body.get("lat"), -90, 90, "latitude")
     lon = parse_number(body.get("lon"), -180, 180, "longitude")
 
