@@ -4,9 +4,13 @@
 #   inbox/    new uploads (FolderSync writes here). Only top-level files are read.
 #   YYYY/MM/  the permanent archive, laid out like the Google Photos tree
 #   outbox/   hard links to newly added files, synced to the Pixels
-#   manifest  one line per archived file: "<original sha256>  <archived sha256>  <path>"
-#   .review   one line per reviewed file: "<reviewed sha256>  <original sha256>  <name>"
-#             written by photos-review when you save a date in the web page
+#   manifest  one JSON object per archived file:
+#               {"orig": <original sha256>, "sha": <archived sha256>, "rel": <path>}
+#   .review   one JSON object per reviewed file, written by photos-review when
+#             you save a date in the web page:
+#               {"reviewed": <sha256 after review>, "orig": <original sha256>,
+#                "name": <file name>}
+# Both files are JSON-lines, so any file name round-trips safely.
 #
 # A file in inbox/ is ingested only if it's:
 #   - a file with a real capture date (year 1990 or later) and a non-messenger
@@ -62,14 +66,19 @@ media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$'
 # still on disk. A manifest line alone isn't enough.
 existing_copy() {
     local orig="$1" rel
-    rel="$(awk -v h="$orig" '$1 == h { print $3; exit }' "$manifest")"
+    # -s slurps the file so the first match is picked inside jq: a path with a
+    # newline would otherwise be cut in half by head. || true keeps a bad line
+    # from aborting the run.
+    rel="$(jq -rs --arg h "$orig" 'map(select(.orig == $h) | .rel) | .[0] // empty' \
+        "$manifest" 2>/dev/null || true)"
     [ -n "$rel" ] && [ -f "$root/$rel" ] && printf '%s' "$rel"
 }
 
 # Print the original hash recorded for a reviewed file, if this exact content
 # was reviewed. Any change to the file gives a new hash, so it has no entry.
 reviewed_original() {
-    awk -v h="$1" '$1 == h { print $2; exit }' "$review"
+    jq -rs --arg h "$1" 'map(select(.reviewed == $h) | .orig) | .[0] // empty' \
+        "$review" 2>/dev/null || true
 }
 
 # Read the capture-date tags in one ExifTool call, as JSON. Dates come back
@@ -111,7 +120,9 @@ while IFS= read -r -d '' f; do
         continue
     fi
 
-    sha="$(sha256sum "$f" | cut -d' ' -f1)"
+    # The file goes in by stdin: a file name with a newline or backslash makes
+    # sha256sum escape its output, which would corrupt the hash.
+    sha="$(sha256sum < "$f" | cut -d' ' -f1)"
     meta="$(read_meta "$f")"
 
     # The original hash is the content as it arrived, before any review edits.
@@ -169,23 +180,30 @@ while IFS= read -r -d '' f; do
         continue
     fi
 
-    printf '%s  %s  %s\n' "$orig" "$sha" "${dest#"$root"/}" >> "$manifest"
+    printf '%s\n' "$(jq -cn --arg orig "$orig" --arg sha "$sha" \
+        --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"
 
+    # The archive is the copy of record, so a failed outbox link is logged, not
+    # fatal: the run goes on to the next file.
     out="$outbox/$(basename "$dest")"
-    [ -e "$out" ] && out="$outbox/$(basename "${dest%.*}")_${sha:0:8}.${ext}"
-    ln -- "$dest" "$out"
+    if [ -e "$out" ]; then
+        out="$outbox/$(basename "${dest%.*}")_${sha:0:8}.${ext}"
+    fi
+    if ! run ln -- "$dest" "$out"; then
+        log "could not link into outbox: $name"
+    fi
 
     log "added: $name -> ${dest#"$root"/}"
     added=$((added + 1))
 done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
 
-# Drop review entries for files that are no longer in the inbox.
+# Drop review entries for files that are no longer in the inbox. Each line is
+# JSON, so any file name round-trips, including ones with spaces or quotes.
 if ! $dry_run; then
     tmp="$review.tmp"
     : > "$tmp"
     while IFS= read -r line; do
-        # Fields are separated by two spaces; the name is everything after the second pair.
-        entry_name="$(printf '%s' "$line" | cut -d' ' -f5-)"
+        entry_name="$(printf '%s' "$line" | jq -r '.name // empty' 2>/dev/null || true)"
         if [ -n "$entry_name" ] && [ -e "$inbox/$entry_name" ]; then
             printf '%s\n' "$line" >> "$tmp"
         fi
