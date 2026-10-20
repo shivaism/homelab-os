@@ -8,8 +8,8 @@ set -u
 failed=0
 
 wait_active() {
-    local unit="$1" i
-    for i in $(seq 1 30); do
+    local unit="$1"
+    for _ in $(seq 1 30); do
         systemctl is-active --quiet "$unit" && return 0
         sleep 2
     done

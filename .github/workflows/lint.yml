@@ -1,0 +1,54 @@
+name: Lint
+
+on:
+  # Markdown can't fail a lint of shell or workflow files, so it doesn't
+  # trigger a run, the same as the build.
+  pull_request:
+    paths-ignore:
+      - "**.md"
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install shellcheck and actionlint
+        # shellcheck comes from the Ubuntu archive. actionlint has no package,
+        # so a pinned release tarball is used, the way actions here are pinned.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q shellcheck
+          curl -fsSL \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz \
+            | tar -xzf - -C "$RUNNER_TEMP" actionlint
+
+      - name: shellcheck
+        # Every shell script in the repo, by path.
+        run: >-
+          shellcheck
+          scripts/*.sh
+          rootfs/usr/libexec/homelab/*
+          rootfs/usr/bin/photos-ingest
+          rootfs/etc/greenboot/check/required.d/*
+          rootfs/etc/greenboot/red.d/*
+
+      - name: actionlint
+        run: |
+          "$RUNNER_TEMP/actionlint"
+
+      - name: ruff
+        # Newest ruff; findings it reports are style-level, not release gates.
+        run: |
+          pip install ruff
+          ruff check rootfs/usr/bin/photos-review

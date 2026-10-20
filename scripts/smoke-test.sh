@@ -11,8 +11,10 @@ results="$(mktemp)"
 trap 'rm -f "$results"' EXIT
 
 # The checks run inside the image. Each prints PASS or FAIL, with the last lines
-# of output on failure.
-if ! docker run --rm -i --entrypoint /bin/sh "$image" -s > "$results" 2>&1 <<'CHECKS'
+# of output on failure. HOMELAB_SCOPE is the registry path of the image being
+# built, so the signature policy can be checked against it.
+if ! docker run --rm -i -e HOMELAB_SCOPE="${HOMELAB_SCOPE:-ghcr.io/shivaism/homelab-os}" \
+    --entrypoint /bin/sh "$image" -s > "$results" 2>&1 <<'CHECKS'
 check() {
     name="$1"; shift
     if out="$("$@" 2>&1)"; then
@@ -46,7 +48,8 @@ check_units() {
         /etc/systemd/system/homelab-health.timer \
         /etc/systemd/system/homelab-digest.service \
         /etc/systemd/system/homelab-digest.timer \
-        /etc/systemd/system/homelab-boot-report.service
+        /etc/systemd/system/homelab-boot-report.service \
+        /etc/systemd/system/homelab-caddy-creds.service
 }
 check "unit files" check_units
 
@@ -61,6 +64,29 @@ check_sysusers() {
 }
 check "service users" check_sysusers
 
+# The caddy user's subordinate ID range, needed for its rootless containers.
+check_subuid() {
+    grep -q '^caddy:2000000:65536$' /etc/subuid
+    grep -q '^caddy:2000000:65536$' /etc/subgid
+}
+check "subuid range" check_subuid
+
+# The caddy quadlet becomes a systemd unit only at boot, so a broken one fails
+# late. quadlet ignores file arguments and scans its unit dirs, and as root it
+# skips the per-user subdirectories, so the quadlet is checked from a copy in
+# the system dir. --dryrun prints the generated unit to stdout.
+check_quadlet() {
+    quadlet="$(command -v quadlet 2>/dev/null || true)"
+    [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
+    [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
+    cp /etc/containers/systemd/users/901/caddy.container /etc/containers/systemd/caddy-smoke.container
+    "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'
+    rc=$?
+    rm -f /etc/containers/systemd/caddy-smoke.container
+    return "$rc"
+}
+check "caddy quadlet" check_quadlet
+
 # The photo scripts are installed and parse.
 check_scripts() {
     bash -n /usr/bin/photos-ingest
@@ -68,6 +94,28 @@ check_scripts() {
     test -f /usr/share/photos-review/index.html
 }
 check "photo scripts" check_scripts
+
+# The .review and manifest files are JSON-lines, so any file name round-trips.
+# Exercise photos-ingest's parsing with a file name that holds spaces and a
+# newline: it must be recognised as an already-archived duplicate.
+check_ingest_formats() {
+    # photos-ingest switches to the photos user when run as root, so the user
+    # must exist here and own the tree it writes to.
+    getent passwd photos >/dev/null || useradd photos
+    root=/tmp/ingest_root
+    rm -rf "$root" && mkdir -p "$root/inbox" "$root/outbox" "$root/2024/01"
+    name="$(printf 'a  b\nc.jpg')"
+    printf 'x' > "$root/inbox/$name"
+    printf 'x' > "$root/2024/01/$name"
+    # photos-ingest skips files modified in the last minute, so age the file.
+    touch -d '1 hour ago' "$root/inbox/$name"
+    sha="$(sha256sum < "$root/inbox/$name" | cut -d' ' -f1)"
+    printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$root/.review"
+    printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$root/manifest"
+    chown -R photos "$root"
+    PHOTOS_ROOT=$root /usr/bin/photos-ingest --dry-run 2>&1 | grep -q 'duplicate, removing'
+}
+check "photo data formats" check_ingest_formats
 
 # greenboot is a package of services and scripts, not a command, so check the package.
 check "greenboot package" rpm -q greenboot
@@ -79,6 +127,7 @@ check "greenboot checks" test -x /etc/greenboot/check/required.d/50-homelab-serv
 # No drives exist in CI, so this checks the config text, not a live run.
 check_smart() {
     grep -q '^DEVICESCAN .*-s (S/../\[1-6\]/04|L/../../7/04)' /etc/smartd.conf
+    grep -q '^/dev/' /usr/share/homelab/health/expected-drives
     test -x /usr/libexec/homelab/smart-notify
     bash -n /usr/libexec/homelab/smart-notify
 }
@@ -93,6 +142,7 @@ check_monitoring() {
         bash -n "$script"
     done
     test -f /usr/share/homelab/health/expected-backups
+    test -f /usr/share/homelab/health/expected-drives
     test -f /usr/share/homelab/health/probes
     test -s /usr/share/homelab/health/cert-host
     test -f /usr/share/homelab/mail/msmtprc.example
@@ -101,16 +151,30 @@ check_monitoring() {
 }
 check "monitoring scripts" check_monitoring
 
-# The signature policy parses, and the public key it names is in the image. Without
-# the key, every pull would fail, so the build must catch this.
+# The signature policy parses, names the image being published, and the public
+# key it names is in the image. Without the key, every pull would fail, so the
+# build must catch this. HOMELAB_SCOPE is the registry path of the image; if
+# the repository is renamed, the policy must be updated in the same change.
 check_signing() {
-    python3 -c 'import json; json.load(open("/etc/containers/policy.json"))'
-    key="$(python3 -c 'import json; print(json.load(open("/etc/containers/policy.json"))["transports"]["docker"]["ghcr.io/shivaism/homelab-os"][0]["keyPath"])')"
-    test -s "$key"
-    grep -q 'BEGIN PUBLIC KEY' "$key"
+    python3 - "$HOMELAB_SCOPE" <<'PYEOF'
+import json, sys
+scope = sys.argv[1]
+scopes = json.load(open("/etc/containers/policy.json"))["transports"]["docker"]
+if scope not in scopes:
+    sys.exit(f"policy.json has no scope for {scope}")
+rule = scopes[scope][0]
+if rule.get("type") != "sigstoreSigned":
+    sys.exit(f"{scope} is not sigstoreSigned in policy.json")
+key = rule.get("keyPath", "")
+try:
+    data = open(key, "rb").read()
+except OSError as exc:
+    sys.exit(f"cannot read {key}: {exc}")
+if b"BEGIN PUBLIC KEY" not in data:
+    sys.exit(f"{key} is not a public key")
+PYEOF
 }
 check "signature policy" check_signing
-check "monitoring scripts" check_monitoring
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"

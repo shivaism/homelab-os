@@ -1,0 +1,9 @@
+# Drives the server must have, one device per line. Lines starting with # are
+# comments. homelab-health alerts when a drive here is missing or fails its
+# SMART health check, so a dying drive can't quietly drop out of the checks.
+# Drives that smartctl finds but that aren't listed here are still watched by
+# smartd (DEVICESCAN), but aren't required.
+# Check the device names on the server (see the README, Drive health) and
+# change them here if they differ.
+/dev/nvme0
+/dev/sda

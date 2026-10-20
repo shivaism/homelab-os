@@ -1,0 +1,5 @@
+# actionlint's bundled label list doesn't include every GitHub-hosted runner
+# yet. ubuntu-26.04 is a real hosted label: the build workflows run on it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

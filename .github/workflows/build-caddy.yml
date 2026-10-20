@@ -96,7 +96,14 @@ jobs:
           # Its public half is in the image, so servers can check the signature.
           push_output="$(docker push "$IMAGE:latest" 2>&1)"
           echo "$push_output"
-          digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)"
+          # The registry is the source of truth for the digest. Parsing the push
+          # output is the fallback, in case the inspect form changes.
+          digest="$(docker buildx imagetools inspect "$IMAGE:latest" \
+            --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          case "$digest" in
+            sha256:*) ;;
+            *) digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)" ;;
+          esac
           if [ -z "$digest" ]; then
               echo "could not read the pushed digest; not signing" >&2
               exit 1

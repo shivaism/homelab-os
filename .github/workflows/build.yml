@@ -67,7 +67,12 @@ jobs:
       - name: Smoke test
         # A failing check fails the job before anything is published, so a broken
         # image never reaches the server. Results appear in the job summary.
-        run: scripts/smoke-test.sh homelab-os:candidate
+        # The scope is checked against the signature policy, so a renamed repo
+        # fails here instead of on the server. The run is a block scalar: in a
+        # plain scalar, YAML folds the continuation's newline into a space.
+        run: |-
+          HOMELAB_SCOPE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-os" \
+            scripts/smoke-test.sh homelab-os:candidate
 
       - name: Fingerprint image contents
         # The per-file list is kept as an artifact, so two builds can be diffed
@@ -172,7 +177,14 @@ jobs:
           # in the image, so servers can check the signature against it.
           push_output="$(docker push "$IMAGE:stable" 2>&1)"
           echo "$push_output"
-          digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)"
+          # The registry is the source of truth for the digest. Parsing the push
+          # output is the fallback, in case the inspect form changes.
+          digest="$(docker buildx imagetools inspect "$IMAGE:stable" \
+            --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          case "$digest" in
+            sha256:*) ;;
+            *) digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)" ;;
+          esac
           if [ -z "$digest" ]; then
               echo "could not read the pushed digest; not signing" >&2
               exit 1
