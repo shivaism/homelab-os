@@ -68,9 +68,11 @@ jobs:
         # A failing check fails the job before anything is published, so a broken
         # image never reaches the server. Results appear in the job summary.
         # The scope is checked against the signature policy, so a renamed repo
-        # fails here instead of on the server.
-        run: HOMELAB_SCOPE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-os" \
-          scripts/smoke-test.sh homelab-os:candidate
+        # fails here instead of on the server. The run is a block scalar: in a
+        # plain scalar, YAML folds the continuation's newline into a space.
+        run: |-
+          HOMELAB_SCOPE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-os" \
+            scripts/smoke-test.sh homelab-os:candidate
 
       - name: Fingerprint image contents
         # The per-file list is kept as an artifact, so two builds can be diffed
