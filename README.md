@@ -24,6 +24,7 @@ updates.
 | `rootfs/usr/libexec/homelab/homelab-notify` | Sends one alert to the journal and to ntfy |
 | `rootfs/usr/libexec/homelab/homelab-health` | Checks disks, units, SMART, backups, certificates, services, and photos |
 | `rootfs/usr/libexec/homelab/smart-notify` | Passes smartd warnings to `homelab-notify` |
+| `rootfs/usr/share/homelab/health/expected-drives` | The drives `homelab-health` requires to be present and SMART-healthy |
 | `rootfs/etc/systemd/system/homelab-data-dirs.service` | Creates the data disk's directory layout, with owners, once it's mounted |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
@@ -92,8 +93,8 @@ holds `manifest` and `.review`, which control what gets filed.
     ├── YYYY/MM/            # permanent archive, sorted by capture date
     ├── inbox/              # uploads from the phone, dated in photos-review, then ingested
     ├── outbox/             # hard links to new files, synced to the Pixel XL
-    ├── manifest            # original and archived SHA-256 of each file, for duplicate checks
-    └── .review             # which inbox files have been dated, and their hashes
+    ├── manifest            # JSON lines: original and archived SHA-256 of each file, for duplicate checks
+    └── .review             # JSON lines: which inbox files have been dated, and their hashes
 ```
 
 - **Documents** sync both ways with Google account A, so you can edit them in
@@ -258,6 +259,9 @@ saving midnight.
 - Files that aren't photos or videos are left alone. So are dotfiles, such as the
   `._` files macOS creates over Samba, and anything in a subfolder. Configure
   FolderSync to upload flat, with no subfolders.
+- Voice notes and other audio (`.opus`, `.ogg`) aren't archived. They stay in
+  `inbox/`, and the stale-inbox alert counts them, so delete them by hand once
+  you've listened.
 - A file is filed only if it's been reviewed and is unchanged since, or it has a
   real capture date and its name isn't a WhatsApp or WeChat one. A capture date is
   `DateTimeOriginal`, or `CreateDate` or `MediaCreateDate` for videos, from 1990
@@ -374,7 +378,7 @@ notification levels.
 | Backup failed, or no success in 26 hours | urgent | `homelab-health`, via `backup-succeeded` |
 | SMART health check failed | urgent | `homelab-health`, and `smartd` |
 | systemd unit failed | urgent | `homelab-health` (`systemctl --failed`) |
-| Service not responding | urgent | `homelab-health` probes |
+| Service not responding for 3 hours | urgent | `homelab-health` probes |
 | Boot failed greenboot checks | urgent | `/etc/greenboot/red.d`, reported on the next boot |
 | SMART warning | high | `smartd` |
 | Filesystem over 80% | high | `homelab-health` |
@@ -385,7 +389,8 @@ notification levels.
 | Daily status summary, 08:00 | default | `homelab-digest` |
 
 An alert repeats once a day until its problem clears. The health checks run hourly,
-so a failed unit or service alerts within an hour.
+so a failed unit alerts within an hour. A service probe must fail three hourly
+runs in a row before its alert, since one failed probe may be a blip.
 
 **Set up on the server:**
 
@@ -453,6 +458,13 @@ Its config is `rootfs/etc/smartd.conf`:
   test on Sunday in place of the short one.
 - Temperature warnings at 50°C and 60°C.
 - Any warning or failure goes to the journal, and to ntfy when a topic is set.
+
+`homelab-health` also verifies each drive listed in
+`/usr/share/homelab/health/expected-drives` is present and passes its SMART
+health check. A drive that disappears from the scan alerts, instead of quietly
+dropping out of the checks. The file lists `/dev/nvme0` and `/dev/sda`; check
+the names on your server with `lsblk` and change the file in the repo if yours
+differ. Drives found by the scan but not listed are still watched by `smartd`.
 
 To set the ntfy topic on the server, keep it out of the repo:
 
@@ -713,9 +725,11 @@ starts using it, and publishes it without a PR. Each publish is gated, and a
 server that fails after an upgrade rolls back:
 
 1. **The smoke test** runs against the built image before anything is published.
-   It checks that the tools exist, `sshd` accepts its config, the units and
-   service users are valid, and the photo scripts parse. A failing check fails
-   the build, so nothing is published. The results appear in the job summary.
+   It checks that the tools exist, `sshd` accepts its config, the units, the
+   caddy quadlet and the service users are valid, the photo scripts parse and
+   their shared data files round-trip, and the signature policy names the image
+   being published. A failing check fails the build, so nothing is published.
+   The results appear in the job summary.
 2. **The package changes** section of the job summary lists what changed in the
    installed packages since the last main build, so a major version jump is
    visible.
