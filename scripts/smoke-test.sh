@@ -72,11 +72,18 @@ check_subuid() {
 check "subuid range" check_subuid
 
 # The caddy quadlet becomes a systemd unit only at boot, so a broken one fails
-# late. Generate it here; quadlet's --dryrun prints the generated unit.
+# late. quadlet ignores file arguments and scans its unit dirs, and as root it
+# skips the per-user subdirectories, so the quadlet is checked from a copy in
+# the system dir. --dryrun prints the generated unit to stdout.
 check_quadlet() {
-    /usr/libexec/podman/quadlet --dryrun \
-        /etc/containers/systemd/users/901/caddy.container 2>/dev/null \
-        | grep -q 'ExecStart=.*podman'
+    quadlet="$(command -v quadlet 2>/dev/null || true)"
+    [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
+    [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
+    cp /etc/containers/systemd/users/901/caddy.container /etc/containers/systemd/caddy-smoke.container
+    "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'
+    rc=$?
+    rm -f /etc/containers/systemd/caddy-smoke.container
+    return "$rc"
 }
 check "caddy quadlet" check_quadlet
 
