@@ -891,6 +891,74 @@ nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade a
 
 ## Services
 
+### Dynamic DNS
+
+The home connection has a dynamic public IP. The OpenWrt gateway router runs a
+DDNS updater that keeps the Cloudflare DNS records pointing at the current
+address. The server doesn't run the updater, so nothing on it changes when the
+IP does.
+
+The updater uses the `ddns-scripts` package with its Cloudflare provider. It
+keeps one record current, `gateway`, which holds the home connection's public
+address. Every other public name is a wildcard CNAME that points to it:
+
+| Record | Type | Points to |
+|---|---|---|
+| `gateway.<zone>` | A | The current public address, updated by the router |
+| `*.<zone>` | CNAME | `gateway.<zone>` |
+
+Names such as `code`, `vpn` and `vault` resolve through the wildcard, so each
+needs no record of its own. Add an explicit record only where a name must
+differ from the wildcard.
+
+**Setup, once, on the router.**
+
+1. **Create a separate Cloudflare token.** Use *Zone → DNS → Edit*, limited to
+   the zone. Don't reuse the Caddy token, so each one can be revoked on its own.
+2. **Install the updater.** Check the package names for your OpenWrt release,
+   then install `ddns-scripts` and its Cloudflare provider:
+   ```bash
+   opkg update && opkg install ddns-scripts ddns-scripts-cloudflare
+   ```
+   On newer OpenWrt releases that use `apk`, use `apk add` with the same package names.
+3. **Configure a service section** in `/etc/config/ddns`, one per record. Check
+   the option names against the `ddns-scripts` documentation for your version:
+   ```
+   config service 'code'
+       option enabled '1'
+       option service_name 'cloudflare.com-v4'
+       option domain 'gateway.<zone>'
+       option username '<zone>'
+       option password '<api-token>'
+       option use_https '1'
+       option ip_source 'web'
+       option check_interval '10'
+       option check_unit 'minutes'
+   ```
+4. **Keep the token on the router only.** Don't put it in this repo. The router
+   config, including the token, goes into the nightly router backup (see
+   [Backups](#backups)). Restic encrypts it there.
+5. **Start it and check the result:**
+   ```bash
+   /etc/init.d/ddns restart
+   logread -e ddns
+   ```
+   Then compare the record with the router's current WAN address. The two should match.
+
+**Operating it.**
+
+- **TTL.** Keep the TTL on the `gateway` record short, so a new IP is picked up
+  quickly. The wildcard CNAME follows whatever the `gateway` record says. A short TTL means clients re-check often, which is fine for a
+  low-traffic homelab.
+- **During an IP change,** every name behind the wildcard, including `code` and
+  the VPN endpoint, fails until the updater notices the change and the new record
+  propagates. Expect a short outage each
+  time the IP changes.
+- **If the updater can't reach Cloudflare,** the records keep the old address.
+  Check `logread -e ddns` first when public access or the VPN stops working.
+- **Caddy needs no changes** when the IP changes. Its allow-list matches the
+  client's address, not the server's public one.
+
 ### Caddy
 
 Caddy is the reverse proxy for every web service. It runs as a rootless container,
@@ -934,8 +1002,12 @@ Other names under `shiva.co` get the certificate and a 404.
    ranges live only in this host file, not in the repo.
 4. **Make the image public.** In GitHub, set the `caddy-cloudflare` package to
    public, as with `homelab-os`, so the server can pull it without a login.
-5. **Set the DNS records.** In Cloudflare, add an `A` record for `code` pointing
-   to your public IP, with the proxy off (DNS only). Don't add public records for
+5. **Set the DNS records.** The router's DDNS updater keeps the `gateway` A record
+   current, and a wildcard CNAME (`*`) points to it, so `code` needs no record of
+   its own. Keep both records DNS only, with the proxy off. See
+   [Dynamic DNS](#dynamic-dns). The wildcard also resolves `vault`, `home` and
+   `photos` publicly. The Caddy allow-list blocks them from outside, and step 6
+   keeps them internal for home and VPN clients. Don't add public records for
    `vault`, `home` or `photos`. Those names should resolve only on your internal DNS,
    which needs to be set up first (see below).
 6. **Internal DNS.** Point `vault.shiva.co`, `home.shiva.co` and `photos.shiva.co` to the server's
