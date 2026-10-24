@@ -1,4 +1,7 @@
 [Unit]
+# Keep retrying at boot, while the network comes up. Without this, a few early failures
+# stop systemd from trying again.
+StartLimitIntervalSec=0
 Description=Caddy reverse proxy
 # homelab-caddy-creds.service runs before this user's manager starts (see its
 # Before=user@901.service). User units can't depend on system units directly.
