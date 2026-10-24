@@ -386,7 +386,7 @@ notification levels.
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
 | Photos in `inbox/` over a week old | high | `homelab-health` |
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
-| Weekly status summary, Wednesday 19:00 | default | `homelab-digest` |
+| Weekly status summary, Thursday 19:00 | default | `homelab-digest` |
 
 An alert repeats once a day until its problem clears. The health checks run hourly,
 so a failed unit alerts within an hour. A service probe must fail three hourly
@@ -710,15 +710,41 @@ After a reboot, `sudo bootc status | grep imageDigest | head -1` shows the runni
 
 ### Automatic upgrades
 
-The server upgrades itself every Thursday at 04:00 KST (Wednesday 19:00 UTC),
-using `bootc-fetch-apply-updates.timer`. CI rebuilds the image two hours earlier,
-at 02:00 KST, so the upgrade picks up the newest build. If there's nothing new, the
-run does nothing. If there is, the server stages it and reboots into it.
+The server upgrades itself every Thursday at 04:00 KST (Wednesday 19:00 UTC), with up
+to 10 minutes of random delay. CI rebuilds the image two hours earlier, at 02:00 KST, so
+the upgrade picks up the newest build. If the server is off at the scheduled time, it
+runs at the next boot.
 
-The schedule lives in `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer.d/schedule.conf`.
-If the server is off at the scheduled time, it upgrades at the next boot.
+The timer is `bootc-fetch-apply-updates.timer`, and its schedule is in
+`rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer.d/schedule.conf`. The
+distribution's default intervals are cleared, so it runs only on that schedule.
 
-Check the timer and the last run:
+The timer starts `homelab-upgrade --unattended` (see
+[Upgrading by hand](#upgrading-by-hand)). The run goes like this:
+
+1. **Target.** The helper reads the amd64 digest that `:stable` points to.
+2. **Nothing to do.** If the server is already on that digest, the run ends. Nothing
+   reboots. This is the usual case.
+3. **Stage.** Otherwise it runs `bootc upgrade`, then checks that the queued digest
+   matches the target. A mismatch ends the run without rebooting.
+4. **Prepare.** It makes `/boot` writable and confirms the staged image is still queued.
+   Then it waits 10 seconds and reboots.
+5. **Finalise.** At shutdown, ostree writes the new boot entry, which needs `/boot`
+   writable. The server then boots the new image.
+6. **Check.** Greenboot runs its required checks. If they keep failing, greenboot rolls
+   back to the previous image.
+
+**Why the remount.** Greenboot leaves `/boot` read-only after each boot. Without the
+remount, ostree can't finalise a staged image at shutdown, so the staged image is
+dropped and the server reboots into the old one, which happened several times before
+the fix. The helper prevents that.
+
+**Notifications.** After the reboot, the boot report emails `Homelab image changed`.
+A failed run shows up as a failed unit in the next hourly health check, which emails
+you. The status summary is sent on Thursdays at 19:00 KST, after the upgrade, so it
+includes the outcome.
+
+Check the timer and the previous run:
 
 ```bash
 systemctl list-timers bootc-fetch-apply-updates.timer
@@ -739,7 +765,8 @@ bootc status
 **Pausing automatic upgrades.** To stop them, run
 `sudo systemctl disable --now bootc-fetch-apply-updates.timer`. Re-enable it
 with `sudo systemctl enable --now bootc-fetch-apply-updates.timer`. To upgrade
-now, run `sudo bootc upgrade` and then `sudo systemctl reboot`.
+now, run `sudo /usr/libexec/homelab/homelab-upgrade`, or `homelab-upgrade` once it's
+on your PATH.
 
 **Before you rely on it,** run one manual upgrade and one `bootc rollback` on
 the server, so you've seen both work.
