@@ -196,6 +196,14 @@ check "vaultwarden units" check_vaultwarden
 # The upgrade helper is installed and parses.
 check "upgrade helper" bash -n /usr/libexec/homelab/homelab-upgrade
 check "upgrade verify" bash -n /usr/libexec/homelab/homelab-upgrade-verify
+
+# /boot is a plain bind mount, not an automount. The automount is masked, because it
+# drops staged upgrades at shutdown (see the README, Automatic upgrades).
+check_boot_mask() {
+    test -L /etc/systemd/system/boot.automount
+    test "$(readlink /etc/systemd/system/boot.automount)" = /dev/null
+}
+check "boot automount masked" check_boot_mask
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"
