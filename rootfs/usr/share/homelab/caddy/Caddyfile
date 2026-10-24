@@ -4,6 +4,12 @@
 # One wildcard certificate covers *.shiva.co. Names don't appear in certificate
 # transparency logs, because each subdomain reuses that certificate.
 
+# Global options. The email is the Let's Encrypt account contact, so certificate
+# expiry notices reach the homelab mailbox.
+{
+	email <backup-account-email>
+}
+
 # Defines the (home_networks) snippet: the networks allowed to reach VPN-only sites.
 # It's host-specific, so it lives in /var/lib/homelab/config, not in this repo. Until it's set,
 # only loopback is allowed.
