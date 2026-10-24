@@ -56,16 +56,30 @@ if [ "$queued" != "$want" ]; then
 fi
 say "OK: the queued image is the target."
 
-say "Step 4/4: reboot"
-# ostree finalises a staged image at shutdown, and that needs /boot writable. Greenboot
-# leaves /boot read-only, so make it writable here, and check the staged image survived.
-mount -o remount,rw /boot || { say "Could not make /boot writable. Not rebooting."; exit 1; }
-staged="$(bootc status 2>/dev/null | grep -A6 '  staged:' | grep -o 'sha256:[0-9a-f]*' | head -1 || true)"
-if [ -z "$staged" ]; then
-    say "Nothing is staged after the remount. Not rebooting."
+say "Step 4/4: finalise, check the default, and reboot"
+# Finalise the staged image now, while the system is running. Doing it at shutdown fails,
+# because OSTree can't remount /boot read-write then, and the staged image is dropped.
+mount -o remount,rw /boot 2>/dev/null || true
+say "Finalising the staged image (ostree admin finalize-staged)"
+ostree admin finalize-staged || { say "Could not finalise the staged image. Not rebooting."; exit 1; }
+
+pending="$(ostree admin status | awk '/\(pending\)/{print $2; exit}')"
+current="$(ostree admin status | awk '/^\*/{print $2; exit}')"
+if [ -n "$pending" ] && [ "$pending" != "$current" ]; then
+    say "Making the new deployment the default: $pending"
+    ostree admin set-default "$pending" || { say "set-default failed. Not rebooting."; exit 1; }
+    current="$(ostree admin status | awk '/^\*/{print $2; exit}')"
+fi
+if [ -n "$pending" ] && [ "$current" != "$pending" ]; then
+    say "The new deployment isn't the default. Not rebooting."
     exit 1
 fi
-say "Staged image still queued: $staged"
+say "Default deployment: $current"
+
+# The boot-time check compares this with the running image, and emails the result.
+mkdir -p /var/lib/homelab-health
+printf '%s\n' "$want" > /var/lib/homelab-health/upgrade-expect
+say "Recorded the expected digest for the boot-time check."
 if [ -t 0 ] && [ "$unattended" = 0 ]; then
     say "Rebooting in 10 seconds. Press Enter to reboot now, or Ctrl-C to cancel."
     for i in $(seq 10 -1 1); do

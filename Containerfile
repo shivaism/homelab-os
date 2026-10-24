@@ -91,7 +91,8 @@ RUN systemctl enable \
         photos-review.service \
         homelab-health.timer \
         homelab-digest.timer \
-        homelab-boot-report.service
+        homelab-boot-report.service \
+        homelab-upgrade-verify.service
 
 # Rootless containers need a range of subordinate user IDs. useradd normally sets
 # these, but the caddy user is created at boot by sysusers, so its range is listed

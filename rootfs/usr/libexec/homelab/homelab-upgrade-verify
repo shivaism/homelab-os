@@ -1,0 +1,20 @@
+#!/bin/bash
+# Runs once per boot. If homelab-upgrade recorded an expected digest before rebooting,
+# this checks that the running image matches it, and emails the result. It does nothing
+# when no upgrade was in progress.
+set -u
+
+expect_file=/var/lib/homelab-health/upgrade-expect
+NOTIFY=/usr/libexec/homelab/homelab-notify
+
+[ -r "$expect_file" ] || exit 0
+expected="$(cat "$expect_file")"
+rm -f "$expect_file"
+
+booted="$(bootc status 2>/dev/null | grep imageDigest | head -1 | awk '{print $2}')"
+if [ "$booted" = "$expected" ]; then
+    "$NOTIFY" default "Upgrade applied" "The server booted the expected image: $booted"
+else
+    "$NOTIFY" urgent "Upgrade did not apply" "Expected $expected, but the server booted ${booted:-an unknown image}. Check 'sudo bootc status' and 'sudo ostree admin status'."
+fi
+exit 0

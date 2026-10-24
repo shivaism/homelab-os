@@ -195,6 +195,7 @@ check "vaultwarden units" check_vaultwarden
 
 # The upgrade helper is installed and parses.
 check "upgrade helper" bash -n /usr/libexec/homelab/homelab-upgrade
+check "upgrade verify" bash -n /usr/libexec/homelab/homelab-upgrade-verify
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"
