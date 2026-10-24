@@ -55,6 +55,36 @@ home.shiva.co {
 	respond 403
 }
 
+# VPN and home network only: the router's admin page, on its homelab address. Its
+# certificate is self-signed, so Caddy doesn't verify it on this hop.
+router.shiva.co {
+	import cloudflare_dns
+	import home_networks
+	handle @home {
+		reverse_proxy https://<router-address> {
+			transport http {
+				tls_insecure_skip_verify
+			}
+		}
+	}
+	respond 403
+}
+
+# VPN and home network only: Cockpit on this server. Cockpit only accepts requests from
+# the origins listed in cockpit.conf, so cockpit.shiva.co must be listed there.
+cockpit.shiva.co {
+	import cloudflare_dns
+	import home_networks
+	handle @home {
+		reverse_proxy https://127.0.0.1:9090 {
+			transport http {
+				tls_insecure_skip_verify
+			}
+		}
+	}
+	respond 403
+}
+
 # VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
 photos.shiva.co {
 	import cloudflare_dns
