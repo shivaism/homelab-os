@@ -85,16 +85,16 @@ cockpit.shiva.co {
 	respond 403
 }
 
-# VPN and home network only: the Wi-Fi access point's admin page, on its homelab
-# address. Like the router, its certificate is self-signed, so Caddy doesn't verify it.
+# VPN and home network only: the Wi-Fi access point's admin page, on its main-VLAN
+# address, reached through the router's rule for the server. The AP serves plain HTTP.
 wifi.shiva.co {
 	import cloudflare_dns
 	import home_networks
 	handle @home {
-		reverse_proxy https://<router-address> {
-			transport http {
-				tls_insecure_skip_verify
-			}
+		reverse_proxy http://<ap-address>:80
+	}
+	respond 403
+}
 		}
 	}
 	respond 403
