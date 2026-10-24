@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply bootc updates on the weekly schedule
+Documentation=man:bootc(8)
+ConditionPathExists=/run/ostree-booted
+
+[Timer]
+# Thursday 04:00 KST (Wednesday 19:00 UTC). CI rebuilds the image at 17:00 UTC on
+# Wednesdays, two hours earlier, so the upgrade picks up the newest build.
+OnCalendar=Wed *-*-* 19:00:00 UTC
+RandomizedDelaySec=10m
+# If the server was off at the scheduled time, run the upgrade at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
