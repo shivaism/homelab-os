@@ -60,10 +60,10 @@ RUN dnf install -y \
 # Masking (not just disabling) stops firewalld from starting even if a package pulls it in.
 RUN systemctl mask firewalld.service
 
-# Remove services the server doesn't use: Bluetooth, mDNS (avahi), and the legacy
-# iptables service (ip6tables). Podman and the host firewall rules use nftables, which
-# stays. Packages that other installed packages need (gssproxy, mdadm, lvm2) stay too.
-RUN dnf remove -y bluez avahi iptables-services && dnf clean all
+# Remove services the server doesn't use: Bluetooth, mDNS (avahi), the legacy iptables
+# service (ip6tables), and NFS (with its RPC and Kerberos helpers). Podman and the host
+# firewall rules use nftables, which stays. mdadm and lvm2 stay: the disk tools need them.
+RUN dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3-client-utils rpcbind gssproxy && dnf clean all
 
 # Users are defined in rootfs/usr/lib/sysusers.d/ and created at boot, not here.
 # The admin user, shiva, is in wheel for sudo. No password is set in the image.
