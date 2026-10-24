@@ -1,0 +1,21 @@
+#!/bin/bash
+# Writes a consistent copy of the Vaultwarden database, for restic to back up. Runs as the
+# vaultwarden user each night. sqlite3 .backup copes with the database being in use, and
+# the copy is checked before it replaces the previous one.
+set -euo pipefail
+
+db=/var/srv/data/apps/vaultwarden/db.sqlite3
+dir=/var/srv/data/apps/vaultwarden/dumps
+tmp="$dir/db.sqlite3.tmp"
+
+mkdir -p "$dir"
+rm -f "$tmp"
+sqlite3 "$db" ".backup '$tmp'"
+
+if [ "$(sqlite3 "$tmp" 'PRAGMA integrity_check;')" != "ok" ]; then
+    rm -f "$tmp"
+    echo "integrity check failed; keeping the previous dump" >&2
+    exit 1
+fi
+mv -f "$tmp" "$dir/db.sqlite3"
+echo "dumped $(stat -c %s "$dir/db.sqlite3") bytes to $dir/db.sqlite3"

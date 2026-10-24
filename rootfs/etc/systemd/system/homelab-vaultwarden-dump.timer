@@ -1,0 +1,9 @@
+[Unit]
+Description=Dump the Vaultwarden database each night
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

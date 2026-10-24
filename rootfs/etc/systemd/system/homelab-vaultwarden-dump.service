@@ -1,0 +1,12 @@
+[Unit]
+Description=Dump the Vaultwarden database for backup
+Requires=var-srv-data.mount
+After=var-srv-data.mount homelab-data-dirs.service
+
+[Service]
+Type=oneshot
+User=vaultwarden
+Group=vaultwarden
+ExecStart=/usr/libexec/homelab/vaultwarden-dump
+# Record the success for the monitoring. The + runs this step as root, which owns the record.
+ExecStartPost=+/usr/libexec/homelab/backup-succeeded vaultwarden-dump
