@@ -1,6 +1,7 @@
 #!/bin/bash
-# Upgrades to the image that :stable points to now, and checks that bootc queued that
-# exact image. Run as root. It never reboots: reboot yourself once it says OK.
+# Upgrades to the image that :stable points to now, checks that bootc queued that exact
+# image, and reboots into it. Run as root. It only reboots after the check passes, so a
+# mismatch leaves the server running on its current image.
 #
 # :stable can move between your upgrade and the next one, so this reads the target
 # from the registry first, then compares it with the digest bootc queues.
@@ -22,7 +23,8 @@ echo "$out"
 queued="$(printf '%s\n' "$out" | grep -o 'Digest: sha256:[0-9a-f]*' | tail -1 | cut -d' ' -f2 || true)"
 
 if [ "$queued" = "$want" ]; then
-    echo "OK: bootc queued $queued, which matches the target. Reboot when ready."
+    echo "OK: bootc queued $queued, which matches the target. Rebooting."
+    systemctl reboot
 else
     echo "MISMATCH: bootc queued '${queued:-nothing}', target is $want. Do not reboot."
     exit 1
