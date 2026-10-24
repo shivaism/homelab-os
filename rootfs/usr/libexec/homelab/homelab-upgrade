@@ -63,18 +63,30 @@ mount -o remount,rw /boot 2>/dev/null || true
 say "Finalising the staged image (ostree admin finalize-staged)"
 ostree admin finalize-staged || { say "Could not finalise the staged image. Not rebooting."; exit 1; }
 
-pending="$(ostree admin status | awk '/\(pending\)/{print $2; exit}')"
-current="$(ostree admin status | awk '/^\*/{print $2; exit}')"
-if [ -n "$pending" ] && [ "$pending" != "$current" ]; then
-    say "Making the new deployment the default: $pending"
-    ostree admin set-default "$pending" || { say "set-default failed. Not rebooting."; exit 1; }
-    current="$(ostree admin status | awk '/^\*/{print $2; exit}')"
+# set-default takes a deployment's index in the list that ostree admin status prints, not its
+# checksum. Index 0 is the default, the one the next boot uses. Each deployment line has a
+# checksum; the origin lines below them don't.
+deployment_index() {
+    ostree admin status | awk -v want="$1" '
+        /[0-9a-f]+\.[0-9]+/ {
+            i++
+            if (want == "pending" && /\(pending\)/) { print i - 1; exit }
+        }'
+}
+pending="$(deployment_index pending)"
+if [ -z "$pending" ]; then
+    say "No pending deployment found. Not rebooting."
+    exit 1
 fi
-if [ -n "$pending" ] && [ "$current" != "$pending" ]; then
+if [ "$pending" != "0" ]; then
+    say "Making the new deployment the default: index $pending"
+    ostree admin set-default "$pending" || { say "set-default failed. Not rebooting."; exit 1; }
+fi
+if [ "$(deployment_index pending)" != "0" ]; then
     say "The new deployment isn't the default. Not rebooting."
     exit 1
 fi
-say "Default deployment: $current"
+say "The new deployment is the default (index 0)."
 
 # The boot-time check compares this with the running image, and emails the result.
 mkdir -p /var/lib/homelab-health
