@@ -198,6 +198,7 @@ check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
 # The upgrade helper is installed and parses.
 check "upgrade helper" bash -n /usr/libexec/homelab/homelab-upgrade
 check "upgrade verify" bash -n /usr/libexec/homelab/homelab-upgrade-verify
+check "upgrade command link" test "$(readlink /usr/bin/homelab-upgrade)" = /usr/libexec/homelab/homelab-upgrade
 
 # /boot is a plain bind mount, not an automount. The automount is masked, because it
 # drops staged upgrades at shutdown (see the README, Automatic upgrades).

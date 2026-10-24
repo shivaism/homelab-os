@@ -76,6 +76,10 @@ COPY rootfs/ /
 # The sudoers file must be 0440, which git can't store, so set it here and check it parses.
 RUN chmod 0440 /etc/sudoers.d/agent && visudo -cf /etc/sudoers.d/agent
 
+# /usr is read-only on the running system, so the short command name is linked at build
+# time. A tmpfiles rule can't create it at boot.
+RUN ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade
+
 # Enabled after the COPY, because some of these unit files come from rootfs/.
 RUN systemctl enable \
         cockpit.socket \

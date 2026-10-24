@@ -686,7 +686,8 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<GOOD_COMMIT>   # pin a known-
 ```
 
 `homelab-upgrade` is the normal way to upgrade. It's on the default PATH through
-`/usr/local/bin/homelab-upgrade`, and it runs as root. The raw `bootc upgrade` still
+`/usr/bin/homelab-upgrade`, a symlink made at image build time (`/usr` is read-only on
+the running system, so it can't be created on the server). It runs as root. The raw `bootc upgrade` still
 works, but it doesn't check what it queued, so use the helper unless you need to.
 
 ### Scheduled tasks
