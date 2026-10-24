@@ -68,6 +68,9 @@ RUN systemctl mask firewalld.service
 # Repo-managed files: SSH policy, authorized keys, units, scripts and config.
 COPY rootfs/ /
 
+# The sudoers file must be 0440, which git can't store, so set it here and check it parses.
+RUN chmod 0440 /etc/sudoers.d/agent && visudo -cf /etc/sudoers.d/agent
+
 # Enabled after the COPY, because some of these unit files come from rootfs/.
 RUN systemctl enable \
         cockpit.socket \

@@ -896,6 +896,21 @@ step in the CI log for that build.
 **If the policy blocks an upgrade.** The server stays on its current image, so
 nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade again.
 
+### Automation account
+
+The `agent` account is for read-only checks, so an automation tool can inspect the
+server without your admin login. It isn't in `wheel`, has no password, and logs in
+with its own key only. The key's entry in `authorized_keys` is restricted: no port
+forwarding and no terminal.
+
+Its sudo rights are listed in `rootfs/etc/sudoers.d/agent`. They cover service status,
+journal reads, `bootc status`, and SMART reads. They don't allow service restarts,
+SMART tests, or package or config changes. The journal rules aren't fully constrained,
+since sudo matches arguments as text, so review them if the list grows.
+
+To revoke it, remove its line from `rootfs/usr/share/homelab/ssh/authorized_keys/agent`
+and from `AllowUsers` in the SSH config, then upgrade the server.
+
 ## Services
 
 ### Dynamic DNS

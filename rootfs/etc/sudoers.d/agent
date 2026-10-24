@@ -1,0 +1,5 @@
+# Read-only checks for the automation account. Nothing here changes the system:
+# no service restarts, no SMART tests, no package or config changes. The journal
+# arguments are not fully constrained, so the account can still pass journalctl
+# options that rotate or vacuum the journal. Keep that in mind if this grows.
+agent ALL=(root) NOPASSWD: /usr/bin/systemctl status *, /usr/bin/journalctl -u *, /usr/bin/journalctl -b *, /usr/bin/bootc status, /usr/sbin/smartctl -a *, /usr/sbin/smartctl -A *, /usr/sbin/smartctl -H *, /usr/sbin/smartctl -l *, /usr/sbin/smartctl --scan
