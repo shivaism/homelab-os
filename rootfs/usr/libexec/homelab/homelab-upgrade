@@ -1,31 +1,67 @@
 #!/bin/bash
 # Upgrades to the image that :stable points to now, checks that bootc queued that exact
-# image, and reboots into it. Run as root. It only reboots after the check passes, so a
-# mismatch leaves the server running on its current image.
+# image, and reboots into it after a countdown. Run as root.
 #
-# :stable can move between your upgrade and the next one, so this reads the target
-# from the registry first, then compares it with the digest bootc queues.
-set -euo pipefail
+# During the countdown, press Enter to reboot straight away, or Ctrl-C to cancel. Cancelling
+# leaves the upgrade queued, so it still applies at the next boot. A mismatch never reboots.
+set -uo pipefail
 
+say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+trap 'printf "\n"; say "Cancelled. The upgrade stays queued and applies at the next boot."; exit 130' INT
+
+booted() { bootc status 2>/dev/null | grep imageDigest | head -1 | awk '{print $2}'; }
+
+say "Step 1/4: finding the target"
+say "Booted now: $(booted)"
 token="$(curl -fsS 'https://ghcr.io/token?scope=repository:shivaism/homelab-os:pull' |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')" || {
+    say "Could not get a registry token. Nothing changed."; exit 1; }
 index="$(curl -fsS -H "Authorization: Bearer $token" \
     -H 'Accept: application/vnd.oci.image.index.v1+json' \
-    https://ghcr.io/v2/shivaism/homelab-os/manifests/stable)"
+    https://ghcr.io/v2/shivaism/homelab-os/manifests/stable)" || {
+    say "Could not read :stable. Nothing changed."; exit 1; }
 want="$(printf '%s' "$index" | python3 -c '
 import json, sys
 print(next(m["digest"] for m in json.load(sys.stdin)["manifests"]
-           if m["platform"]["architecture"] == "amd64"))')"
-echo "target (amd64): $want"
+           if m["platform"]["architecture"] == "amd64"))')" || {
+    say "No amd64 image in :stable. Nothing changed."; exit 1; }
+say "Target (amd64 image in :stable): $want"
 
-out="$(bootc upgrade 2>&1)" || true
-echo "$out"
-queued="$(printf '%s\n' "$out" | grep -o 'Digest: sha256:[0-9a-f]*' | tail -1 | cut -d' ' -f2 || true)"
-
-if [ "$queued" = "$want" ]; then
-    echo "OK: bootc queued $queued, which matches the target. Rebooting."
-    systemctl reboot
-else
-    echo "MISMATCH: bootc queued '${queued:-nothing}', target is $want. Do not reboot."
+say "Step 2/4: running bootc upgrade. Its output follows."
+tmp="$(mktemp)"
+bootc upgrade 2>&1 | tee "$tmp"
+rc="${PIPESTATUS[0]}"
+if [ "$rc" -ne 0 ]; then
+    rm -f "$tmp"
+    say "bootc upgrade failed (exit $rc). Nothing is queued. Check the output above."
     exit 1
 fi
+queued="$(grep -o 'Digest: sha256:[0-9a-f]*' "$tmp" | tail -1 | cut -d' ' -f2)"
+rm -f "$tmp"
+
+say "Step 3/4: checking the queued image"
+say "bootc queued: ${queued:-nothing}"
+say "Target:       $want"
+if [ "$queued" != "$want" ]; then
+    say "MISMATCH. Not rebooting. Check 'sudo bootc status' before trying again."
+    exit 1
+fi
+say "OK: the queued image is the target."
+
+say "Step 4/4: reboot"
+if [ -t 0 ]; then
+    say "Rebooting in 10 seconds. Press Enter to reboot now, or Ctrl-C to cancel."
+    for i in $(seq 10 -1 1); do
+        printf '\r  %2d...' "$i"
+        if read -r -t 1 _; then
+            break
+        fi
+    done
+    printf '\n'
+else
+    say "No terminal attached, so waiting 10 seconds before rebooting."
+    sleep 10
+fi
+say "Rebooting now. Your SSH session will drop, and the server should be back in a few minutes."
+say "After it's back, 'sudo bootc status' should show the target digest as booted."
+systemctl reboot
