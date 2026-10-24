@@ -192,6 +192,9 @@ check_vaultwarden() {
     test -x /usr/libexec/homelab/vaultwarden-signups
 }
 check "vaultwarden units" check_vaultwarden
+
+# The upgrade helper is installed and parses.
+check "upgrade helper" bash -n /usr/libexec/homelab/homelab-upgrade
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"

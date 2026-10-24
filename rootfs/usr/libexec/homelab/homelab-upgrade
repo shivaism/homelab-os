@@ -1,0 +1,29 @@
+#!/bin/bash
+# Upgrades to the image that :stable points to now, and checks that bootc queued that
+# exact image. Run as root. It never reboots: reboot yourself once it says OK.
+#
+# :stable can move between your upgrade and the next one, so this reads the target
+# from the registry first, then compares it with the digest bootc queues.
+set -euo pipefail
+
+token="$(curl -fsS 'https://ghcr.io/token?scope=repository:shivaism/homelab-os:pull' |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+index="$(curl -fsS -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json' \
+    https://ghcr.io/v2/shivaism/homelab-os/manifests/stable)"
+want="$(printf '%s' "$index" | python3 -c '
+import json, sys
+print(next(m["digest"] for m in json.load(sys.stdin)["manifests"]
+           if m["platform"]["architecture"] == "amd64"))')"
+echo "target (amd64): $want"
+
+out="$(bootc upgrade 2>&1)" || true
+echo "$out"
+queued="$(printf '%s\n' "$out" | grep -o 'Digest: sha256:[0-9a-f]*' | tail -1 | cut -d' ' -f2 || true)"
+
+if [ "$queued" = "$want" ]; then
+    echo "OK: bootc queued $queued, which matches the target. Reboot when ready."
+else
+    echo "MISMATCH: bootc queued '${queued:-nothing}', target is $want. Do not reboot."
+    exit 1
+fi
