@@ -911,6 +911,26 @@ since sudo matches arguments as text, so review them if the list grows.
 To revoke it, remove its line from `rootfs/usr/share/homelab/ssh/authorized_keys/agent`
 and from `AllowUsers` in the SSH config, then upgrade the server.
 
+### Vaultwarden
+
+Vaultwarden runs as a rootless container, as the `vaultwarden` user, and Caddy serves
+it at `vault.shiva.co` on the home network and the VPN. Its database and attachments
+are in `/var/srv/data/apps/vaultwarden`.
+
+**Creating your account.** Signups are on until the vault has its first account, then
+off after the next restart. So:
+
+1. Restart the service after the upgrade, if it isn't already running:
+   `sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`.
+2. Open `https://vault.shiva.co`, and create your account with `<your-email>`.
+3. Turn on two-factor authentication straight away, with a passkey or an
+   authenticator app.
+4. Restart the service once more, so signups turn off:
+   `sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`.
+
+The admin page is off, since there's no admin token. Use the normal web vault to manage
+the account.
+
 ## Services
 
 ### Dynamic DNS

@@ -1,0 +1,18 @@
+#!/bin/bash
+# Allows signups only while the vault has no accounts. It writes SIGNUPS_ALLOWED for the
+# container to read, and runs before each start. Once the first account exists, the next
+# restart turns signups off, so no manual edit is needed.
+set -u
+
+out="$1"
+db=/var/srv/data/apps/vaultwarden/db.sqlite3
+users=0
+if [ -f "$db" ]; then
+    users="$(sqlite3 "$db" 'select count(*) from users' 2>/dev/null || echo 0)"
+fi
+if [ "$users" = 0 ]; then
+    allowed=true
+else
+    allowed=false
+fi
+printf 'SIGNUPS_ALLOWED=%s\n' "$allowed" > "$out"

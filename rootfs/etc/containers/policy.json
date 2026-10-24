@@ -23,6 +23,11 @@
                         "type": "matchRepository"
                     }
                 }
+            ],
+            "docker.io/vaultwarden/server": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
             ]
         }
     }

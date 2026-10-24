@@ -97,7 +97,9 @@ RUN systemctl enable \
 # these, but the caddy user is created at boot by sysusers, so its range is listed
 # here. The range sits well away from the ranges useradd gives normal users.
 RUN printf 'caddy:2000000:65536\n' >> /etc/subuid \
-    && printf 'caddy:2000000:65536\n' >> /etc/subgid
+    && printf 'caddy:2000000:65536\n' >> /etc/subgid \
+    && printf 'vaultwarden:2065536:65536\n' >> /etc/subuid \
+    && printf 'vaultwarden:2065536:65536\n' >> /etc/subgid
 
 # Podman's auto-update also runs for rootless containers. Enabling the user timer
 # globally turns it on for every user, including caddy.

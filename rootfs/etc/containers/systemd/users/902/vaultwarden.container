@@ -1,0 +1,28 @@
+[Unit]
+Description=Vaultwarden password manager
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+# The official image. It isn't signed by this repo, so the policy has a scoped exception
+# for it (see containers/policy.json). Tracks latest, and Podman's daily auto-update
+# pulls new builds.
+Image=docker.io/vaultwarden/server:latest
+AutoUpdate=registry
+# Host networking, as with Caddy. Caddy reaches it on 127.0.0.1:8000 and is the only
+# route in.
+Network=host
+Environment=DOMAIN=https://vault.shiva.co
+Environment=ROCKET_ADDRESS=127.0.0.1
+Environment=ROCKET_PORT=8000
+# No ADMIN_TOKEN, so the admin page is off. SIGNUPS_ALLOWED comes from the file written
+# by vaultwarden-signups before each start.
+EnvironmentFile=%t/vaultwarden-signups.env
+Volume=/var/srv/data/apps/vaultwarden:/data:Z
+
+[Service]
+ExecStartPre=/usr/libexec/homelab/vaultwarden-signups %t/vaultwarden-signups.env
+Restart=always
+
+[Install]
+WantedBy=default.target

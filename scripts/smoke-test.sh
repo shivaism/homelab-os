@@ -183,6 +183,15 @@ check_agent() {
     visudo -cf /etc/sudoers.d/agent
 }
 check "automation account" check_agent
+
+# Vaultwarden: the user, its quadlet, and the signup script are present and parse.
+check_vaultwarden() {
+    grep -q '^u vaultwarden 902 ' /usr/lib/sysusers.d/homelab.conf
+    test -s /etc/containers/systemd/users/902/vaultwarden.container
+    bash -n /usr/libexec/homelab/vaultwarden-signups
+    test -x /usr/libexec/homelab/vaultwarden-signups
+}
+check "vaultwarden units" check_vaultwarden
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"
