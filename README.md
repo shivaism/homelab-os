@@ -661,13 +661,52 @@ you out. Keep the Fedora live USB for recovery.
 ## Maintenance
 
 ```bash
+homelab-upgrade              # upgrade to the current :stable, verify it, then reboot
 bootc status                 # current, staged and rollback deployments
 sudo bootc upgrade --check   # is a newer image available?
-sudo bootc upgrade           # stage the newest image
-sudo systemctl reboot        # boot into it
 sudo bootc rollback          # go back to the previous image, then reboot
 sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<GOOD_COMMIT>   # pin a known-good build
 ```
+
+`homelab-upgrade` is the normal way to upgrade. It's on the default PATH through
+`/usr/local/bin/homelab-upgrade`, and it runs as root. The raw `bootc upgrade` still
+works, but it doesn't check what it queued, so use the helper unless you need to.
+
+### Upgrading by hand
+
+`homelab-upgrade` does four things, and prints each step as it goes:
+
+1. **Finds the target.** It reads the image that `:stable` points to in the registry,
+   and records the amd64 digest. It also prints the digest the server is running now.
+2. **Runs `bootc upgrade`,** showing its output as it runs.
+3. **Checks the queued image.** It compares the digest `bootc` queued with the target.
+   If they differ, it stops and doesn't reboot.
+4. **Reboots.** It counts down from 10 seconds. Press **Enter** to reboot straight away,
+   or **Ctrl-C** to cancel. Cancelling leaves the upgrade queued, so it applies at the
+   next boot.
+
+Expect the output to look like this:
+
+```
+[18:02:11] Step 1/4: finding the target
+[18:02:11] Booted now: sha256:...
+[18:02:12] Target (amd64 image in :stable): sha256:...
+[18:02:12] Step 2/4: running bootc upgrade. Its output follows.
+...
+[18:02:40] Step 3/4: checking the queued image
+[18:02:40] OK: the queued image is the target.
+[18:02:40] Step 4/4: reboot
+```
+
+**Why the digests look different.** The registry's `:stable` tag points to an index,
+which lists one image per platform. `cosign` and the registry report the index digest.
+`bootc` reports the amd64 image inside it. The helper compares the amd64 digest, so
+the two numbers match even though they differ.
+
+**If it says MISMATCH,** don't reboot. Run `sudo bootc status` and check the staged
+deployment. Then run the helper again, since `:stable` may have moved on.
+
+After a reboot, `sudo bootc status | grep imageDigest | head -1` shows the running digest.
 
 ### Automatic upgrades
 
@@ -791,8 +830,8 @@ Markdown files skip CI, since they can't change the image.
 #### Server OS upgrade
 
 Once a change is merged and `:stable` is published, the server picks it up in
-its next weekly upgrade. To apply it sooner, run
-`sudo bootc upgrade` and reboot. If a boot fails, greenboot rolls back on its
+its next weekly upgrade. To apply it sooner, run `homelab-upgrade` (see
+[Upgrading by hand](#upgrading-by-hand)). If a boot fails, greenboot rolls back on its
 own; to roll back by hand, run `sudo bootc rollback` and reboot.
 
 ### GitHub Actions
