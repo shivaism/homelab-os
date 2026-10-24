@@ -190,7 +190,7 @@ jobs:
               exit 1
           fi
           docker push "$IMAGE:sha-$SHORT_SHA"
-          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
+          COSIGN_DOCKER_MEDIA_TYPES=1 cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
           echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify on publish
