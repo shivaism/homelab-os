@@ -22,6 +22,10 @@ updates.
 | `rootfs/usr/lib/sysusers.d/homelab.conf` | Service users, such as `photos`, created at boot |
 | `rootfs/etc/smartd.conf` | Drive health monitoring and self-test schedule |
 | `rootfs/usr/libexec/homelab/homelab-notify` | Sends one alert to the journal and to ntfy |
+| `rootfs/usr/libexec/homelab/homelab-upgrade` | Upgrades to `:stable`, checks the digest, finalises, and reboots |
+| `rootfs/usr/libexec/homelab/homelab-upgrade-verify` | After a reboot, checks that the expected image is running, and emails the result |
+| `rootfs/etc/systemd/system/boot.automount` | Masks the `/boot` automount, which drops staged upgrades |
+| `rootfs/usr/libexec/homelab/vaultwarden-dump` | Nightly consistent copy of the Vaultwarden database, for restic |
 | `rootfs/usr/libexec/homelab/homelab-health` | Checks disks, units, SMART, backups, certificates, services, and photos |
 | `rootfs/usr/libexec/homelab/smart-notify` | Passes smartd warnings to `homelab-notify` |
 | `rootfs/usr/share/homelab/health/expected-drives` | The drives `homelab-health` requires to be present and SMART-healthy |
@@ -142,6 +146,9 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
+**Status.** The Vaultwarden dump is in place. Restic, the router backup job and the
+Forgejo dump aren't built yet, so the paths below describe the plan.
+
 Restic runs nightly and backs up three paths:
 
 ```bash
@@ -158,10 +165,10 @@ restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/homelab \
 - **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
   per line. It lives in `rootfs/usr/share/homelab/` in the repo.
 
-**Router configs.** The two routers are backed up by the server, not by hand. A
-nightly job SSHes to each router with the server's outbound key, runs
-`sysupgrade -b` on it, and copies the archive to
-`/var/lib/homelab/backups/routers/<name>/`. Restic covers that path with the rest
+**Router configs (planned).** The two routers will be backed up by the server, not by
+hand. A nightly job will SSH to each router with the server's outbound key, run
+`sysupgrade -b` on it, and copy the archive to
+`/var/lib/homelab/backups/routers/<name>/`. Restic will cover that path with the rest
 of `/var/lib/homelab`, so the archives go off-site with everything else.
 
 - **Restore** is one step on a reflashed router: copy the archive back, then run
@@ -173,9 +180,17 @@ of `/var/lib/homelab`, so the archives go off-site with everything else.
   isn't a backup.
 
 Each database service writes a consistent copy into `dumps/` before the backup
-runs. Vaultwarden uses `sqlite3 .backup`. Forgejo uses `forgejo dump` with
-`--skip-repository`, which writes the database and configuration, and leaves the
-repositories out of the dump. Restic never backs up a live database file.
+runs. Restic never backs up a live database file.
+
+**Vaultwarden.** `homelab-vaultwarden-dump.timer` runs at 03:30 KST each night, as the
+`vaultwarden` user. It writes `apps/vaultwarden/dumps/db.sqlite3` with `sqlite3 .backup`,
+which copes with the database being in use. The copy must pass `PRAGMA integrity_check`
+before it replaces the previous dump, and a success is recorded with `backup-succeeded`,
+so the health check alerts if the dump stops running. The live database is not what
+restic should back up; the dump is.
+
+**Forgejo.** Forgejo will use `forgejo dump` with `--skip-repository`, which writes the
+database and configuration, and leaves the repositories out of the dump. Not built yet.
 
 Forgejo's repositories are backed up as live files. Restic deduplicates them,
 so each night stores only the changes. The risk is a repository copied while a
@@ -184,7 +199,7 @@ matters, pause Forgejo for a few seconds before the backup runs.
 
 | Target | Method |
 |---|---|
-| Google account B, `Snapshots/` folder | Restic, nightly |
+| Google account `<backup-account-email>`, `Snapshots/` folder (planned) | Restic, nightly |
 | External drive | `restic copy`, run only when the drive is mounted |
 
 Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
@@ -386,6 +401,8 @@ notification levels.
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
 | Photos in `inbox/` over a week old | high | `homelab-health` |
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
+| Upgrade did not apply after a reboot | urgent | `homelab-upgrade-verify` |
+| Upgrade applied | default | `homelab-upgrade-verify` |
 | Weekly status summary, Thursday 19:00 | default | `homelab-digest` |
 
 An alert repeats once a day until its problem clears. The health checks run hourly,
@@ -681,9 +698,11 @@ works, but it doesn't check what it queued, so use the helper unless you need to
 2. **Runs `bootc upgrade`,** showing its output as it runs.
 3. **Checks the queued image.** It compares the digest `bootc` queued with the target.
    If they differ, it stops and doesn't reboot.
-4. **Reboots.** It counts down from 10 seconds. Press **Enter** to reboot straight away,
-   or **Ctrl-C** to cancel. Cancelling leaves the upgrade queued, so it applies at the
-   next boot.
+4. **Finalises and reboots.** It finalises the staged image while the system is running,
+   and makes the new deployment the default if needed. It records the expected digest
+   for the boot-time check. Then it counts down from 10 seconds. Press **Enter** to
+   reboot straight away, or **Ctrl-C** to cancel. Cancelling leaves the upgrade queued,
+   so it applies at the next boot.
 
 Expect the output to look like this:
 
@@ -695,8 +714,16 @@ Expect the output to look like this:
 ...
 [18:02:40] Step 3/4: checking the queued image
 [18:02:40] OK: the queued image is the target.
-[18:02:40] Step 4/4: reboot
+[18:02:40] Step 4/4: finalise, check the default, and reboot
+[18:02:41] Finalising the staged image (ostree admin finalize-staged)
+[18:02:43] Default deployment: sha256:...
+[18:02:43] Recorded the expected digest for the boot-time check.
 ```
+
+**Why it finalises early.** The usual place for this step is shutdown. At shutdown,
+OSTree can't remount `/boot` read-write, so the staged image was dropped, and the server
+rebooted into the old one. Finalising while the system is running avoids that. The
+`/boot` automount is also masked (see [Automatic upgrades](#automatic-upgrades)).
 
 **Why the digests look different.** The registry's `:stable` tag points to an index,
 which lists one image per platform. `cosign` and the registry report the index digest.
@@ -707,6 +734,7 @@ the two numbers match even though they differ.
 deployment. Then run the helper again, since `:stable` may have moved on.
 
 After a reboot, `sudo bootc status | grep imageDigest | head -1` shows the running digest.
+The boot-time check also emails the result, so you don't need to check by hand.
 
 ### Automatic upgrades
 
@@ -719,29 +747,37 @@ The timer is `bootc-fetch-apply-updates.timer`, and its schedule is in
 `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer.d/schedule.conf`. The
 distribution's default intervals are cleared, so it runs only on that schedule.
 
-The timer starts `homelab-upgrade --unattended` (see
-[Upgrading by hand](#upgrading-by-hand)). The run goes like this:
+The service runs `homelab-upgrade --unattended` (see
+[Upgrading by hand](#upgrading-by-hand)) in place of the stock `bootc upgrade --apply`,
+which can't finalise a staged image at shutdown. The run goes like this:
 
 1. **Target.** The helper reads the amd64 digest that `:stable` points to.
 2. **Nothing to do.** If the server is already on that digest, the run ends. Nothing
    reboots. This is the usual case.
-3. **Stage.** Otherwise it runs `bootc upgrade`, then checks that the queued digest
-   matches the target. A mismatch ends the run without rebooting.
-4. **Prepare.** It makes `/boot` writable and confirms the staged image is still queued.
-   Then it waits 10 seconds and reboots.
-5. **Finalise.** At shutdown, ostree writes the new boot entry, which needs `/boot`
-   writable. The server then boots the new image.
+3. **Stage and check.** Otherwise it runs `bootc upgrade`, then checks that the queued
+   digest matches the target. A mismatch ends the run without rebooting.
+4. **Finalise.** It finalises the staged image while the system is running, and makes
+   the new deployment the default if needed. If that fails, the run ends without rebooting.
+5. **Reboot.** It records the expected digest, waits 10 seconds, and reboots.
 6. **Check.** Greenboot runs its required checks. If they keep failing, greenboot rolls
    back to the previous image.
 
-**Why the remount.** Greenboot leaves `/boot` read-only after each boot. Without the
-remount, ostree can't finalise a staged image at shutdown, so the staged image is
-dropped and the server reboots into the old one, which happened several times before
-the fix. The helper prevents that.
+**The `/boot` automount.** systemd generates an automount for the ESP, and it sits in
+front of OSTree's `/boot` bind mount. When that automount idles out, it's torn down, and
+OSTree's remount of `/boot` fails. The image masks it with `boot.automount` pointing to
+`/dev/null`, so `/boot` stays a plain mount. This is a workaround for the upstream issue
+that causes the problem: see the [tracker issue](https://github.com/cgwalters-forge/tracker/issues/86).
+Check it after an upgrade with `systemctl status boot.automount` (it should say masked)
+and `findmnt /boot` (it should show ext4, not autofs).
 
-**Notifications.** After the reboot, the boot report emails `Homelab image changed`.
-A failed run shows up as a failed unit in the next hourly health check, which emails
-you. The status summary is sent on Thursdays at 19:00 KST, after the upgrade, so it
+**Greenboot and `/boot`.** Greenboot makes `/boot` read-write for its own checks, and
+sets it back to read-only afterwards. That's expected.
+
+**Notifications.** After the reboot, the boot-time check (`homelab-upgrade-verify`)
+emails either `Upgrade applied` or an urgent `Upgrade did not apply`, which gives the
+expected and booted digests. The boot report also emails `Homelab image changed` when
+the digest changes. A failed run shows up as a failed unit in the next hourly health
+check. The status summary is sent on Thursdays at 19:00 KST, after the upgrade, so it
 includes the outcome.
 
 Check the timer and the previous run:
@@ -996,6 +1032,14 @@ off after the next restart. So:
 
 The admin page is off, since there's no admin token. Use the normal web vault to manage
 the account.
+
+Once the first account exists, the registration endpoint refuses new accounts, even
+if the create-account form still loads in the browser. Check the setting on the server
+with `cat /run/user/902/vaultwarden-signups.env`, which should show `SIGNUPS_ALLOWED=false`.
+
+**Backups.** A nightly dump at 03:30 KST writes a consistent copy of the database to
+`apps/vaultwarden/dumps/db.sqlite3`. See [Backups](#backups). The live database
+isn't the backup.
 
 ## Services
 
