@@ -85,6 +85,21 @@ cockpit.shiva.co {
 	respond 403
 }
 
+# VPN and home network only: the Wi-Fi access point's admin page, on its homelab
+# address. Like the router, its certificate is self-signed, so Caddy doesn't verify it.
+wifi.shiva.co {
+	import cloudflare_dns
+	import home_networks
+	handle @home {
+		reverse_proxy https://<router-address> {
+			transport http {
+				tls_insecure_skip_verify
+			}
+		}
+	}
+	respond 403
+}
+
 # VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
 photos.shiva.co {
 	import cloudflare_dns
