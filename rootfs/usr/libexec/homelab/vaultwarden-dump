@@ -3,6 +3,8 @@
 # vaultwarden user each night. sqlite3 .backup copes with the database being in use, and
 # the copy is checked before it replaces the previous one.
 set -euo pipefail
+# The dump holds user records and 2FA secrets, so only its owner can read it.
+umask 077
 
 db=/var/srv/data/apps/vaultwarden/db.sqlite3
 dir=/var/srv/data/apps/vaultwarden/dumps
