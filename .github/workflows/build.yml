@@ -160,7 +160,11 @@ jobs:
 
       - name: Install cosign
         if: steps.decide.outputs.publish == 'true'
+        # Pinned to cosign v2: v3 stores signatures as OCI referrers, which the server's
+        # containers tools can't read yet. v2 writes the .sig tag they look for.
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v2.6.5'
 
       - name: Label and publish image
         if: steps.decide.outputs.publish == 'true'
@@ -190,7 +194,7 @@ jobs:
               exit 1
           fi
           docker push "$IMAGE:sha-$SHORT_SHA"
-          COSIGN_DOCKER_MEDIA_TYPES=1 cosign sign --yes --registry-referrers-mode=legacy --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
           echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify on publish
