@@ -95,10 +95,6 @@ wifi.shiva.co {
 	}
 	respond 403
 }
-		}
-	}
-	respond 403
-}
 
 # VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
 photos.shiva.co {

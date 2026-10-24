@@ -6,10 +6,12 @@ on:
       - main
     paths:
       - "containers/caddy/**"
+      - "rootfs/usr/share/homelab/caddy/**"
       - ".github/workflows/build-caddy.yml"
   pull_request:
     paths:
       - "containers/caddy/**"
+      - "rootfs/usr/share/homelab/caddy/**"
       - ".github/workflows/build-caddy.yml"
   # Weekly, so a new Caddy or Cloudflare plugin release reaches the server's
   # daily auto-update even when nothing here has changed.
