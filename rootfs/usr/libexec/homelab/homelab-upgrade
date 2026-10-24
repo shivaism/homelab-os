@@ -49,6 +49,15 @@ fi
 say "OK: the queued image is the target."
 
 say "Step 4/4: reboot"
+# ostree finalises a staged image at shutdown, and that needs /boot writable. Greenboot
+# leaves /boot read-only, so make it writable here, and check the staged image survived.
+mount -o remount,rw /boot || { say "Could not make /boot writable. Not rebooting."; exit 1; }
+staged="$(bootc status 2>/dev/null | grep -A6 '  staged:' | grep -o 'sha256:[0-9a-f]*' | head -1 || true)"
+if [ -z "$staged" ]; then
+    say "Nothing is staged after the remount. Not rebooting."
+    exit 1
+fi
+say "Staged image still queued: $staged"
 if [ -t 0 ]; then
     say "Rebooting in 10 seconds. Press Enter to reboot now, or Ctrl-C to cancel."
     for i in $(seq 10 -1 1); do
