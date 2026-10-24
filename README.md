@@ -689,6 +689,40 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<GOOD_COMMIT>   # pin a known-
 `/usr/local/bin/homelab-upgrade`, and it runs as root. The raw `bootc upgrade` still
 works, but it doesn't check what it queued, so use the helper unless you need to.
 
+### Scheduled tasks
+
+Everything that runs on a timer, in server time (Korea, UTC+9). Nothing else runs on a
+schedule. Times are chosen so that the heavy jobs don't overlap, and the weekly reboot
+has nothing else running around it.
+
+| Time | Task | Notes |
+|---|---|---|
+| Every hour, on the hour | `homelab-health.timer`: health checks | Also 5 minutes after each boot |
+| Daily, about 00:30 | `logrotate` | System default |
+| Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
+| Daily 02:00 | Restic backup (planned) | Capped at 90 minutes, so it ends by 03:30 |
+| Sunday 01:00 | RAID check | No RAID here, so it does nothing |
+| Sunday 05:00 | Restic check (planned) | Weekly |
+| Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
+| Thursday 04:00 (up to 10 minutes late) | `bootc-fetch-apply-updates.timer`: weekly upgrade | Reboots about 04:10 |
+| Thursday 19:00 | `homelab-digest.timer`: weekly status summary | Includes the upgrade result |
+
+**Why this order.** CI rebuilds the image on Wednesday at 17:00 UTC, which is Thursday 02:00
+KST, so the upgrade at 04:00 picks up the newest build. The dump runs first, so restic
+at 02:00 backs up a complete copy. Restic is capped to finish before 03:30, which leaves
+the 04:00 upgrade clear. The hourly health check at 04:00 can overlap with the reboot.
+It's quick, and an overlap doesn't matter.
+
+**Changing a time.** Edit the relevant `.timer` file in `rootfs/etc/systemd/system/`,
+and keep this table in step with it. The weekly upgrade's timer is a full unit at
+`rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer`, which replaces the stock one.
+
+Check what's scheduled and when it last ran:
+
+```bash
+systemctl list-timers --all
+```
+
 ### Upgrading by hand
 
 `homelab-upgrade` does four things, and prints each step as it goes:
