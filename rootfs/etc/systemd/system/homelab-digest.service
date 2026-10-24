@@ -1,5 +1,5 @@
 [Unit]
-Description=Send the daily homelab status summary
+Description=Send the weekly homelab status summary
 
 [Service]
 Type=oneshot

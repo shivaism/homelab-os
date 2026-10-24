@@ -1,8 +1,8 @@
 [Unit]
-Description=Send the homelab status summary each morning
+Description=Send the homelab status summary each Wednesday evening
 
 [Timer]
-OnCalendar=*-*-* 08:00:00
+OnCalendar=Wed *-*-* 19:00:00
 Persistent=true
 
 [Install]

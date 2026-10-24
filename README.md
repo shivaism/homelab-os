@@ -386,7 +386,7 @@ notification levels.
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
 | Photos in `inbox/` over a week old | high | `homelab-health` |
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
-| Daily status summary, 08:00 | default | `homelab-digest` |
+| Weekly status summary, Wednesday 19:00 | default | `homelab-digest` |
 
 An alert repeats once a day until its problem clears. The health checks run hourly,
 so a failed unit alerts within an hour. A service probe must fail three hourly

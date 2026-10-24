@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sends the daily status summary, from the last homelab-health run.
+# Sends the weekly status summary, from the last homelab-health run.
 set -u
 
 status=/var/lib/homelab-health/status.txt
