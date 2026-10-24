@@ -6,6 +6,9 @@
 # leaves the upgrade queued, so it still applies at the next boot. A mismatch never reboots.
 set -uo pipefail
 
+unattended=0
+[ "${1:-}" = "--unattended" ] && unattended=1
+
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 trap 'printf "\n"; say "Cancelled. The upgrade stays queued and applies at the next boot."; exit 130' INT
 
@@ -26,6 +29,11 @@ print(next(m["digest"] for m in json.load(sys.stdin)["manifests"]
            if m["platform"]["architecture"] == "amd64"))')" || {
     say "No amd64 image in :stable. Nothing changed."; exit 1; }
 say "Target (amd64 image in :stable): $want"
+
+if [ "$(booted)" = "$want" ]; then
+    say "Already on the target. Nothing to do."
+    exit 0
+fi
 
 say "Step 2/4: running bootc upgrade. Its output follows."
 tmp="$(mktemp)"
@@ -58,7 +66,7 @@ if [ -z "$staged" ]; then
     exit 1
 fi
 say "Staged image still queued: $staged"
-if [ -t 0 ]; then
+if [ -t 0 ] && [ "$unattended" = 0 ]; then
     say "Rebooting in 10 seconds. Press Enter to reboot now, or Ctrl-C to cancel."
     for i in $(seq 10 -1 1); do
         printf '\r  %2d...' "$i"
@@ -68,7 +76,7 @@ if [ -t 0 ]; then
     done
     printf '\n'
 else
-    say "No terminal attached, so waiting 10 seconds before rebooting."
+    say "Waiting 10 seconds before rebooting (no countdown: unattended or no terminal)."
     sleep 10
 fi
 say "Rebooting now. Your SSH session will drop, and the server should be back in a few minutes."
