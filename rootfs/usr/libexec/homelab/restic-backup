@@ -10,7 +10,7 @@ set -euo pipefail
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with restic_password and rclone.conf loaded}"
 export RESTIC_PASSWORD_FILE="$creds/restic_password"
 export RCLONE_CONFIG="$creds/rclone.conf"
-export RESTIC_REPOSITORY="rclone:gdrive:Snapshots/homelab"
+export RESTIC_REPOSITORY="rclone:gdrive:Backups"
 
 case "${1:-backup}" in
     backup)

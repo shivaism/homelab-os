@@ -196,7 +196,7 @@ restic should back up; the dump is.
 
 | Target | Method |
 |---|---|
-| Google account `<backup-account-email>`, `Snapshots/homelab` folder | Restic, nightly |
+| Google account `<backup-account-email>`, `Backups` folder | Restic, nightly |
 | External drive | `restic copy`, run only when the drive is mounted |
 
 Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
@@ -207,7 +207,7 @@ restored from an earlier snapshot, even after Drive's trash is emptied.
 
 #### Setting up restic
 
-The repository lives in `Snapshots/homelab` in the <backup-account-email> Google Drive.
+The repository lives in a `Backups` folder at the top of the <backup-account-email> Google Drive.
 The rclone remote uses the `drive.file` scope, so its token can only see files that rclone
 creates, not the rest of the Drive. Don't use the full `drive` scope.
 
