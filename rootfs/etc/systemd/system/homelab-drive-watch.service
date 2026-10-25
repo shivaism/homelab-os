@@ -1,0 +1,20 @@
+[Unit]
+Description=Start a Drive sync shortly after documents/ changes
+Requires=var-srv-data.mount
+After=var-srv-data.mount homelab-data-dirs.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/homelab/drive-watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+# Runs as root, so it can start the sync unit. It only reads the tree, and it can't write to it.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadOnlyPaths=/var/srv/data/documents
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+#!/bin/bash
+# Two-way sync between the personal Google Drive (account A) and /var/srv/data/documents,
+# with rclone bisync. Usage: drive-sync [sync|resync]. Run it through systemd, which
+# supplies the credentials and the state directory. See the README, "Drive sync".
+#
+# The first run must be a resync: it makes the two sides match before bisync keeps them in
+# step. Later runs are plain syncs.
+set -euo pipefail
+
+creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
+mode="${1:-sync}"
+
+resync=()
+if [ "$mode" = resync ]; then
+    resync=(--resync)
+fi
+
+# Google Docs, Sheets and Slides are exported to Office formats, and no import formats are
+# set, so an edited Office file stays an Office file. --max-delete stops the run if more
+# than 10% of the files would be deleted, so a missing or emptied folder can't wipe the
+# other side. Conflicting edits keep both copies, with a .conflict suffix.
+exec rclone bisync /var/srv/data/documents personal: \
+    --config "$creds/rclone-personal.conf" \
+    --workdir "$CACHE_DIRECTORY" \
+    --drive-export-formats docx,xlsx,pptx \
+    --max-delete 10 \
+    --log-level INFO \
+    "${resync[@]}"

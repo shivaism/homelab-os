@@ -119,6 +119,66 @@ holds `manifest` and `.review`, which control what gets filed.
   [GitHub project export](#github-project-export).
 - **Photos** follow the flow described in [Photos](#photos) below.
 
+### Drive sync
+
+`documents/` syncs both ways with the personal Google Drive (account A), using rclone
+bisync. The sync runs as the `sync` user and has three parts:
+
+- `homelab-drive-sync.timer` runs the sync every 15 minutes, which picks up changes made in
+  Drive.
+- `homelab-drive-watch.service` starts a sync a few seconds after a change under
+  `documents/` stops. It skips `Projects/`.
+- `drive-sync` is the script that runs bisync. A failed run stops early rather than
+  deleting anything: `--max-delete 10` aborts a run that would delete more than 10% of the
+  files.
+
+Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
+stay Office files; they aren't converted back into Google Docs. If a file changes on both
+sides, bisync keeps both copies, with a `.conflict` suffix.
+
+The sync token has full access to the account, because a two-way sync has to write to Drive.
+It's separate from the restic one, so either can be revoked alone.
+
+**Setup, once.** Run these after the image with these units is on the server.
+
+1. On the Mac, create the rclone remote in its own config file, so your existing remotes
+   stay as they are. The remote must be named `personal`:
+
+   ```bash
+   rclone --config ~/rclone-personal.conf config
+   ```
+
+   Choose a new remote named `personal`, type `drive`, and scope `drive` (option 1, full
+   access). Leave the other options at their defaults, and sign in as account A in the browser.
+
+2. Copy that file to the server, encrypt it there, and delete the plaintext on both machines:
+
+   ```bash
+   scp ~/rclone-personal.conf homelab:rclone-personal.conf && rm ~/rclone-personal.conf
+   ```
+
+   On the server:
+
+   ```bash
+   sudo systemd-creds encrypt --with-key=host --name=rclone-personal.conf ~/rclone-personal.conf /var/lib/homelab/secrets/rclone-personal.conf.cred && shred -u ~/rclone-personal.conf
+   ```
+
+3. Run the first sync as a resync. It's the riskiest step, because it decides what happens to
+   files present on both sides. Read the log when it finishes:
+
+   ```bash
+   sudo systemd-run --wait --pipe -p User=sync -p Group=sync -p CacheDirectory=drive-sync -p StateDirectory=drive-sync -p Environment=HOME=/var/lib/drive-sync -p LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred /usr/libexec/homelab/drive-sync resync
+   ```
+
+   The first run copies the whole Drive, which is about 6 GB, so it takes a while. Check the
+   result in `documents/` before you turn on the timers.
+
+4. Turn on the timer and the watcher:
+
+   ```bash
+   sudo systemctl enable --now homelab-drive-sync.timer homelab-drive-watch.service
+   ```
+
 ### Homelab state: `/var/lib/homelab/`
 
 All host-specific state lives in one root-owned directory, outside the shared data

@@ -1,0 +1,18 @@
+#!/bin/bash
+# Starts a Drive sync a few seconds after changes under documents/ stop, so a burst of saves
+# makes one run. Changes under Projects/ are left out: the GitHub export writes there on its
+# own schedule, and the timer picks those up. Runs as root, because only root can start the
+# sync unit. The sync itself runs as the sync user.
+set -euo pipefail
+
+docs=/var/srv/data/documents
+
+inotifywait -m -r -q \
+    -e close_write,create,delete,moved_to,moved_from \
+    --exclude '/Projects/' "$docs" |
+while read -r _; do
+    # Wait until 5 seconds pass with no change, consuming the events that arrive meanwhile.
+    while read -r -t 5 _; do :; done
+    # If a sync is already running, this does nothing, and the timer covers the change.
+    systemctl start homelab-drive-sync.service || true
+done

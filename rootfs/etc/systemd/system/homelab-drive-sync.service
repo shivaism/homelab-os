@@ -1,0 +1,42 @@
+[Unit]
+Description=Two-way sync between the personal Google Drive and documents/
+Requires=var-srv-data.mount
+After=var-srv-data.mount homelab-data-dirs.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sync
+Group=sync
+UMask=0002
+# Decrypted by root with the host key. The rclone config holds the Google token for the
+# personal account, and it's separate from the restic one, so each can be revoked alone.
+LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
+# Bisync keeps its state here, and the first run is a resync (see the README).
+CacheDirectory=drive-sync
+StateDirectory=drive-sync
+Environment=HOME=/var/lib/drive-sync
+ExecStart=/usr/libexec/homelab/drive-sync sync
+
+# Sandboxing. Network is needed for Google; only the documents tree and the sync's own
+# directories are writable.
+ProtectSystem=strict
+ReadWritePaths=/var/srv/data/documents
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
