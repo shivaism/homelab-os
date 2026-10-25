@@ -30,6 +30,9 @@ set -euo pipefail
 # Run as the photos user. When started with sudo, switch to it, so files sent by
 # other people are never parsed or written as root.
 if [ "$(id -u)" -eq 0 ]; then
+    # Start from a directory the photos user can read. Otherwise find can't return to the
+    # caller's directory (for example, an admin's home), and it reports an error.
+    cd /
     exec runuser -u photos -- "$0" "$@"
 fi
 umask 0002
