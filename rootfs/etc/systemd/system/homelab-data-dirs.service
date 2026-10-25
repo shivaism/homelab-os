@@ -19,8 +19,9 @@ ExecStart=/usr/bin/install -d -m 2775 -o sync -g sync /var/srv/data/documents /v
 # Caddy's certificates and config, owned by its rootless user.
 ExecStart=/usr/bin/install -d -m 0750 -o caddy -g caddy /var/srv/data/apps/caddy /var/srv/data/apps/caddy/data /var/srv/data/apps/caddy/config
 ExecStart=/usr/bin/install -d -m 0750 -o vaultwarden -g vaultwarden /var/srv/data/apps/vaultwarden /var/srv/data/apps/vaultwarden/dumps
-# The setgid bit (2) keeps new files in the photos group, whoever writes them.
-ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/photos /var/srv/data/photos/inbox /var/srv/data/photos/outbox
+# The photo archive, and the scratch area where uploads wait to be dated and filed. The
+# setgid bit (2) keeps new files in the photos group, whoever writes them.
+ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/photos /var/srv/data/scratch /var/srv/data/scratch/inbox /var/srv/data/scratch/outbox
 
 [Install]
 WantedBy=multi-user.target

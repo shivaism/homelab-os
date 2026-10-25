@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Web page for dating photos and videos before photos-ingest files them.
 #
-# Lists the files in photos/inbox/ that need a date, shows thumbnails, and writes
+# Lists the files in scratch/inbox/ that need a date, shows thumbnails, and writes
 # the date, time zone and optional location into each file with ExifTool. Every
-# save is recorded in photos/.review, which photos-ingest reads.
+# save is recorded in scratch/.review, which photos-ingest reads.
 #
 # Served on the homelab network only, with no login. To limit cross-site abuse
 # without a login, it only answers requests addressed to this server (its IP
@@ -25,10 +25,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/photos"))
-INBOX = ROOT / "inbox"
-REVIEW = ROOT / ".review"
-LOCK = ROOT / ".ingest.lock"
+SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/scratch"))
+INBOX = SCRATCH / "inbox"
+REVIEW = SCRATCH / ".review"
+LOCK = SCRATCH / ".ingest.lock"
 STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review"))
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit.
 CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE")

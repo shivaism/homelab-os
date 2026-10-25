@@ -20,9 +20,9 @@ UMask=0002
 # Thumbnail cache, rebuilt on demand. systemd creates it, owned by photos.
 CacheDirectory=photos-review
 
-# Sandboxing. Only the photo tree and the cache are writable.
+# Sandboxing. Only the photo archive, the scratch area and the cache are writable.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/photos
+ReadWritePaths=/var/srv/data/photos /var/srv/data/scratch
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

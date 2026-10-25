@@ -182,7 +182,7 @@ check_probes() {
 # Photos left in the inbox for more than a week. Photos are often reviewed over several
 # days, so a shorter age would alert on normal use. Dotfiles are review sidecars.
 check_photos() {
-    local inbox=/var/srv/data/photos/inbox old
+    local inbox=/var/srv/data/scratch/inbox old
     mountpoint -q /var/srv/data || return
     [ -d "$inbox" ] || return
     old="$(find "$inbox" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -ctime +7 | wc -l | tr -d ' ')"

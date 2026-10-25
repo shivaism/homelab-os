@@ -32,7 +32,7 @@ updates.
 | `rootfs/etc/systemd/system/homelab-data-dirs.service` | Creates the data disk's directory layout, with owners, once it's mounted |
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
-| `rootfs/usr/bin/photos-ingest` | Files dated photos from `inbox/` into the archive and outbox |
+| `rootfs/usr/bin/photos-ingest` | Files dated photos from `scratch/inbox/` into the archive and `scratch/outbox/` |
 | `rootfs/usr/bin/photos-review` | Web page for dating inbox photos and videos, and writing their EXIF |
 | `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `documents/Projects/` |
@@ -85,10 +85,9 @@ The data disk is mounted by `var-srv-data.mount`, after an fsck. Then
 owners. It only runs once the disk is mounted, so it never creates them on the OS
 disk by mistake.
 
-Only some directories are shared over Samba: `documents/`, `photos/inbox/` and
-`photos/outbox/`. Never share `apps/`, which holds service state and database
-dumps, including Vaultwarden's. Don't share the `photos/` root either, since it
-holds `manifest` and `.review`, which control what gets filed.
+Three directories are shared over Samba: `documents/`, `photos/` (the archive) and
+`scratch/` (uploads waiting to be dated, and the outbox for the Pixels). Never share
+`apps/`, which holds service state and database dumps, including Vaultwarden's.
 
 ```
 /var/srv/data/
@@ -96,8 +95,9 @@ holds `manifest` and `.review`, which control what gets filed.
 │   └── dumps/              # consistent copies of databases, overwritten each night
 ├── documents/              # two-way sync with Google account A, backed up by restic
 │   └── Projects/          # generated GitHub checkouts, exported one-way
-└── photos/                 # archive laid out like Google Photos, plus two staging folders
-    ├── YYYY/MM/            # permanent archive, sorted by capture date
+├── photos/                 # the permanent archive, laid out like Google Photos
+│   └── YYYY/MM/            # sorted by capture date
+└── scratch/                # staging for photos, shared over Samba
     ├── inbox/              # uploads from the phone, dated in photos-review, then ingested
     ├── outbox/             # hard links to new files, synced to the Pixel XL
     ├── manifest            # JSON lines: original and archived SHA-256 of each file, for duplicate checks
@@ -118,6 +118,63 @@ holds `manifest` and `.review`, which control what gets filed.
   from Git, so edits made in Drive are overwritten on the next export. See
   [GitHub project export](#github-project-export).
 - **Photos** follow the flow described in [Photos](#photos) below.
+
+### Network shares
+
+Three folders are shared over SMB: `documents` (read-write), `photos` (the archive,
+read-write) and `scratch` (the uploads and the outbox, read-write). The config is
+`rootfs/etc/samba/smb.conf` in the repo. Only the home network and the VPN can connect.
+The router is the firewall, since the host has none, so the router must allow port 445
+from those networks.
+
+The shares are in the image, but the server needs these steps once. The first two
+change the photo folders, so do them after the upgrade that includes this change.
+
+1. **Move the photo staging folders.** The inbox and outbox move out of `photos/`, so the
+   archive holds only the archive. Stop uploads first (pause FolderSync on the phone):
+
+   ```bash
+   sudo install -d -m 2775 -o photos -g photos /var/srv/data/scratch
+   sudo mv /var/srv/data/photos/inbox /var/srv/data/photos/outbox /var/srv/data/scratch/
+   sudo mv /var/srv/data/photos/manifest /var/srv/data/photos/.review /var/srv/data/photos/.ingest.lock /var/srv/data/scratch/
+   ```
+
+   Check the result with `ls -la /var/srv/data/photos /var/srv/data/scratch`. Then run
+   `sudo photos-ingest --dry-run` to confirm it still finds the inbox.
+
+2. **Set the Samba passwords.** You'll be asked for each one twice. Use the admin password
+   for `shiva`, and a new one for the phone's `foldersync` account, kept in Vaultwarden:
+
+   ```bash
+   sudo smbpasswd -a shiva
+   sudo smbpasswd -a foldersync
+   ```
+
+3. **Set which networks may connect.** This file is host-specific, so it lives outside the
+   repo. Replace the placeholders with the home network and the VPN network, as CIDR ranges:
+
+   ```bash
+   sudo install -d -m 0755 /var/lib/homelab/config
+   echo 'hosts allow = <home network> <VPN network> 127.0.0.1' | sudo tee /var/lib/homelab/config/samba-allow.conf
+   ```
+
+4. **Open port 445 on the router** from the home network and the VPN to the server,
+   the same way as the other rules for the homelab zone.
+
+5. **Start Samba:**
+
+   ```bash
+   sudo systemctl enable --now smb.service
+   ```
+
+**Connecting from the Mac.** In Finder, choose **Go → Connect to Server**, and enter
+`smb://homelab/documents` (or the server's address, if the name doesn't resolve). Sign in
+as `shiva` with the Samba password. Repeat for `photos` and `scratch` as needed.
+
+**Connecting the phone.** In FolderSync, add an account of type SMB: server `homelab`,
+share `scratch`, user `foldersync`. For the upload profile, use the remote folder `inbox`,
+upload flat, and delete from the phone after upload. The Pixel XL's outbox profile uses
+the same account, with the remote folder `outbox`.
 
 ### Drive sync
 
@@ -340,8 +397,8 @@ signed in to both Google accounts, and a batch goes to each account in turn. The
 server is the hub, and the library on the server is the permanent archive.
 
 ```
-Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos/YYYY/MM (permanent)
-                                                  └─► photos/outbox (hard links)
+Phone ──FolderSync──► scratch/inbox ──photos-ingest──► photos/YYYY/MM (permanent)
+                                                   └─► scratch/outbox (hard links)
                                                   FolderSync (two-way, manual)
                                                         │
                                                     Pixel XL
@@ -351,8 +408,8 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
 **The steps, all manual:**
 
 1. **Upload from the phone.** Run FolderSync on the phone. It uploads new photos
-   and videos to `photos/inbox/` over Samba, then deletes each one from the
-   phone after it uploads.
+   and videos to `scratch/inbox/` over Samba, logged in as `foldersync`, then deletes
+   each one from the phone after it uploads.
 2. **Date the new files.** Open the review page at `https://photos.shiva.co` from
    the home network or the VPN. It lists the files that need a date: WhatsApp, WeChat
    and any other file without a camera date. For each one, set the date, time and
@@ -373,7 +430,7 @@ Phone ──FolderSync──► photos/inbox ──photos-ingest──► photos
 **What the review page does.** When you save a date, it writes the date, time
 zone offset and any location into the file's EXIF with ExifTool, so Google Photos
 sees the right date after upload. Videos get their date in UTC, as the format
-requires. It also records the file in `photos/.review`, which lets
+requires. It also records the file in `scratch/.review`, which lets
 `photos-ingest` know the file has been dated. If the file changes after review,
 it's listed again.
 
@@ -390,30 +447,30 @@ location apply to all of them. The page keeps the date, time and offset between
 files, and remembers the last offset. If you leave the time blank, it asks before
 saving midnight.
 
-**What `photos-ingest` does.** For each file at the top level of `inbox/`:
+**What `photos-ingest` does.** For each file at the top level of `scratch/inbox/`:
 
 - Files that aren't photos or videos are left alone. So are dotfiles, such as the
   `._` files macOS creates over Samba, and anything in a subfolder. Configure
   FolderSync to upload flat, with no subfolders.
 - Voice notes and other audio (`.opus`, `.ogg`) aren't archived. They stay in
-  `inbox/`, and the stale-inbox alert counts them, so delete them by hand once
+  `scratch/inbox/`, and the stale-inbox alert counts them, so delete them by hand once
   you've listened.
 - A file is filed only if it's been reviewed and is unchanged since, or it has a
   real capture date and its name isn't a WhatsApp or WeChat one. A capture date is
   `DateTimeOriginal`, or `CreateDate` or `MediaCreateDate` for videos, from 1990
   onward. Zero dates (`0000:00:00`) don't count. WhatsApp and WeChat files always
   need review, because their dates record when they were saved, and WeChat videos
-  can carry a date that isn't the capture time. Anything else stays in `inbox/` and
-  is listed as needing a date. The rule doesn't depend on the phone's make or
+  can carry a date that isn't the capture time. Anything else stays in `scratch/inbox/`
+  and is listed as needing a date. The rule doesn't depend on the phone's make or
   model, so a new phone needs no changes.
 - A file whose original content has already been archived is removed from the
   inbox. Duplicates are detected from the content as it arrived, so a WhatsApp
   re-forward is caught even after it has been dated. The archived copy is
   checked on disk before the inbox copy is removed.
-- Any other file is moved into `YYYY/MM/`, using its EXIF capture date. A file
-  with no usable date stays in `inbox/`. A name clash keeps both files, with a
+- Any other file is moved into `photos/YYYY/MM/`, using its EXIF capture date. A file
+  with no usable date stays in `scratch/inbox/`. A name clash keeps both files, with a
   short hash added to the new name.
-- A hard link to the file is placed in `outbox/`.
+- A hard link to the file is placed in `scratch/outbox/`.
 - Files modified in the last minute are skipped, in case the upload is still
   running.
 
@@ -424,8 +481,8 @@ inbox.
 **The review tool.**
 
 - **Where it lives.** The code is in the image, at `/usr/bin/photos-review` and
-  `/usr/share/photos-review/`. Its data is in `/var/srv/data/photos/` (the inbox,
-  the archive, `.review` and `manifest`). The thumbnail cache is in
+  `/usr/share/photos-review/`. Its data is in `/var/srv/data/scratch/` (the inbox,
+  `.review` and `manifest`), and the archive it files into is `/var/srv/data/photos/`. The thumbnail cache is in
   `/var/cache/photos-review/`, which systemd manages and which is never backed up.
   Thumbnails unused for 30 days are removed.
 - **How it runs.** As the unprivileged `photos` user, in a systemd sandbox where
@@ -467,14 +524,14 @@ inbox.
 **If something goes missing.** The library is the safety net. If a batch never
 reached one of the accounts and the phone still has the files, back them up
 before freeing space. If the space is already freed, hard-link those files from
-`YYYY/MM/` into `outbox/` again. The next FolderSync run sends them to the Pixel
+`photos/YYYY/MM/` into `scratch/outbox/` again. The next FolderSync run sends them to the Pixel
 XL, and then back them up to each account in turn.
 
 **Checking the Google Photos copy.** Google's API no longer lets rclone or other
 tools read your full library, so this check is manual. Every few months, export
 your library from [Google Takeout](https://takeout.google.com), and compare it
 with `photos/YYYY/MM/` by file name, date and size. Copy anything missing into
-place: from the export into `photos/YYYY/MM/`, or from there into `outbox/` if
+place: from the export into `photos/YYYY/MM/`, or from there into `scratch/outbox/` if
 the Pixel XL needs it.
 
 ### Recovery
@@ -520,7 +577,7 @@ notification levels.
 | Filesystem over 80% | high | `homelab-health` |
 | Data disk not mounted | high | `homelab-health` |
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
-| Photos in `inbox/` over a week old | high | `homelab-health` |
+| Photos in `scratch/inbox/` over a week old | high | `homelab-health` |
 | GitHub export hasn't succeeded in 26 hours | high | `homelab-health` |
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
 | Upgrade did not apply after a reboot | urgent | `homelab-upgrade-verify` |
@@ -694,8 +751,8 @@ sudo systemctl start var-srv-data.mount homelab-data-dirs.service
 
 The image mounts the data disk at `/var/srv/data` on each boot, using the
 `data` label, after an fsck. `homelab-data-dirs.service` then creates
-`apps/`, `documents/` and `photos/` (with `inbox/` and `outbox/`, owned by the
-`photos` user). If the disk is missing, the server still boots, and services
+`apps/`, `documents/`, `photos/` and `scratch/` (with `inbox/` and `outbox/`, owned by
+the `photos` user). If the disk is missing, the server still boots, and services
 that depend on the data stay down. Check with:
 
 ```bash
@@ -1411,10 +1468,10 @@ carries a small `.export` file naming the repo and the commit it came from.
 - **Restic isn't set up yet.** The service, timers and script are in the image, but the
   repository, its password and the Google token must be created first. See
   [Setting up restic](#setting-up-restic).
-- **The photo workflow isn't configured yet.** It still needs a Samba share for
-  `photos/inbox/` and `photos/outbox/` (writing as a member of the `photos` group),
-  and FolderSync profiles on the phone and on the Pixel XL. The directories
-  themselves are created by `homelab-data-dirs.service`.
+- **The photo workflow isn't configured yet.** The Samba shares are in the image, but
+  they need their passwords, the router rule, and the migration of the existing photo
+  folders. See [Network shares](#network-shares). The FolderSync profiles on the phone and
+  on the Pixel XL still need setting up too.
 - **The photo tools haven't run on the server.** They've been tested with stub
   tools on a Mac. On the server, check that ExifTool reads and writes dates, that
   `vipsthumbnail` makes HEIC thumbnails, which video codecs `ffmpegthumbnailer`

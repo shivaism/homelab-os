@@ -114,17 +114,18 @@ check_ingest_formats() {
     # must exist here and own the tree it writes to.
     getent passwd photos >/dev/null || useradd photos
     root=/tmp/ingest_root
-    rm -rf "$root" && mkdir -p "$root/inbox" "$root/outbox" "$root/2024/01"
+    scratch="$root/scratch"
+    rm -rf "$root" && mkdir -p "$scratch/inbox" "$scratch/outbox" "$root/2024/01"
     name="$(printf 'a  b\nc.jpg')"
-    printf 'x' > "$root/inbox/$name"
+    printf 'x' > "$scratch/inbox/$name"
     printf 'x' > "$root/2024/01/$name"
     # photos-ingest skips files modified in the last minute, so age the file.
-    touch -d '1 hour ago' "$root/inbox/$name"
-    sha="$(sha256sum < "$root/inbox/$name" | cut -d' ' -f1)"
-    printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$root/.review"
-    printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$root/manifest"
+    touch -d '1 hour ago' "$scratch/inbox/$name"
+    sha="$(sha256sum < "$scratch/inbox/$name" | cut -d' ' -f1)"
+    printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/.review"
+    printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/manifest"
     chown -R photos "$root"
-    PHOTOS_ROOT=$root /usr/bin/photos-ingest --dry-run 2>&1 | grep -q 'duplicate, removing'
+    PHOTOS_ROOT=$root PHOTOS_SCRATCH=$scratch /usr/bin/photos-ingest --dry-run 2>&1 | grep -q 'duplicate, removing'
 }
 check "photo data formats" check_ingest_formats
 
@@ -230,6 +231,19 @@ check_boot_mask() {
     test "$(readlink /etc/systemd/system/boot.automount)" = /dev/null
 }
 check "boot automount masked" check_boot_mask
+
+# Samba shares the documents, the photo archive and the scratch area, and the phone's login
+# exists and is in the photos group. Samba's own check can't run here: its config includes a
+# host file that the image doesn't have.
+check_samba() {
+    grep -q '^\[documents\]' /etc/samba/smb.conf
+    grep -q '^\[photos\]' /etc/samba/smb.conf
+    grep -q '^\[scratch\]' /etc/samba/smb.conf
+    grep -q '^u foldersync - ' /usr/lib/sysusers.d/homelab.conf
+    grep -q '^m foldersync photos' /usr/lib/sysusers.d/homelab.conf
+    test -f /etc/systemd/system/smb.service.d/homelab.conf
+}
+check "samba shares" check_samba
 CHECKS
 then
     echo "FAIL container: the image could not be run" >> "$results"

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Ingests photos and videos uploaded from the phone.
 #
+# The archive is in $PHOTOS_ROOT (default /var/srv/data/photos). The staging files are in
+# $PHOTOS_SCRATCH (default /var/srv/data/scratch):
 #   inbox/    new uploads (FolderSync writes here). Only top-level files are read.
-#   YYYY/MM/  the permanent archive, laid out like the Google Photos tree
 #   outbox/   hard links to newly added files, synced to the Pixels
 #   manifest  one JSON object per archived file:
 #               {"orig": <original sha256>, "sha": <archived sha256>, "rel": <path>}
+#             rel is relative to the archive, so it's the same wherever the manifest is.
 #   .review   one JSON object per reviewed file, written by photos-review when
 #             you save a date in the web page:
 #               {"reviewed": <sha256 after review>, "orig": <original sha256>,
@@ -33,10 +35,11 @@ fi
 umask 0002
 
 root="${PHOTOS_ROOT:-/var/srv/data/photos}"
-inbox="$root/inbox"
-outbox="$root/outbox"
-manifest="$root/manifest"
-review="$root/.review"
+scratch="${PHOTOS_SCRATCH:-/var/srv/data/scratch}"
+inbox="$scratch/inbox"
+outbox="$scratch/outbox"
+manifest="$scratch/manifest"
+review="$scratch/.review"
 dry_run=false
 [ "${1:-}" = "--dry-run" ] && dry_run=true
 
@@ -53,11 +56,11 @@ run() {
 }
 
 # Only one ingest at a time. photos-review takes the same lock when it saves.
-mkdir -p "$root"
-exec 9>"$root/.ingest.lock"
+mkdir -p "$scratch"
+exec 9>"$scratch/.ingest.lock"
 flock -n 9 || { log "another ingest is running; exiting"; exit 0; }
 
-mkdir -p "$inbox" "$outbox"
+mkdir -p "$inbox" "$outbox" "$root"
 touch "$manifest" "$review"
 
 media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$'
