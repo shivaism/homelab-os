@@ -10,6 +10,12 @@ set -euo pipefail
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
 mode="${1:-sync}"
 
+# rclone writes refreshed Google tokens back to its config file. The credentials directory is
+# read-only, so work on a private copy in the cache directory, which is writable and kept
+# across reboots. The copy is made each run, so a re-encrypted credential takes effect.
+config="$CACHE_DIRECTORY/rclone-personal.conf"
+install -m 600 "$creds/rclone-personal.conf" "$config"
+
 resync=()
 if [ "$mode" = resync ]; then
     resync=(--resync)
@@ -20,7 +26,7 @@ fi
 # than 10% of the files would be deleted, so a missing or emptied folder can't wipe the
 # other side. Conflicting edits keep both copies, with a .conflict suffix.
 exec rclone bisync /var/srv/data/documents personal: \
-    --config "$creds/rclone-personal.conf" \
+    --config "$config" \
     --workdir "$CACHE_DIRECTORY" \
     --drive-export-formats docx,xlsx,pptx \
     --max-delete 10 \

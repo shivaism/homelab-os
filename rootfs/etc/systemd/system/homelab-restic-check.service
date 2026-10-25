@@ -9,6 +9,7 @@ Type=oneshot
 LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred
 LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred
 CacheDirectory=restic
+CacheDirectoryMode=0700
 ExecStart=/usr/libexec/homelab/restic-backup check
 RuntimeMaxSec=3h
 Nice=10

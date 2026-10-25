@@ -9,7 +9,11 @@ set -euo pipefail
 
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with restic_password and rclone.conf loaded}"
 export RESTIC_PASSWORD_FILE="$creds/restic_password"
-export RCLONE_CONFIG="$creds/rclone.conf"
+# rclone writes refreshed Google tokens back to its config file. The credentials directory is
+# read-only, so use a private copy in the cache directory, made each run (see drive-sync).
+cache="${CACHE_DIRECTORY:-/var/cache/restic}"
+install -m 600 "$creds/rclone.conf" "$cache/rclone.conf"
+export RCLONE_CONFIG="$cache/rclone.conf"
 export RESTIC_REPOSITORY="rclone:gdrive:Backups"
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit. Without a cache directory,
 # restic stops, because a service has no HOME to fall back on.

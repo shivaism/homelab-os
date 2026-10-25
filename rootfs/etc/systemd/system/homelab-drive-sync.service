@@ -14,6 +14,7 @@ UMask=0002
 LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
 # Bisync keeps its state here, and the first run is a resync (see the README).
 CacheDirectory=drive-sync
+CacheDirectoryMode=0700
 StateDirectory=drive-sync
 Environment=HOME=/var/lib/drive-sync
 ExecStart=/usr/libexec/homelab/drive-sync sync
