@@ -12,6 +12,10 @@ expected="$(cat "$expect_file")"
 rm -f "$expect_file"
 
 booted="$(bootc status 2>/dev/null | grep imageDigest | head -1 | awk '{print $2}')"
+# Record the booted digest, so homelab-boot-report doesn't also report this change. It runs
+# after this unit. A boot with no expected upgrade doesn't reach this point, so an unexpected
+# change still gets reported there.
+printf '%s\n' "$booted" > /var/lib/homelab-health/booted-digest
 if [ "$booted" = "$expected" ]; then
     "$NOTIFY" default "Upgrade applied" "The server booted the expected image: $booted"
 else

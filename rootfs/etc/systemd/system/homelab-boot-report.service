@@ -2,6 +2,9 @@
 Description=Report greenboot failures and image changes after boot
 Wants=network-online.target
 After=network-online.target
+# After the upgrade check, which records the digest of an expected upgrade. This report then
+# only covers changes nobody expected.
+After=homelab-upgrade-verify.service
 
 [Service]
 Type=oneshot
