@@ -114,7 +114,7 @@ check_ingest_formats() {
     # must exist here and own the tree it writes to.
     getent passwd photos >/dev/null || useradd photos
     root=/tmp/ingest_root
-    scratch="$root/scratch"
+    scratch="$root/scratch/photos"
     rm -rf "$root" && mkdir -p "$scratch/inbox" "$scratch/outbox" "$root/2024/01"
     name="$(printf 'a  b\nc.jpg')"
     printf 'x' > "$scratch/inbox/$name"
