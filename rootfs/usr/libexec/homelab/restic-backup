@@ -11,6 +11,9 @@ creds="${CREDENTIALS_DIRECTORY:?run through systemd, with restic_password and rc
 export RESTIC_PASSWORD_FILE="$creds/restic_password"
 export RCLONE_CONFIG="$creds/rclone.conf"
 export RESTIC_REPOSITORY="rclone:gdrive:Backups"
+# systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit. Without a cache directory,
+# restic stops, because a service has no HOME to fall back on.
+export RESTIC_CACHE_DIR="${CACHE_DIRECTORY:-/var/cache/restic}"
 
 case "${1:-backup}" in
     backup)

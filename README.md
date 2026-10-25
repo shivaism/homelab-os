@@ -254,7 +254,7 @@ room for the repository before the first backup.
    `snapshots` to list them:
 
    ```bash
-   sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred -p LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred /usr/libexec/homelab/restic-backup init
+   sudo systemd-run --wait --pipe -p CacheDirectory=restic -p LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred -p LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred /usr/libexec/homelab/restic-backup init
    ```
 
 5. Run the first backup now, and check its log:
