@@ -1,2 +1,1 @@
 # Paths restic skips. One pattern per line. See the README, "Backups".
-/var/srv/data/documents/Projects

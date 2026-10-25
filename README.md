@@ -35,6 +35,9 @@ updates.
 | `rootfs/usr/bin/photos-ingest` | Files dated photos from `inbox/` into the archive and outbox |
 | `rootfs/usr/bin/photos-review` | Web page for dating inbox photos and videos, and writing their EXIF |
 | `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
+| `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `documents/Projects/` |
+| `rootfs/etc/systemd/system/github-export.service` | The export job, run as the `sync` user |
+| `rootfs/etc/systemd/system/github-export.timer` | Runs the export every day at 03:40 |
 
 ## Image contents
 
@@ -92,7 +95,7 @@ holds `manifest` and `.review`, which control what gets filed.
 ├── apps/<name>/        # live state for each service
 │   └── dumps/              # consistent copies of databases, overwritten each night
 ├── documents/              # two-way sync with Google account A, backed up by restic
-│   └── Projects/          # generated Forgejo checkouts, exported one-way
+│   └── Projects/          # generated GitHub checkouts, exported one-way
 └── photos/                 # archive laid out like Google Photos, plus two staging folders
     ├── YYYY/MM/            # permanent archive, sorted by capture date
     ├── inbox/              # uploads from the phone, dated in photos-review, then ingested
@@ -111,8 +114,9 @@ holds `manifest` and `.review`, which control what gets filed.
   - Syncs don't overlap. A lock file makes a second run wait for the first.
   - `Projects/` is excluded from the watcher. It's exported on its own
     schedule, so it wouldn't trigger a sync.
-- **`Projects`** holds plain-file checkouts of each Forgejo repo. It's exported
-  from Git, so edits made in Drive are overwritten on the next export.
+- **`Projects`** holds plain-file checkouts of each GitHub repo. It's exported
+  from Git, so edits made in Drive are overwritten on the next export. See
+  [GitHub project export](#github-project-export).
 - **Photos** follow the flow described in [Photos](#photos) below.
 
 ### Homelab state: `/var/lib/homelab/`
@@ -146,8 +150,8 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
-**Status.** The Vaultwarden dump is in place. Restic, the router backup job and the
-Forgejo dump aren't built yet, so the paths below describe the plan.
+**Status.** The Vaultwarden dump is in place. Restic and the router backup job
+aren't built yet, so the paths below describe the plan.
 
 Restic runs nightly and backs up three paths:
 
@@ -158,8 +162,8 @@ restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/homelab \
 
 - **`apps/`** includes each service's `dumps/` directory, and skips
   directories that contain a `CACHEDIR.TAG` file. Those directories hold caches.
-- **`documents/`** is backed up in full, except `Projects/`, which is generated
-  from Git. The exclude file lists `/var/srv/data/documents/Projects`.
+- **`documents/`** is backed up in full, including the exported `Projects/`
+  trees. Restic deduplicates them, so each night stores only what changed.
 - **`/var/lib/homelab/`** holds the secrets, alerting settings, and host config, and
   it's backed up in full.
 - **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
@@ -188,14 +192,6 @@ which copes with the database being in use. The copy must pass `PRAGMA integrity
 before it replaces the previous dump, and a success is recorded with `backup-succeeded`,
 so the health check alerts if the dump stops running. The live database is not what
 restic should back up; the dump is.
-
-**Forgejo.** Forgejo will use `forgejo dump` with `--skip-repository`, which writes the
-database and configuration, and leaves the repositories out of the dump. Not built yet.
-
-Forgejo's repositories are backed up as live files. Restic deduplicates them,
-so each night stores only the changes. The risk is a repository copied while a
-push is writing to it. For a light-traffic server, that's unlikely. If it
-matters, pause Forgejo for a few seconds before the backup runs.
 
 | Target | Method |
 |---|---|
@@ -400,6 +396,7 @@ notification levels.
 | Data disk not mounted | high | `homelab-health` |
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
 | Photos in `inbox/` over a week old | high | `homelab-health` |
+| GitHub export hasn't succeeded in 26 hours | high | `homelab-health` |
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
 | Upgrade did not apply after a reboot | urgent | `homelab-upgrade-verify` |
 | Upgrade applied | default | `homelab-upgrade-verify` |
@@ -702,6 +699,7 @@ has nothing else running around it.
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
 | Daily 02:00 | Restic backup (planned) | Capped at 90 minutes, so it ends by 03:30 |
+| Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Sunday 01:00 | RAID check | No RAID here, so it does nothing |
 | Sunday 05:00 | Restic check (planned) | Weekly |
 | Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
@@ -1010,7 +1008,7 @@ step in the CI log for that build.
 #### Future actions
 
 - **Adding an image to the policy.** Do this when a new service image comes from
-  another registry, such as Forgejo or Vaultwarden, or when you publish a new image
+  another registry, such as Vaultwarden, or when you publish a new image
   of your own. Add an entry for it to `policy.json`. For your own images, use the
   same key. Use `insecureAcceptAnything` only for images you've checked yourself.
   Until then, the server rejects the image.
@@ -1155,7 +1153,6 @@ so names don't need to be reachable from the internet to get a certificate.
 
 | Name | Access | Upstream |
 |---|---|---|
-| `code.shiva.co` | Public | Forgejo, `127.0.0.1:3000` |
 | `vault.shiva.co` | VPN and home network only | Vaultwarden, `127.0.0.1:8000` |
 | `home.shiva.co` | VPN and home network only | Homepage, `127.0.0.1:3001` |
 | `photos.shiva.co` | VPN and home network only | Photo review, `127.0.0.1:8765` |
@@ -1209,7 +1206,6 @@ Other names under `shiva.co` get the certificate and a 404.
 
 ```bash
 sudo systemctl --user -M caddy@ status caddy.service
-curl -sI https://code.shiva.co | head -n 1
 curl -sI https://vault.shiva.co | head -n 1
 curl -sI https://photos.shiva.co | head -n 1
 ```
@@ -1226,13 +1222,67 @@ is the directory for the `caddy` user's UID. The Caddyfile is in
 pulls each new build. A new image that fails to start rolls back to the previous
 one. Check Caddy after an update with the commands above.
 
+### GitHub project export
+
+Coding projects live on GitHub. The server keeps a readable copy of each one in
+`/var/srv/data/documents/Projects/`, next to the documents, so they're
+reachable in Drive. The export is one-way: each run replaces the tree, so edits
+made in Drive are overwritten on the next export.
+
+The `github-export.timer` runs `github-export` every day at 03:40. For each
+repo it clones shallowly, writes the default branch out with `git archive`, and
+swaps it in. The tree holds files only, with no `.git` directory, and each repo
+carries a small `.export` file naming the repo and the commit it came from.
+
+- **Which repos.** The same rule `github-init.sh` uses on the workstation: every
+  owned repo with a `group-*` topic is exported, including the `experiments`
+  group. To hold one back, name it in
+  `/var/lib/homelab/config/github-export-exclude`, one repo per line (either
+  `name` or `owner/name`). The file is optional.
+- **What it costs.** Each repo records the `pushed_at` stamp from its last
+  export, so an unchanged repo isn't cloned again. The stamps and the
+  last-success time live in `/var/lib/github-export/`.
+- **Ownership.** Files are owned by the `sync` service user, which also runs
+  the export. The admin account is in its group, so it can read and manage the
+  files.
+- **Alerts.** `homelab-health` raises a high alert if no export has succeeded
+  for 26 hours. The check only runs once the timer is enabled, and a failed run
+  also shows up as a failed unit.
+- **Private repos.** Their contents land in `documents/`, which the Drive sync
+  pushes to Google and restic backs up. Don't export a repo whose contents you
+  don't want in Drive and in backups.
+
+**Setup, once.**
+
+1. **Create a fine-grained personal access token** at
+   `https://github.com/settings/personal-access-tokens/new`. Set the resource
+   owner to your account, repository access to *All repositories*, and the
+   permissions to *Metadata: Read-only* and *Contents: Read-only*. Nothing else.
+2. **Encrypt the token on the server.** Read it from the terminal, so it doesn't
+   reach shell history:
+   ```bash
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=github_token - /var/lib/homelab/secrets/github_token.cred
+   unset TOKEN
+   ```
+3. **Enable the timer.** It ships disabled, so a server without the token setup
+   gets no failed unit every day:
+   ```bash
+   sudo systemctl enable --now github-export.timer
+   ```
+4. **Test it.**
+   ```bash
+   sudo systemctl start github-export.service
+   journalctl -u github-export.service
+   ls /var/srv/data/documents/Projects
+   ```
+
 ## Known gaps
 
 - **Scheduled rebuilds stop after 60 days without repo activity.** GitHub
   disables scheduled workflows on repos with no commits for 60 days. Re-enable
   the workflow from the Actions tab if that happens, or push a commit.
-- **Most services aren't defined yet.** Caddy is. Forgejo, Vaultwarden and
-  Homepage still need their quadlets, and their backup dump steps.
+- **Most services aren't defined yet.** Caddy and Vaultwarden are. Homepage
+  still needs its quadlet, and its backup dump step.
 - **No backups yet.** A restic service and timer are still to be added.
 - **The photo workflow isn't configured yet.** It still needs a Samba share for
   `photos/inbox/` and `photos/outbox/` (writing as a member of the `photos` group),
@@ -1243,6 +1293,10 @@ one. Check Caddy after an update with the commands above.
   `vipsthumbnail` makes HEIC thumbnails, which video codecs `ffmpegthumbnailer`
   can read, that video dates land where Google Photos expects, and that the
   systemd sandbox doesn't block anything. Test with one file of each type first.
+- **The GitHub export hasn't run against real repos.** It's been written but not
+  run on the server. After the token setup, check that the repo list matches
+  what `github-init.sh` clones, that private repos clone, and that a repo with
+  spaces or unusual names in its files exports whole.
 - **Messenger files always need review.** WhatsApp and WeChat files are never
   trusted automatically, even when they carry a date. If you later find that a
   kind of WeChat file has a reliable capture date, the exception can be lifted in

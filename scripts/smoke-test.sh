@@ -26,7 +26,7 @@ check() {
 
 # Every tool the server or the photo workflow runs.
 for tool in sshd chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
-            sqlite3 podman sudo python3 jq bootc msmtp; do
+            sqlite3 podman sudo python3 jq git curl tar bootc msmtp; do
     check "tool $tool" command -v "$tool"
 done
 
@@ -49,7 +49,9 @@ check_units() {
         /etc/systemd/system/homelab-digest.service \
         /etc/systemd/system/homelab-digest.timer \
         /etc/systemd/system/homelab-boot-report.service \
-        /etc/systemd/system/homelab-caddy-creds.service
+        /etc/systemd/system/homelab-caddy-creds.service \
+        /etc/systemd/system/github-export.service \
+        /etc/systemd/system/github-export.timer
 }
 check "unit files" check_units
 
@@ -61,6 +63,8 @@ check_sysusers() {
     systemd-sysusers --root=/tmp/smoke_root /usr/lib/sysusers.d/homelab.conf
     grep -q '^photos:' /tmp/smoke_root/etc/passwd
     grep -q '^photos:.*shiva' /tmp/smoke_root/etc/group
+    grep -q '^sync:' /tmp/smoke_root/etc/passwd
+    grep -q '^sync:.*shiva' /tmp/smoke_root/etc/group
 }
 check "service users" check_sysusers
 
@@ -194,6 +198,14 @@ check_vaultwarden() {
 check "vaultwarden units" check_vaultwarden
 
 check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
+
+# The GitHub repo export is installed, parses, and its units are listed in
+# check_units above.
+check_github_export() {
+    bash -n /usr/libexec/homelab/github-export
+    test -x /usr/libexec/homelab/github-export
+}
+check "github export" check_github_export
 
 # The upgrade helper is installed and parses.
 check "upgrade helper" bash -n /usr/libexec/homelab/homelab-upgrade

@@ -29,12 +29,6 @@ import /etc/caddy/allowed.caddyfile
 	respond 404
 }
 
-# Public: Forgejo at 127.0.0.1:3000.
-code.shiva.co {
-	import cloudflare_dns
-	reverse_proxy 127.0.0.1:3000
-}
-
 # VPN-only: Vaultwarden at 127.0.0.1:8000.
 vault.shiva.co {
 	import cloudflare_dns
