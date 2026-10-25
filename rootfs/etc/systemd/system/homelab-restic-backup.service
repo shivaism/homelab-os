@@ -1,0 +1,19 @@
+[Unit]
+Description=Back up the homelab to Google Drive with restic
+Requires=var-srv-data.mount
+After=var-srv-data.mount homelab-data-dirs.service network-online.target homelab-vaultwarden-dump.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Decrypted by root with the host key. The repository password and the rclone config, which
+# holds the Google token, are read from $CREDENTIALS_DIRECTORY and never written to disk.
+LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred
+LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred
+ExecStart=/usr/libexec/homelab/restic-backup backup
+# Record the success for the monitoring. The + runs this step as root, which owns the record.
+ExecStartPost=+/usr/libexec/homelab/backup-succeeded restic
+# The backup must end before the upgrade at 04:00. A run that's cut off is retried the next night.
+RuntimeMaxSec=90min
+Nice=10
+IOSchedulingClass=idle

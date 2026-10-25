@@ -1,0 +1,29 @@
+#!/bin/bash
+# Backs up the homelab to Google Drive with restic. Usage:
+#   restic-backup [backup]   nightly backup, then prune old snapshots (the default)
+#   restic-backup check      weekly integrity check
+#   restic-backup <command>  any other restic command, for setup: init, snapshots, restore
+# The secrets come from systemd credentials, so run it through systemd, not directly. See
+# the README, "Setting up restic".
+set -euo pipefail
+
+creds="${CREDENTIALS_DIRECTORY:?run through systemd, with restic_password and rclone.conf loaded}"
+export RESTIC_PASSWORD_FILE="$creds/restic_password"
+export RCLONE_CONFIG="$creds/rclone.conf"
+export RESTIC_REPOSITORY="rclone:gdrive:Snapshots/homelab"
+
+case "${1:-backup}" in
+    backup)
+        # The paths and exclusions are the ones the README describes. Database files are
+        # never backed up live: their dumps are in dumps/, written before this runs.
+        restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/homelab \
+            --exclude-caches --exclude-file /usr/share/homelab/restic-excludes
+        restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+        ;;
+    check)
+        restic check
+        ;;
+    *)
+        exec restic "$@"
+        ;;
+esac

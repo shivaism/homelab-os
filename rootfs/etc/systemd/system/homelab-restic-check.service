@@ -1,0 +1,14 @@
+[Unit]
+Description=Check the restic repository on Google Drive
+Requires=var-srv-data.mount
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred
+LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred
+ExecStart=/usr/libexec/homelab/restic-backup check
+RuntimeMaxSec=3h
+Nice=10
+IOSchedulingClass=idle

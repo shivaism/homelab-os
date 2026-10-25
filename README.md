@@ -150,8 +150,9 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
-**Status.** The Vaultwarden dump is in place. Restic and the router backup job
-aren't built yet, so the paths below describe the plan.
+**Status.** The Vaultwarden dump and the restic job are in the image. Restic isn't running
+until the repository is set up (see [Setting up restic](#setting-up-restic)), and the
+router backup job isn't built yet.
 
 Restic runs nightly and backs up three paths:
 
@@ -186,7 +187,7 @@ of `/var/lib/homelab`, so the archives go off-site with everything else.
 Each database service writes a consistent copy into `dumps/` before the backup
 runs. Restic never backs up a live database file.
 
-**Vaultwarden.** `homelab-vaultwarden-dump.timer` runs at 03:30 KST each night, as the
+**Vaultwarden.** `homelab-vaultwarden-dump.timer` runs at 01:30 KST each night, as the
 `vaultwarden` user. It writes `apps/vaultwarden/dumps/db.sqlite3` with `sqlite3 .backup`,
 which copes with the database being in use. The copy must pass `PRAGMA integrity_check`
 before it replaces the previous dump, and a success is recorded with `backup-succeeded`,
@@ -195,7 +196,7 @@ restic should back up; the dump is.
 
 | Target | Method |
 |---|---|
-| Google account `<backup-account-email>`, `Snapshots/` folder (planned) | Restic, nightly |
+| Google account `<backup-account-email>`, `Snapshots/homelab` folder | Restic, nightly |
 | External drive | `restic copy`, run only when the drive is mounted |
 
 Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
@@ -203,6 +204,70 @@ weekly.
 
 Because documents are in restic, a file deleted in Drive or on the server can be
 restored from an earlier snapshot, even after Drive's trash is emptied.
+
+#### Setting up restic
+
+The repository lives in `Snapshots/homelab` in the <backup-account-email> Google Drive.
+The rclone remote uses the `drive.file` scope, so its token can only see files that rclone
+creates, not the rest of the Drive. Don't use the full `drive` scope.
+
+Google Photos on that account counts against the same storage quota, so check that there's
+room for the repository before the first backup.
+
+1. On the Mac, create the rclone remote. The remote must be named `gdrive`:
+
+   ```bash
+   brew install rclone
+   rclone config
+   ```
+
+   Choose a new remote named `gdrive`, type `drive`, and scope `drive.file` (option 3).
+   Leave the other options at their defaults, and sign in as <backup-account-email> in the
+   browser.
+
+2. Copy the config to the server and encrypt it there, then delete the plaintext:
+
+   ```bash
+   scp ~/.config/rclone/rclone.conf homelab:rclone.conf
+   ```
+
+   On the server:
+
+   ```bash
+   sudo systemd-creds encrypt --with-key=host --name=rclone.conf ~/rclone.conf /var/lib/homelab/secrets/rclone.conf.cred && shred -u ~/rclone.conf
+   ```
+
+3. Generate the repository password on the Mac, and store it in Vaultwarden and on paper
+   (see [Recovery](#recovery)). Then encrypt it on the server:
+
+   ```bash
+   openssl rand -base64 32
+   ```
+
+   On the server, paste the password at the prompt:
+
+   ```bash
+   read -rs RESTIC_PW && printf %s "$RESTIC_PW" | sudo systemd-creds encrypt --with-key=host --name=restic_password - /var/lib/homelab/secrets/restic_password.cred && unset RESTIC_PW
+   ```
+
+4. Create the repository. The same command runs any restic command. Replace `init` with
+   `snapshots` to list them:
+
+   ```bash
+   sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred -p LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred /usr/libexec/homelab/restic-backup init
+   ```
+
+5. Run the first backup now, and check its log:
+
+   ```bash
+   sudo systemctl start homelab-restic-backup.service && journalctl -u homelab-restic-backup.service --no-pager | tail -20
+   ```
+
+   The first backup uploads everything, so it may take longer than the 90-minute cap. Restic
+   keeps the data it has already uploaded, so later runs should pick up where it stopped.
+
+The timers are enabled in the image, so they run from the next upgrade on. Before that, run
+`sudo systemctl enable --now homelab-restic-backup.timer homelab-restic-check.timer`.
 
 Container images and the rclone bisync cache aren't backed up. The photo library
 isn't in restic either. It's protected by the Pixel XL's Google Photos backups and
@@ -698,10 +763,10 @@ has nothing else running around it.
 | Every hour, on the hour | `homelab-health.timer`: health checks | Also 5 minutes after each boot |
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
-| Daily 02:00 | Restic backup (planned) | Capped at 90 minutes, so it ends by 03:30 |
+| Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Sunday 01:00 | RAID check | No RAID here, so it does nothing |
-| Sunday 05:00 | Restic check (planned) | Weekly |
+| Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
 | Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
 | Thursday 04:00 (up to 10 minutes late) | `bootc-fetch-apply-updates.timer`: weekly upgrade | Reboots about 04:10 |
 | Thursday 19:00 | `homelab-digest.timer`: weekly status summary | Includes the upgrade result |
@@ -1070,7 +1135,7 @@ Once the first account exists, the registration endpoint refuses new accounts, e
 if the create-account form still loads in the browser. Check the setting on the server
 with `cat /run/user/902/vaultwarden-signups.env`, which should show `SIGNUPS_ALLOWED=false`.
 
-**Backups.** A nightly dump at 03:30 KST writes a consistent copy of the database to
+**Backups.** A nightly dump at 01:30 KST writes a consistent copy of the database to
 `apps/vaultwarden/dumps/db.sqlite3`. See [Backups](#backups). The live database
 isn't the backup.
 
@@ -1283,7 +1348,9 @@ carries a small `.export` file naming the repo and the commit it came from.
   the workflow from the Actions tab if that happens, or push a commit.
 - **Most services aren't defined yet.** Caddy and Vaultwarden are. Homepage
   still needs its quadlet, and its backup dump step.
-- **No backups yet.** A restic service and timer are still to be added.
+- **Restic isn't set up yet.** The service, timers and script are in the image, but the
+  repository, its password and the Google token must be created first. See
+  [Setting up restic](#setting-up-restic).
 - **The photo workflow isn't configured yet.** It still needs a Samba share for
   `photos/inbox/` and `photos/outbox/` (writing as a member of the `photos` group),
   and FolderSync profiles on the phone and on the Pixel XL. The directories

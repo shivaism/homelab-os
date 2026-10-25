@@ -50,6 +50,10 @@ check_units() {
         /etc/systemd/system/homelab-digest.timer \
         /etc/systemd/system/homelab-boot-report.service \
         /etc/systemd/system/homelab-caddy-creds.service \
+        /etc/systemd/system/homelab-restic-backup.service \
+        /etc/systemd/system/homelab-restic-backup.timer \
+        /etc/systemd/system/homelab-restic-check.service \
+        /etc/systemd/system/homelab-restic-check.timer \
         /etc/systemd/system/github-export.service \
         /etc/systemd/system/github-export.timer
 }
@@ -198,6 +202,7 @@ check_vaultwarden() {
 check "vaultwarden units" check_vaultwarden
 
 check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
+check "restic backup" bash -n /usr/libexec/homelab/restic-backup
 
 # The GitHub repo export is installed, parses, and its units are listed in
 # check_units above.

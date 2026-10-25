@@ -97,7 +97,9 @@ RUN systemctl enable \
         homelab-digest.timer \
         homelab-boot-report.service \
         homelab-upgrade-verify.service \
-        homelab-vaultwarden-dump.timer
+        homelab-vaultwarden-dump.timer \
+        homelab-restic-backup.timer \
+        homelab-restic-check.timer
 
 # Rootless containers need a range of subordinate user IDs. useradd normally sets
 # these, but the caddy user is created at boot by sysusers, so its range is listed
