@@ -124,8 +124,8 @@ Three directories are shared over Samba: `documents/`, `photos/` (the archive) a
 Three folders are shared over SMB: `documents` (read-write), `photos` (the archive,
 read-write) and `scratch` (the uploads and the outbox, read-write). The config is
 `rootfs/etc/samba/smb.conf` in the repo. Only the home network and the VPN can connect.
-The router is the firewall, since the host has none, so the router must allow port 445
-from those networks.
+The router is the firewall, since the host has none. Its zone forwarding (`lan` and `vpn`
+to `homelab`) controls who can reach the shares.
 
 The shares are in the image, but the server needs these steps once. The first two
 change the photo folders, so do them after the upgrade that includes this change.
@@ -158,8 +158,9 @@ change the photo folders, so do them after the upgrade that includes this change
    echo 'hosts allow = <home network> <VPN network> 127.0.0.1' | sudo tee /var/lib/homelab/config/samba-allow.conf
    ```
 
-4. **Open port 445 on the router** from the home network and the VPN to the server,
-   the same way as the other rules for the homelab zone.
+4. **Check the router's zone forwarding.** The `lan` and `vpn` zones must forward to
+   `homelab` (under Network → Firewall → Zones). They already do, so Samba needs no
+   traffic rule. A rule is only needed if that forwarding is removed.
 
 5. **Start Samba:**
 
