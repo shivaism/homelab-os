@@ -150,19 +150,11 @@ change the photo folders, so do them after the upgrade that includes this change
    sudo smbpasswd -a foldersync
    ```
 
-3. **Set which networks may connect.** This file is host-specific, so it lives outside the
-   repo. Replace the placeholders with the home network and the VPN network, as CIDR ranges:
-
-   ```bash
-   sudo install -d -m 0755 /var/lib/homelab/config
-   echo 'hosts allow = <home network> <VPN network> 127.0.0.1' | sudo tee /var/lib/homelab/config/samba-allow.conf
-   ```
-
-4. **Check the router's zone forwarding.** The `lan` and `vpn` zones must forward to
+3. **Check the router's zone forwarding.** The `lan` and `vpn` zones must forward to
    `homelab` (under Network → Firewall → Zones). They already do, so Samba needs no
    traffic rule. A rule is only needed if that forwarding is removed.
 
-5. **Start Samba:**
+4. **Start Samba:**
 
    ```bash
    sudo systemctl enable --now smb.service
