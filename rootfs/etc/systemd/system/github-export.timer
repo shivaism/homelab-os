@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the GitHub repo export every day
+
+[Timer]
+# 03:40, between the restic backup window and the Thursday 04:00 upgrade. The
+# export is light, and skips repos that haven't changed. The timer ships
+# disabled: it's enabled when the GitHub token is set up (see the README).
+OnCalendar=*-*-* 03:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

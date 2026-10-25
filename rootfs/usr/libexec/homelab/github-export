@@ -1,0 +1,130 @@
+#!/bin/bash
+# Exports GitHub repositories into /var/srv/data/documents/Projects/, as plain
+# files the Drive sync can read. This is a one-way export: each run replaces the
+# previous tree, so edits made in Drive are overwritten on the next export.
+#
+# Repos are chosen by topic, the same rule github-init.sh uses on the
+# workstation: a repo is exported when it has any `group-*` topic, including the
+# `experiments` group. A repo can be held back by naming it, one per line, in
+# /var/lib/homelab/config/github-export-exclude.
+#
+# Each repo is cloned shallowly, written out with `git archive`, and swapped in,
+# so the tree holds files only, with no .git directory. A repo whose pushed_at
+# stamp is unchanged since its last export is skipped. The stamps and the
+# last-success time live in /var/lib/github-export, which homelab-health reads
+# to alert when exports stop.
+#
+# The GitHub token arrives as a systemd credential (see the unit), and is given
+# to git and curl through files they read, never through the command line.
+#
+# Usage: sudo systemctl start github-export.service
+set -euo pipefail
+
+umask 0002
+
+projects="${PROJECTS_ROOT:-/var/srv/data/documents/Projects}"
+state="${STATE_DIRECTORY:-/var/lib/github-export}"
+exclude_file="${EXCLUDE_FILE:-/var/lib/homelab/config/github-export-exclude}"
+
+log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
+
+# The data disk is optional. Without it there's nowhere to export to, and
+# homelab-health is already reporting the missing disk.
+if ! mountpoint -q /var/srv/data; then
+    log "the data disk is not mounted; skipping"
+    exit 0
+fi
+
+token_file="${CREDENTIALS_DIRECTORY:-/run/credentials/github-export.service}/github_token"
+if [ ! -r "$token_file" ]; then
+    log "no GitHub token; set it up as described in the README"
+    exit 1
+fi
+
+# Only one export at a time.
+exec 9>"$state/.lock"
+flock -n 9 || { log "another export is running; exiting"; exit 0; }
+
+# Scratch space on the target filesystem, so swapping a repo in is a rename.
+work="$(mktemp -d "$projects/.export-XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+# git reads the token through askpass, and curl reads it through a header file.
+# In both cases the token moves by file, never in argv.
+cat > "$work/askpass" <<EOF
+#!/bin/sh
+case "\$1" in
+    "Username"*) echo x-access-token ;;
+    *) cat "$token_file" ;;
+esac
+EOF
+chmod 700 "$work/askpass"
+export GIT_ASKPASS="$work/askpass"
+
+printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$token_file")" > "$work/auth"
+
+# List owned repos, following pagination.
+repos="$work/repos.jsonl"
+: > "$repos"
+page=1
+while :; do
+    if ! curl -fsS --header @"$work/auth" \
+            "https://api.github.com/user/repos?affiliation=owner&visibility=all&per_page=100&page=$page" \
+            > "$work/page.json"; then
+        log "could not list repositories from GitHub"
+        exit 1
+    fi
+    n="$(jq 'length' "$work/page.json")"
+    [ "$n" -eq 0 ] && break
+    jq -c '.[]' "$work/page.json" >> "$repos"
+    [ "$n" -lt 100 ] && break
+    page=$((page + 1))
+done
+
+# export_repo <name> <full_name> <pushed_at>
+export_repo() {
+    local name="$1" full="$2" pushed="$3" sha
+    local src="$work/$name.src" stage="$work/$name"
+    git clone --quiet --depth 1 "https://github.com/$full.git" "$src"
+    sha="$(git -C "$src" rev-parse HEAD)"
+    mkdir "$stage"
+    git -C "$src" archive HEAD | tar -x -C "$stage"
+    printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$stage/.export"
+    rm -rf "$src"
+    # Swap the new tree in. A leftover .old-<name> from an interrupted run is
+    # removed first, so the moves can't nest.
+    rm -rf "$projects/.old-$name"
+    mv "$projects/$name" "$projects/.old-$name" 2>/dev/null || true
+    mv "$stage" "$projects/$name"
+    rm -rf "$projects/.old-$name"
+    printf '%s\n' "$pushed" > "$state/$name.pushed_at"
+    log "exported $full at $sha"
+}
+
+failed=0
+exported=0
+while IFS=$'\t' read -r name full pushed; do
+    [ -n "${name:-}" ] || continue
+    if [ -f "$exclude_file" ] && grep -qxF -e "$name" -e "$full" "$exclude_file"; then
+        log "skipping $name: listed in the exclude file"
+        continue
+    fi
+    if [ -f "$state/$name.pushed_at" ] && [ "$(cat "$state/$name.pushed_at")" = "$pushed" ]; then
+        continue
+    fi
+    if export_repo "$name" "$full" "$pushed"; then
+        exported=$((exported + 1))
+    else
+        log "exporting $name failed"
+        failed=1
+    fi
+done < <(jq -r 'select(any(.topics[]?; startswith("group-")))
+                | [.name, .full_name, .pushed_at] | @tsv' "$repos")
+
+if [ "$failed" -ne 0 ]; then
+    log "some repositories failed to export"
+    exit 1
+fi
+
+touch "$state/last-success"
+log "export finished: $exported repo(s) updated"
