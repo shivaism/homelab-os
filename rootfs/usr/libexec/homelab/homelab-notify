@@ -43,8 +43,14 @@ case "$priority" in
     urgent|high|default)
         if [ -r /var/lib/homelab/alerting/alert-email ] && [ -r /var/lib/homelab/alerting/msmtprc ]; then
             to="$(tr -d '[:space:]' < /var/lib/homelab/alerting/alert-email)"
-            if [ -n "$to" ] && ! { printf 'To: %s\nSubject: [homelab] %s\n\n%s\n' \
-                "$to" "$title" "$message" | msmtp -C /var/lib/homelab/alerting/msmtprc -t; }; then
+            # The sender's address is the account msmtp sends as, from the msmtprc's from line.
+            # The display name is "Homelab".
+            sender="$(awk '$1 == "from" { print $2; exit }' /var/lib/homelab/alerting/msmtprc)"
+            if [ -z "$sender" ]; then
+                echo "homelab-notify: no from address in msmtprc; not sending" >&2
+                failed=1
+            elif [ -n "$to" ] && ! { printf 'To: %s\nFrom: Homelab <%s>\nSubject: %s\n\n%s\n' \
+                "$to" "$sender" "$title" "$message" | msmtp -C /var/lib/homelab/alerting/msmtprc -t; }; then
                 failed=1
             fi
         fi

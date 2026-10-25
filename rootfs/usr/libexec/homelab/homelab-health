@@ -27,11 +27,12 @@ note() { printf '%s\n' "$*" >> "$status"; }
 # alert_file <key>: where the last alert time for a key is stored.
 alert_file() { printf '%s/%s' "$ALERTS" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"; }
 
-# Filesystems over 80%, and the data disk, which is optional, so a missing disk is
-# reported without being treated as a boot failure.
+# Writable filesystems over 80%, and the data disk, which is optional, so a missing disk is
+# reported without being treated as a boot failure. / is left out: it's the read-only OS
+# image (composefs), so it always reads 100% and says nothing about free space.
 check_disks() {
     local mount pct
-    for mount in / /var /var/srv/data; do
+    for mount in /var /var/srv/data; do
         if [ "$mount" = /var/srv/data ] && ! mountpoint -q "$mount"; then
             raise data-disk-missing high "The data disk is not mounted at /var/srv/data"
             note "data disk: not mounted"
