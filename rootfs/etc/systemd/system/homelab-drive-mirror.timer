@@ -2,10 +2,9 @@
 Description=Mirror Documents to the Mirror Account's Google Drive each night
 
 [Timer]
-# After the restic backup and the GitHub export, and before the upgrade at 04:00. The timer
-# ships disabled: it's enabled once the Mirror Account credentials are set up (see the README,
-# "Drive mirror").
-OnCalendar=*-*-* 03:30:00
+# After the restic backup, the GitHub export and the upgrade window. The timer ships disabled:
+# it's enabled once the Mirror Account credentials are set up (see the README, "Drive mirror").
+OnCalendar=*-*-* 06:00:00
 Persistent=true
 
 [Install]

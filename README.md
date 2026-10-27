@@ -267,7 +267,7 @@ It's separate from the restic one, so either can be revoked alone.
 
 ### Drive mirror
 
-`Documents` is mirrored one way to a second Google account, the Mirror Account, each night at 03:30
+`Documents` is mirrored one way to a second Google account, the Mirror Account, each night at 06:00
 KST, by `drive-mirror`. The mirror only receives copies. The job reads `Documents` and can't
 write to it, so nothing comes back from the Mirror Account. The Mirror Account is a read-only copy in practice:
 don't edit files there, since the next run overwrites them.
@@ -961,22 +961,21 @@ has nothing else running around it.
 | Every hour, on the hour | `homelab-health.timer`: health checks | Also 5 minutes after each boot |
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
-| Daily 06:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 07:30 |
-| Daily 03:30 | `homelab-drive-mirror.timer`: one-way copy of Documents to the Mirror Account | Runs once its timer is enabled (see [Drive mirror](#drive-mirror)) |
+| Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
+| Daily 06:00 | `homelab-drive-mirror.timer`: one-way copy of Documents to the Mirror Account | Runs once its timer is enabled (see [Drive mirror](#drive-mirror)) |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Sunday 01:00 | RAID check | No RAID here, so it does nothing |
-| Sunday 09:00 | `homelab-restic-check.timer`: restic check | Weekly |
+| Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
 | Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
 | Thursday 04:00 (up to 10 minutes late) | `bootc-fetch-apply-updates.timer`: weekly upgrade | Reboots about 04:10 |
 | Thursday 19:00 | `homelab-digest.timer`: weekly status summary | Includes the upgrade result |
 
 **Why this order.** CI rebuilds the image on Wednesday at 17:00 UTC, which is Thursday 02:00
-KST, so the upgrade at 04:00 picks up the newest build. The database dump (01:30), the
-Drive mirror (03:30) and the GitHub export (03:40) all run before restic, so the restic
-backup at 06:00 takes a complete, current copy. It starts after the 04:00 upgrade window,
-and it's capped at 90 minutes, so it ends by 07:30. The weekly restic check runs on Sunday
-at 09:00, after the backup, so the two never overlap. The hourly health check at 04:00 can
-overlap with the reboot. It's quick, and an overlap doesn't matter.
+KST, so the upgrade at 04:00 picks up the newest build. The dump runs first, so restic
+at 02:00 backs up a complete copy. Restic is capped to finish before 03:30, which leaves
+the 04:00 upgrade clear. The Drive mirror runs at 06:00, after restic, the GitHub export
+and the upgrade window have finished. The hourly health check at 04:00 can overlap with
+the reboot. It's quick, and an overlap doesn't matter.
 
 **Changing a time.** Edit the relevant `.timer` file in `rootfs/etc/systemd/system/`,
 and keep this table in step with it. The weekly upgrade's timer is a full unit at
