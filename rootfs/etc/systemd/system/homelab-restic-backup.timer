@@ -2,7 +2,7 @@
 Description=Back up the homelab to Google Drive each night
 
 [Timer]
-OnCalendar=*-*-* 02:00:00
+OnCalendar=*-*-* 06:00:00
 Persistent=true
 
 [Install]
