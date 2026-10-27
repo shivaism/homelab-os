@@ -1,0 +1,21 @@
+#!/bin/bash
+# One-way mirror of Documents to the Account B Google Drive, with rclone sync. Account B only
+# receives copies, and this job can't write to Documents, so nothing comes back from it. Usage:
+# drive-mirror. Run it through systemd, which supplies the credentials and the cache directory.
+# See the README, "Drive mirror".
+set -euo pipefail
+
+creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-mirror.conf loaded}"
+
+# rclone saves refreshed tokens to its config file, and the credentials directory is read-only,
+# so work on a private copy in the cache directory, as drive-sync does.
+config="$CACHE_DIRECTORY/rclone-mirror.conf"
+install -m 600 "$creds/rclone-mirror.conf" "$config"
+
+# The mirror's token uses the drive.file scope, so it can only change files that rclone created
+# in Account B. --max-delete stops a run that would remove more than 50 files, which would
+# otherwise be a sign of a problem, not a normal cleanup. Deleted files go to the Drive trash.
+exec rclone sync /var/srv/data/Documents mirror:Documents \
+    --config "$config" \
+    --max-delete 50 \
+    --log-level INFO
