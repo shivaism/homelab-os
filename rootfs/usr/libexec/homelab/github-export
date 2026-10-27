@@ -85,18 +85,20 @@ done
 export_repo() {
     local name="$1" full="$2" pushed="$3" sha
     local src="$work/$name.src" stage="$work/$name"
-    git clone --quiet --depth 1 "https://github.com/$full.git" "$src"
-    sha="$(git -C "$src" rev-parse HEAD)"
-    mkdir "$stage"
-    git -C "$src" archive HEAD | tar -x -C "$stage"
-    printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$stage/.export"
+    # Each step ends in "|| return 1". This function runs inside an if, where bash ignores set -e,
+    # so without these a failed step would still record the repo as exported.
+    git clone --quiet --depth 1 "https://github.com/$full.git" "$src" || return 1
+    sha="$(git -C "$src" rev-parse HEAD)" || return 1
+    mkdir "$stage" || return 1
+    git -C "$src" archive HEAD | tar -x -C "$stage" || return 1
+    printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$stage/.export" || return 1
     rm -rf "$src"
     # Copy the new tree in, touching only the files whose contents changed. git archive stamps
     # every file with the commit time, so timestamps can't tell what changed, and rsync -c
     # compares contents instead. --delete removes files the repo no longer has.
-    mkdir -p "$projects/$name"
-    rsync -rlc --delete "$stage/" "$projects/$name/"
-    printf '%s\n' "$pushed" > "$state/$name.pushed_at"
+    mkdir -p "$projects/$name" || return 1
+    rsync -rlc --delete "$stage/" "$projects/$name/" || return 1
+    printf '%s\n' "$pushed" > "$state/$name.pushed_at" || return 1
     log "exported $full at $sha"
 }
 
