@@ -56,8 +56,6 @@ check_units() {
         /etc/systemd/system/homelab-restic-check.timer \
         /etc/systemd/system/homelab-drive-sync.service \
         /etc/systemd/system/homelab-drive-sync.timer \
-        /etc/systemd/system/homelab-drive-mirror.service \
-        /etc/systemd/system/homelab-drive-mirror.timer \
         /etc/systemd/system/homelab-drive-watch.service \
         /etc/systemd/system/github-export.service \
         /etc/systemd/system/github-export.timer
@@ -211,7 +209,6 @@ check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
 check "restic backup" bash -n /usr/libexec/homelab/restic-backup
 check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
-check "drive mirror" bash -n /usr/libexec/homelab/drive-mirror
 check "inotify" command -v inotifywait
 check "rsync" command -v rsync
 

@@ -107,8 +107,7 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
 
 - **Documents** sync both ways with the Main Account, so you can edit them in
   Drive Web, the mobile app, or over Samba from your desktop and laptop. The restic
-  snapshots go to the Backup Account, and a read-only copy of `Documents` goes to the
-  Mirror Account (see [Drive mirror](#drive-mirror)).
+  snapshots go to the Backup Account.
   - A change made on the server syncs shortly after the last save. A watcher
     starts a sync a few seconds after activity stops. Changes made in Drive are
     picked up by a timer every 15 minutes, since the server can't see them
@@ -263,58 +262,6 @@ It's separate from the restic one, so either can be revoked alone.
 
    ```bash
    sudo systemctl enable --now homelab-drive-sync.timer homelab-drive-watch.service
-   ```
-
-### Drive mirror
-
-`Documents` is mirrored one way to a second Google account, the Mirror Account, each night at 06:00
-KST, by `drive-mirror`. The mirror only receives copies. The job reads `Documents` and can't
-write to it, so nothing comes back from the Mirror Account. The Mirror Account is a read-only copy in practice:
-don't edit files there, since the next run overwrites them.
-
-- **Deletions** in `Documents` are deleted in the Mirror Account too. They go to the Mirror Account's Drive
-  trash, which Google empties after 30 days. A run that would delete more than 50 files stops
-  and fails, so check it before you let it run again.
-- **Scope:** the mirror's token uses `drive.file`, so it can only change files that rclone
-  creates in the Mirror Account, not anything else in that account.
-- **Storage:** all of `Documents` counts toward the Mirror Account's storage, which Google Photos backups also use. Check there's room before
-  the first run.
-
-**Setup, once.** Run these after the image with these units is on the server.
-
-1. On the Mac, create the rclone remote in its own config file. The remote must be named
-   `mirror`:
-
-   ```bash
-   rclone --config ~/rclone-mirror.conf config
-   ```
-
-   Choose a new remote named `mirror`, type `drive`, and scope `drive.file` (option 3). Leave
-   the other options at their defaults, and sign in as the Mirror Account in the browser.
-
-2. Copy the file to the server, and delete the plaintext on the Mac:
-
-   ```bash
-   scp ~/rclone-mirror.conf homelab:rclone-mirror.conf && rm ~/rclone-mirror.conf
-   ```
-
-3. On the server, encrypt it and delete the plaintext:
-
-   ```bash
-   sudo systemd-creds encrypt --with-key=host --name=rclone-mirror.conf ~/rclone-mirror.conf /var/lib/homelab/secrets/rclone-mirror.conf.cred && shred -u ~/rclone-mirror.conf
-   ```
-
-4. Run the first copy by hand, and check the log. It copies all of `Documents`, which takes a
-   while:
-
-   ```bash
-   sudo systemd-run --wait --pipe -p User=sync -p Group=sync -p CacheDirectory=drive-mirror -p StateDirectory=drive-mirror -p Environment=HOME=/var/lib/drive-mirror -p LoadCredentialEncrypted=rclone-mirror.conf:/var/lib/homelab/secrets/rclone-mirror.conf.cred /usr/libexec/homelab/drive-mirror
-   ```
-
-5. Turn on the timer. The health check only starts reporting the mirror after this:
-
-   ```bash
-   sudo systemctl enable --now homelab-drive-mirror.timer
    ```
 
 ### Homelab state: `/var/lib/homelab/`
@@ -962,7 +909,6 @@ has nothing else running around it.
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
-| Daily 06:00 | `homelab-drive-mirror.timer`: one-way copy of Documents to the Mirror Account | Runs once its timer is enabled (see [Drive mirror](#drive-mirror)) |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Sunday 01:00 | RAID check | No RAID here, so it does nothing |
 | Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
@@ -973,9 +919,8 @@ has nothing else running around it.
 **Why this order.** CI rebuilds the image on Wednesday at 17:00 UTC, which is Thursday 02:00
 KST, so the upgrade at 04:00 picks up the newest build. The dump runs first, so restic
 at 02:00 backs up a complete copy. Restic is capped to finish before 03:30, which leaves
-the 04:00 upgrade clear. The Drive mirror runs at 06:00, after restic, the GitHub export
-and the upgrade window have finished. The hourly health check at 04:00 can overlap with
-the reboot. It's quick, and an overlap doesn't matter.
+the 04:00 upgrade clear. The hourly health check at 04:00 can overlap with the reboot.
+It's quick, and an overlap doesn't matter.
 
 **Changing a time.** Edit the relevant `.timer` file in `rootfs/etc/systemd/system/`,
 and keep this table in step with it. The weekly upgrade's timer is a full unit at

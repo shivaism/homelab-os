@@ -112,26 +112,6 @@ check_backups() {
     done < /usr/share/homelab/health/expected-backups
 }
 
-# The Drive mirror to the Mirror Account. Only checked when its timer is running, since the mirror stays
-# off until its token is set up (see the README, "Drive mirror").
-check_mirror() {
-    local stamp="$STATE/backups/drive-mirror" age_h
-    if ! systemctl is-active --quiet homelab-drive-mirror.timer; then
-        note "Drive mirror: timer not enabled"
-        return
-    fi
-    if [ ! -f "$stamp" ]; then
-        raise drive-mirror high "The Drive mirror has never succeeded"
-        note "Drive mirror: never succeeded"
-        return
-    fi
-    age_h=$(( (now - $(stat -c %Y "$stamp")) / 3600 ))
-    note "Drive mirror: last success ${age_h}h ago"
-    if [ "$age_h" -gt 26 ]; then
-        raise drive-mirror high "The Drive mirror last succeeded ${age_h}h ago"
-    fi
-}
-
 # The GitHub repo export. Only checked when its timer is running, since the
 # export stays off until the token is set up (see the README).
 check_exports() {
@@ -250,7 +230,6 @@ check_units
 check_smart
 check_backups
 check_exports
-check_mirror
 check_cert
 check_probes
 check_photos
