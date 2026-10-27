@@ -1496,8 +1496,7 @@ contents changed, so edits
 made in Drive are overwritten on the next export.
 
 The `github-export.timer` runs `github-export` every day at 03:40. For each
-repo it clones shallowly, writes the default branch out with `git archive`, and
-copies it in with rsync, changing only the files whose contents differ. The tree holds files only, with no `.git` directory, and each repo
+repo it clones shallowly, and copies the default branch's working tree in with rsync, changing only the files whose contents differ. The tree holds files only, with no `.git` directory, and each repo
 carries a small `.export` file naming the repo and the commit it came from.
 
 - **Which repos.** The same rule `github-init.sh` uses on the workstation: every

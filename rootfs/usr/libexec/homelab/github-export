@@ -8,7 +8,7 @@
 # `experiments` group. A repo can be held back by naming it, one per line, in
 # /var/lib/homelab/config/github-export-exclude.
 #
-# Each repo is cloned shallowly, written out with `git archive`, and copied in with rsync,
+# Each repo is cloned shallowly, and its working tree is copied in with rsync,
 # so the tree holds files only, with no .git directory. A repo whose pushed_at
 # stamp is unchanged since its last export is skipped. The stamps and the
 # last-success time live in /var/lib/github-export, which homelab-health reads
