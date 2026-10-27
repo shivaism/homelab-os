@@ -1,11 +1,11 @@
 #!/bin/bash
-# Starts a Drive sync a few seconds after changes under documents/ stop, so a burst of saves
+# Starts a Drive sync a few seconds after changes under Documents/ stop, so a burst of saves
 # makes one run. Changes under Projects/ are left out: the GitHub export writes there on its
 # own schedule, and the timer picks those up. Runs as root, because only root can start the
 # sync unit. The sync itself runs as the sync user.
 set -euo pipefail
 
-docs=/var/srv/data/documents
+docs=/var/srv/data/Documents
 
 inotifywait -m -r -q \
     -e close_write,create,delete,moved_to,moved_from \

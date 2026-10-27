@@ -11,17 +11,17 @@ Type=oneshot
 RemainAfterExit=yes
 # install -d creates missing directories, and resets the owner and mode of
 # existing ones, so this is safe to run on every boot.
-ExecStart=/usr/bin/install -d -m 0755 /var/srv/data/apps
+ExecStart=/usr/bin/install -d -m 0755 /var/srv/data/Apps
 # The sync user owns documents, which the GitHub export and the Drive sync
 # write. The setgid bit (2) keeps new files in the sync group, whoever writes
 # them, so the admin account can manage them too.
-ExecStart=/usr/bin/install -d -m 2775 -o sync -g sync /var/srv/data/documents /var/srv/data/documents/Projects
+ExecStart=/usr/bin/install -d -m 2775 -o sync -g sync /var/srv/data/Documents /var/srv/data/Documents/Projects
 # Caddy's certificates and config, owned by its rootless user.
-ExecStart=/usr/bin/install -d -m 0750 -o caddy -g caddy /var/srv/data/apps/caddy /var/srv/data/apps/caddy/data /var/srv/data/apps/caddy/config
-ExecStart=/usr/bin/install -d -m 0750 -o vaultwarden -g vaultwarden /var/srv/data/apps/vaultwarden /var/srv/data/apps/vaultwarden/dumps
+ExecStart=/usr/bin/install -d -m 0750 -o caddy -g caddy /var/srv/data/Apps/caddy /var/srv/data/Apps/caddy/data /var/srv/data/Apps/caddy/config
+ExecStart=/usr/bin/install -d -m 0750 -o vaultwarden -g vaultwarden /var/srv/data/Apps/vaultwarden /var/srv/data/Apps/vaultwarden/dumps
 # The photo archive, and the scratch area: the photo staging folders, and room for other
 # staging later. The setgid bit (2) keeps new files in the photos group, whoever writes them.
-ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/photos /var/srv/data/scratch /var/srv/data/scratch/photos /var/srv/data/scratch/photos/inbox /var/srv/data/scratch/photos/outbox
+ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/Photos /var/srv/data/Scratch /var/srv/data/Scratch/Photos /var/srv/data/Scratch/Photos/Inbox /var/srv/data/Scratch/Photos/Outbox
 
 [Install]
 WantedBy=multi-user.target

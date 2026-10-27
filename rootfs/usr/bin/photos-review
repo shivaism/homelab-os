@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Web page for dating photos and videos before photos-ingest files them.
 #
-# Lists the files in scratch/photos/inbox/ that need a date, shows thumbnails, and writes
+# Lists the files in Scratch/Photos/Inbox/ that need a date, shows thumbnails, and writes
 # the date, time zone and optional location into each file with ExifTool. Every
-# save is recorded in scratch/photos/.review, which photos-ingest reads.
+# save is recorded in Scratch/Photos/.review, which photos-ingest reads.
 #
 # Served on the homelab network only, with no login. To limit cross-site abuse
 # without a login, it only answers requests addressed to this server (its IP
@@ -25,8 +25,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/scratch/photos"))
-INBOX = SCRATCH / "inbox"
+SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
+INBOX = SCRATCH / "Inbox"
 REVIEW = SCRATCH / ".review"
 LOCK = SCRATCH / ".ingest.lock"
 STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review"))

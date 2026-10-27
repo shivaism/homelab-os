@@ -6,8 +6,8 @@ set -euo pipefail
 # The dump holds user records and 2FA secrets, so only its owner can read it.
 umask 077
 
-db=/var/srv/data/apps/vaultwarden/db.sqlite3
-dir=/var/srv/data/apps/vaultwarden/dumps
+db=/var/srv/data/Apps/vaultwarden/db.sqlite3
+dir=/var/srv/data/Apps/vaultwarden/dumps
 tmp="$dir/db.sqlite3.tmp"
 
 mkdir -p "$dir"

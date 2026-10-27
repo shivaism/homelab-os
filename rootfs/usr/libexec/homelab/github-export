@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exports GitHub repositories into /var/srv/data/documents/Projects/, as plain
+# Exports GitHub repositories into /var/srv/data/Documents/Projects/, as plain
 # files the Drive sync can read. This is a one-way export: each run replaces the
 # previous tree, so edits made in Drive are overwritten on the next export.
 #
@@ -22,7 +22,7 @@ set -euo pipefail
 
 umask 0002
 
-projects="${PROJECTS_ROOT:-/var/srv/data/documents/Projects}"
+projects="${PROJECTS_ROOT:-/var/srv/data/Documents/Projects}"
 state="${STATE_DIRECTORY:-/var/lib/github-export}"
 exclude_file="${EXCLUDE_FILE:-/var/lib/homelab/config/github-export-exclude}"
 

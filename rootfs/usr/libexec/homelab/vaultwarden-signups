@@ -5,7 +5,7 @@
 set -u
 
 out="$1"
-db=/var/srv/data/apps/vaultwarden/db.sqlite3
+db=/var/srv/data/Apps/vaultwarden/db.sqlite3
 users=0
 if [ -f "$db" ]; then
     users="$(sqlite3 "$db" 'select count(*) from users' 2>/dev/null || echo 0)"

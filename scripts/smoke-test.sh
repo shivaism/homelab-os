@@ -114,14 +114,14 @@ check_ingest_formats() {
     # must exist here and own the tree it writes to.
     getent passwd photos >/dev/null || useradd photos
     root=/tmp/ingest_root
-    scratch="$root/scratch/photos"
-    rm -rf "$root" && mkdir -p "$scratch/inbox" "$scratch/outbox" "$root/2024/01"
+    scratch="$root/Scratch/Photos"
+    rm -rf "$root" && mkdir -p "$scratch/Inbox" "$scratch/Outbox" "$root/2024/01"
     name="$(printf 'a  b\nc.jpg')"
-    printf 'x' > "$scratch/inbox/$name"
+    printf 'x' > "$scratch/Inbox/$name"
     printf 'x' > "$root/2024/01/$name"
     # photos-ingest skips files modified in the last minute, so age the file.
-    touch -d '1 hour ago' "$scratch/inbox/$name"
-    sha="$(sha256sum < "$scratch/inbox/$name" | cut -d' ' -f1)"
+    touch -d '1 hour ago' "$scratch/Inbox/$name"
+    sha="$(sha256sum < "$scratch/Inbox/$name" | cut -d' ' -f1)"
     printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/.review"
     printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/manifest"
     chown -R photos "$root"

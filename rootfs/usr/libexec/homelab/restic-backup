@@ -23,7 +23,7 @@ case "${1:-backup}" in
     backup)
         # The paths and exclusions are the ones the README describes. Database files are
         # never backed up live: their dumps are in dumps/, written before this runs.
-        restic backup /var/srv/data/apps /var/srv/data/documents /var/lib/homelab \
+        restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
             --exclude-caches --exclude-file /usr/share/homelab/restic-excludes
         restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
         ;;

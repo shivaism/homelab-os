@@ -21,7 +21,7 @@ Environment=ROCKET_PORT=8000
 # No ADMIN_TOKEN, so the admin page is off. SIGNUPS_ALLOWED comes from the file written
 # by vaultwarden-signups before each start.
 EnvironmentFile=%t/vaultwarden-signups.env
-Volume=/var/srv/data/apps/vaultwarden:/data:Z
+Volume=/var/srv/data/Apps/vaultwarden:/data:Z
 
 [Service]
 ExecStartPre=/usr/libexec/homelab/vaultwarden-signups %t/vaultwarden-signups.env

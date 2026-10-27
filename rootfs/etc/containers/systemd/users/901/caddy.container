@@ -20,8 +20,8 @@ Network=host
 Volume=/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
 Volume=/var/lib/homelab/config/caddy-allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro,z
 Volume=/run/homelab-creds/caddy/cloudflare_token:/run/secrets/cloudflare_token:ro,z
-Volume=/var/srv/data/apps/caddy/data:/data:Z
-Volume=/var/srv/data/apps/caddy/config:/config:Z
+Volume=/var/srv/data/Apps/caddy/data:/data:Z
+Volume=/var/srv/data/Apps/caddy/config:/config:Z
 
 [Service]
 Restart=always

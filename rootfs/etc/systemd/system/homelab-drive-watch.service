@@ -1,5 +1,5 @@
 [Unit]
-Description=Start a Drive sync shortly after documents/ changes
+Description=Start a Drive sync shortly after Documents/ changes
 Requires=var-srv-data.mount
 After=var-srv-data.mount homelab-data-dirs.service
 
@@ -14,7 +14,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
-ReadOnlyPaths=/var/srv/data/documents
+ReadOnlyPaths=/var/srv/data/Documents
 
 [Install]
 WantedBy=multi-user.target

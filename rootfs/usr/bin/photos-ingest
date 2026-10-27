@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Ingests photos and videos uploaded from the phone.
 #
-# The archive is in $PHOTOS_ROOT (default /var/srv/data/photos). The staging files are in
-# $PHOTOS_SCRATCH (default /var/srv/data/scratch/photos):
+# The archive is in $PHOTOS_ROOT (default /var/srv/data/Photos). The staging files are in
+# $PHOTOS_SCRATCH (default /var/srv/data/Scratch/Photos):
 #   inbox/    new uploads (FolderSync writes here). Only top-level files are read.
 #   outbox/   hard links to newly added files, synced to the Pixels
 #   manifest  one JSON object per archived file:
@@ -37,10 +37,10 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 umask 0002
 
-root="${PHOTOS_ROOT:-/var/srv/data/photos}"
-scratch="${PHOTOS_SCRATCH:-/var/srv/data/scratch/photos}"
-inbox="$scratch/inbox"
-outbox="$scratch/outbox"
+root="${PHOTOS_ROOT:-/var/srv/data/Photos}"
+scratch="${PHOTOS_SCRATCH:-/var/srv/data/Scratch/Photos}"
+inbox="$scratch/Inbox"
+outbox="$scratch/Outbox"
 manifest="$scratch/manifest"
 review="$scratch/.review"
 dry_run=false

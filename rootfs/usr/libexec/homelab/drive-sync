@@ -1,5 +1,5 @@
 #!/bin/bash
-# Two-way sync between the personal Google Drive (account A) and /var/srv/data/documents,
+# Two-way sync between the personal Google Drive (account A) and /var/srv/data/Documents,
 # with rclone bisync. Usage: drive-sync [sync|resync]. Run it through systemd, which
 # supplies the credentials and the state directory. See the README, "Drive sync".
 #
@@ -25,7 +25,7 @@ fi
 # set, so an edited Office file stays an Office file. --max-delete stops the run if more
 # than 10% of the files would be deleted, so a missing or emptied folder can't wipe the
 # other side. Conflicting edits keep both copies, with a .conflict suffix.
-exec rclone bisync /var/srv/data/documents personal: \
+exec rclone bisync /var/srv/data/Documents personal: \
     --config "$config" \
     --workdir "$CACHE_DIRECTORY" \
     --drive-export-formats docx,xlsx,pptx \

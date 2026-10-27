@@ -22,7 +22,7 @@ CacheDirectory=photos-review
 
 # Sandboxing. Only the photo archive, the scratch area and the cache are writable.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/photos /var/srv/data/scratch
+ReadWritePaths=/var/srv/data/Photos /var/srv/data/Scratch
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -1,5 +1,5 @@
 [Unit]
-Description=Two-way sync between the personal Google Drive and documents/
+Description=Two-way sync between the personal Google Drive and Documents/
 Requires=var-srv-data.mount
 After=var-srv-data.mount homelab-data-dirs.service network-online.target
 Wants=network-online.target
@@ -22,7 +22,7 @@ ExecStart=/usr/libexec/homelab/drive-sync sync
 # Sandboxing. Network is needed for Google; only the documents tree and the sync's own
 # directories are writable.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/documents
+ReadWritePaths=/var/srv/data/Documents
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
