@@ -17,6 +17,6 @@ ExecStart=/usr/libexec/homelab/restic-backup backup
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
 ExecStartPost=+/usr/libexec/homelab/backup-succeeded restic
 # The backup must end before the upgrade at 04:00. A run that's cut off is retried the next night.
-RuntimeMaxSec=90min
+TimeoutStartSec=90min
 Nice=10
 IOSchedulingClass=idle
