@@ -107,7 +107,7 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
 
 - **Documents** sync both ways with the Main Account, so you can edit them in
   Drive Web, the mobile app, or over Samba from your desktop and laptop. The restic
-  snapshots go to the `homelab@` account, and a read-only copy of `Documents` goes to the
+  snapshots go to the Backup Account, and a read-only copy of `Documents` goes to the
   Mirror Account (see [Drive mirror](#drive-mirror)).
   - A change made on the server syncs shortly after the last save. A watcher
     starts a sync a few seconds after activity stops. Changes made in Drive are
@@ -394,7 +394,7 @@ restic should back up; the dump is.
 
 | Target | Method |
 |---|---|
-| Google account `<backup-account-email>`, `Backups` folder | Restic, nightly |
+| Backup Account (`<backup-account-email>`), `Backups` folder | Restic, nightly |
 | External drive | `restic copy`, run only when the drive is mounted |
 
 Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
@@ -405,7 +405,7 @@ restored from an earlier snapshot, even after Drive's trash is emptied.
 
 #### Setting up restic
 
-The repository lives in a `Backups` folder at the top of the <backup-account-email> Google Drive.
+The repository lives in a `Backups` folder at the top of the Backup Account's Google Drive.
 The rclone remote uses the `drive.file` scope, so its token can only see files that rclone
 creates, not the rest of the Drive. Don't use the full `drive` scope.
 
@@ -420,7 +420,7 @@ room for the repository before the first backup.
    ```
 
    Choose a new remote named `gdrive`, type `drive`, and scope `drive.file` (option 3).
-   Leave the other options at their defaults, and sign in as <backup-account-email> in the
+   Leave the other options at their defaults, and sign in as the Backup Account (<backup-account-email>) in the
    browser.
 
 2. Copy the config to the server and encrypt it there, then delete the plaintext:
