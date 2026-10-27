@@ -120,35 +120,6 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
   [GitHub project export](#github-project-export).
 - **Photos** follow the flow described in [Photos](#photos) below.
 
-### Renaming the data folders
-
-The data folders were renamed to capitalised names: `Apps`, `Documents`, `Photos` and
-`Scratch` at the top level, with `Scratch/Photos`, `Scratch/Photos/Inbox` and
-`Scratch/Photos/Outbox` below. The Samba shares have the same names. Existing servers need
-this one-time rename. Run the moves on the server **right before** the upgrade, and then
-run `sudo /usr/libexec/homelab/homelab-upgrade` straight away, since that reboots. The new
-boot then finds the folders where it expects them. The running services keep working until
-that reboot, so don't leave a gap between the moves and the upgrade:
-
-```bash
-sudo mv /var/srv/data/apps /var/srv/data/Apps
-sudo mv /var/srv/data/documents /var/srv/data/Documents
-sudo mv /var/srv/data/photos /var/srv/data/Photos
-sudo mv /var/srv/data/scratch /var/srv/data/Scratch
-sudo mv /var/srv/data/Scratch/photos /var/srv/data/Scratch/Photos
-sudo mv -T /var/srv/data/Scratch/Photos/inbox /var/srv/data/Scratch/Photos/Inbox
-sudo mv -T /var/srv/data/Scratch/Photos/outbox /var/srv/data/Scratch/Photos/Outbox
-```
-
-After the reboot into the new image, three follow-ups:
-
-- **Drive sync:** bisync keeps its state per local path, so the first run after the rename
-  needs a resync. Run the resync command from the Drive sync section again, and check the
-  result before the timers run.
-- **Restic:** the paths in the backup have changed, so the first backup after the rename
-  reads all the files again. Deduplication keeps the upload small.
-- **Mac:** reconnect the shares using the new names, `smb://homelab/Documents` and so on.
-
 ### Network shares
 
 Three folders are shared over SMB: `Documents` (read-write), `Photos` (the archive,
@@ -157,27 +128,9 @@ read-write) and `Scratch` (the photo uploads and outbox, read-write). The config
 The router is the firewall, since the host has none. Its zone forwarding (`lan` and `vpn`
 to `homelab`) controls who can reach the shares.
 
-The shares are in the image, but the server needs these steps once. The first two
-change the photo folders, so do them after the upgrade that includes this change.
+The shares are in the image, but the server needs these steps once.
 
-1. **Move the photo staging folders.** The inbox and outbox move out of `Photos/`, so the
-   archive holds only the archive. Stop uploads first (pause FolderSync on the phone):
-
-   ```bash
-   sudo install -d -m 2775 -o photos -g photos /var/srv/data/Scratch/Photos
-   sudo mv -T /var/srv/data/Photos/Inbox /var/srv/data/Scratch/Photos/Inbox
-   sudo mv -T /var/srv/data/Photos/Outbox /var/srv/data/Scratch/Photos/Outbox
-   sudo mv /var/srv/data/Photos/manifest /var/srv/data/Photos/.review /var/srv/data/Photos/.ingest.lock /var/srv/data/Scratch/Photos/
-   ```
-
-   The `-T` flags are there because the boot-time setup already creates empty `Inbox` and
-   `Outbox` folders in the new location. Without them, the move would nest the folders
-   inside those. If a folder isn't empty, the move fails, so check what's in it first.
-
-   Check the result with `ls -la /var/srv/data/Photos /var/srv/data/Scratch/Photos`. Then run
-   `sudo photos-ingest --dry-run` to confirm it still finds the inbox.
-
-2. **Set the Samba passwords.** You'll be asked for each one twice. Use the admin password
+1. **Set the Samba passwords.** You'll be asked for each one twice. Use the admin password
    for `shiva`, and a new one for the phone's `foldersync` account, kept in Vaultwarden:
 
    ```bash
@@ -185,11 +138,11 @@ change the photo folders, so do them after the upgrade that includes this change
    sudo smbpasswd -a foldersync
    ```
 
-3. **Check the router's zone forwarding.** The `lan` and `vpn` zones must forward to
+2. **Check the router's zone forwarding.** The `lan` and `vpn` zones must forward to
    `homelab` (under Network → Firewall → Zones). They already do, so Samba needs no
    traffic rule. A rule is only needed if that forwarding is removed.
 
-4. **Start Samba:**
+3. **Start Samba:**
 
    ```bash
    sudo systemctl enable --now smb.service
@@ -1497,8 +1450,7 @@ carries a small `.export` file naming the repo and the commit it came from.
   repository, its password and the Google token must be created first. See
   [Setting up restic](#setting-up-restic).
 - **The photo workflow isn't configured yet.** The Samba shares are in the image, but
-  they need their passwords, the router rule, and the migration of the existing photo
-  folders. See [Network shares](#network-shares). The FolderSync profiles on the phone and
+  they need their passwords, and the router rule has to stay in place. See [Network shares](#network-shares). The FolderSync profiles on the phone and
   on the Pixel XL still need setting up too.
 - **The photo tools haven't run on the server.** They've been tested with stub
   tools on a Mac. On the server, check that ExifTool reads and writes dates, that
