@@ -1450,8 +1450,9 @@ carries a small `.export` file naming the repo and the commit it came from.
   repository, its password and the Google token must be created first. See
   [Setting up restic](#setting-up-restic).
 - **The photo workflow isn't configured yet.** The Samba shares are in the image, but
-  they need their passwords, and the router rule has to stay in place. See [Network shares](#network-shares). The FolderSync profiles on the phone and
-  on the Pixel XL still need setting up too.
+  they need their passwords, and the router's zone forwarding has to stay in place. See
+  [Network shares](#network-shares). The FolderSync profiles on the phone and on the Pixel XL
+  still need setting up too.
 - **The photo tools haven't run on the server.** They've been tested with stub
   tools on a Mac. On the server, check that ExifTool reads and writes dates, that
   `vipsthumbnail` makes HEIC thumbnails, which video codecs `ffmpegthumbnailer`
