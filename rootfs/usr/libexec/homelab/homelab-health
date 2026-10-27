@@ -112,7 +112,7 @@ check_backups() {
     done < /usr/share/homelab/health/expected-backups
 }
 
-# The Drive mirror to Account B. Only checked when its timer is running, since the mirror stays
+# The Drive mirror to the Mirror Account. Only checked when its timer is running, since the mirror stays
 # off until its token is set up (see the README, "Drive mirror").
 check_mirror() {
     local stamp="$STATE/backups/drive-mirror" age_h

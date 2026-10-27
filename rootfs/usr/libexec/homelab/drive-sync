@@ -1,5 +1,5 @@
 #!/bin/bash
-# Two-way sync between the personal Google Drive (account A) and /var/srv/data/Documents,
+# Two-way sync between the personal Google Drive (Main Account) and /var/srv/data/Documents,
 # with rclone bisync. Usage: drive-sync [sync|resync]. Run it through systemd, which
 # supplies the credentials and the state directory. See the README, "Drive sync".
 #

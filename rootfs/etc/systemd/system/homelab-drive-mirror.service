@@ -1,5 +1,5 @@
 [Unit]
-Description=Mirror Documents one way to the Account B Google Drive
+Description=Mirror Documents one way to the Mirror Account's Google Drive
 Requires=var-srv-data.mount
 After=var-srv-data.mount homelab-data-dirs.service network-online.target
 Wants=network-online.target

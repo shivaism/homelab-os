@@ -93,7 +93,7 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
 /var/srv/data/
 ├── Apps/<name>/        # live state for each service
 │   └── dumps/              # consistent copies of databases, overwritten each night
-├── Documents/              # two-way sync with Google account A, backed up by restic
+├── Documents/              # two-way sync with the Main Account, backed up by restic
 │   └── Projects/          # generated GitHub checkouts, exported one-way
 ├── Photos/                 # the permanent archive, laid out like Google Photos
 │   └── YYYY/MM/            # sorted by capture date
@@ -105,10 +105,10 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
         └── .review         # JSON lines: which inbox files have been dated, and their hashes
 ```
 
-- **Documents** sync both ways with Google account A, so you can edit them in
+- **Documents** sync both ways with the Main Account, so you can edit them in
   Drive Web, the mobile app, or over Samba from your desktop and laptop. The restic
-  snapshots go to the `homelab@` account, and a read-only copy of `Documents` goes to
-  Account B (see [Drive mirror](#drive-mirror)).
+  snapshots go to the `homelab@` account, and a read-only copy of `Documents` goes to the
+  Mirror Account (see [Drive mirror](#drive-mirror)).
   - A change made on the server syncs shortly after the last save. A watcher
     starts a sync a few seconds after activity stops. Changes made in Drive are
     picked up by a timer every 15 minutes, since the server can't see them
@@ -207,7 +207,7 @@ profile uses the same account, with the remote folder `Photos/Outbox`.
 
 ### Drive sync
 
-`Documents/` syncs both ways with the personal Google Drive (account A), using rclone
+`Documents/` syncs both ways with the personal Google Drive (Main Account), using rclone
 bisync. The sync runs as the `sync` user and has three parts:
 
 - `homelab-drive-sync.timer` runs the sync every 15 minutes, which picks up changes made in
@@ -235,7 +235,7 @@ It's separate from the restic one, so either can be revoked alone.
    ```
 
    Choose a new remote named `personal`, type `drive`, and scope `drive` (option 1, full
-   access). Leave the other options at their defaults, and sign in as account A in the browser.
+   access). Leave the other options at their defaults, and sign in as the Main Account in the browser.
 
 2. Copy that file to the server, encrypt it there, and delete the plaintext on both machines:
 
@@ -267,17 +267,17 @@ It's separate from the restic one, so either can be revoked alone.
 
 ### Drive mirror
 
-`Documents` is mirrored one way to a second Google account, Account B, each night at 03:30
+`Documents` is mirrored one way to a second Google account, the Mirror Account, each night at 03:30
 KST, by `drive-mirror`. The mirror only receives copies. The job reads `Documents` and can't
-write to it, so nothing comes back from Account B. Account B is a read-only copy in practice:
+write to it, so nothing comes back from the Mirror Account. The Mirror Account is a read-only copy in practice:
 don't edit files there, since the next run overwrites them.
 
-- **Deletions** in `Documents` are deleted in Account B too. They go to Account B's Drive
+- **Deletions** in `Documents` are deleted in the Mirror Account too. They go to the Mirror Account's Drive
   trash, which Google empties after 30 days. A run that would delete more than 50 files stops
   and fails, so check it before you let it run again.
 - **Scope:** the mirror's token uses `drive.file`, so it can only change files that rclone
-  creates in Account B, not anything else in that account.
-- **Storage:** all of `Documents` counts toward Account B's storage. Check there's room before
+  creates in the Mirror Account, not anything else in that account.
+- **Storage:** all of `Documents` counts toward the Mirror Account's storage, which Google Photos backups also use. Check there's room before
   the first run.
 
 **Setup, once.** Run these after the image with these units is on the server.
@@ -290,7 +290,7 @@ don't edit files there, since the next run overwrites them.
    ```
 
    Choose a new remote named `mirror`, type `drive`, and scope `drive.file` (option 3). Leave
-   the other options at their defaults, and sign in as Account B in the browser.
+   the other options at their defaults, and sign in as the Mirror Account in the browser.
 
 2. Copy the file to the server, and delete the plaintext on the Mac:
 
@@ -483,7 +483,7 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
                                                   FolderSync (two-way, manual)
                                                         │
                                                     Pixel XL
-                                       Account A, then Account B
+                                       Main Account, then Mirror Account
 ```
 
 **The steps, all manual:**
@@ -500,9 +500,9 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
    It switches to the `photos` user straight away, so it never parses files as root.
 4. **Pull the batch onto the Pixel XL.** Turn it on and charge it. Run its
    FolderSync profile, which copies the outbox from the server into a folder that
-   Google Photos backs up. With Google Photos set to account A, wait until the
+   Google Photos backs up. With Google Photos set to the Main Account, wait until the
    batch shows as backed up.
-5. **Back up to account B.** Switch Google Photos to account B, and wait until the
+5. **Back up to the Mirror Account.** Switch Google Photos to the Mirror Account, and wait until the
    batch shows as backed up there too. Don't free up space in between.
 6. **Free up space.** Once both accounts show the batch as backed up, use Google
    Photos' **Free Up Space**. The FolderSync profile then removes the deleted
@@ -591,13 +591,13 @@ inbox.
 **Rules for the Pixel XL:**
 
 - **Never free up space before both accounts have the batch.** Free Up Space
-  removes the only local copy on the phone, so run it only after account A and
-  account B both show the batch as backed up. The sync alone isn't enough. The
+  removes the only local copy on the phone, so run it only after the Main Account and
+  the Mirror Account both show the batch as backed up. The sync alone isn't enough. The
   Google Photos backup is what counts.
 - **Never clear the outbox early.** It's the source for the next batch, and the
   library under `YYYY/MM/` is the copy of record.
 - **Check each account.** Before you free up space, compare the batch's file count
-  in account A and in account B with the count in the outbox.
+  in the Main Account and in the Mirror Account with the count in the outbox.
 - **Check storage.** Each account needs room for the whole batch.
 - **Keep the Pixel XL on a restricted network.** It no longer gets security
   updates, so keep it away from your general devices.
@@ -962,7 +962,7 @@ has nothing else running around it.
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
-| Daily 03:30 | `homelab-drive-mirror.timer`: one-way copy of Documents to Account B | Runs once its timer is enabled (see [Drive mirror](#drive-mirror)) |
+| Daily 03:30 | `homelab-drive-mirror.timer`: one-way copy of Documents to the Mirror Account | Runs once its timer is enabled (see [Drive mirror](#drive-mirror)) |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Sunday 01:00 | RAID check | No RAID here, so it does nothing |
 | Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
