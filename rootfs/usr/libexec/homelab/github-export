@@ -84,20 +84,20 @@ done
 # export_repo <name> <full_name> <pushed_at>
 export_repo() {
     local name="$1" full="$2" pushed="$3" sha
-    local src="$work/$name.src" stage="$work/$name"
+    local src="$work/$name.src"
     # Each step ends in "|| return 1". This function runs inside an if, where bash ignores set -e,
     # so without these a failed step would still record the repo as exported.
+    #
+    # The working tree from the shallow clone is copied in, with rsync -c, which writes only the
+    # files whose contents changed and removes files the repo no longer has. The export doesn't
+    # use git archive and tar: tar's writes failed with ENOSYS inside this unit, while git's
+    # writes in the same clone worked. The .git directory is left out.
     git clone --quiet --depth 1 "https://github.com/$full.git" "$src" || return 1
     sha="$(git -C "$src" rev-parse HEAD)" || return 1
-    mkdir "$stage" || return 1
-    git -C "$src" archive HEAD | tar -x -C "$stage" || return 1
-    printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$stage/.export" || return 1
-    rm -rf "$src"
-    # Copy the new tree in, touching only the files whose contents changed. git archive stamps
-    # every file with the commit time, so timestamps can't tell what changed, and rsync -c
-    # compares contents instead. --delete removes files the repo no longer has.
     mkdir -p "$projects/$name" || return 1
-    rsync -rlc --delete "$stage/" "$projects/$name/" || return 1
+    rsync -rlc --delete --exclude=.git "$src/" "$projects/$name/" || return 1
+    printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$projects/$name/.export" || return 1
+    rm -rf "$src"
     printf '%s\n' "$pushed" > "$state/$name.pushed_at" || return 1
     log "exported $full at $sha"
 }
