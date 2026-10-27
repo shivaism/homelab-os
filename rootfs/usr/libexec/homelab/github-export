@@ -1,14 +1,14 @@
 #!/bin/bash
 # Exports GitHub repositories into /var/srv/data/Documents/Projects/, as plain
-# files the Drive sync can read. This is a one-way export: each run replaces the
-# previous tree, so edits made in Drive are overwritten on the next export.
+# files the Drive sync can read. This is a one-way export: each run overwrites the files whose
+# contents changed in the repo, so edits made in Drive to those files are lost on the next export.
 #
 # Repos are chosen by topic, the same rule github-init.sh uses on the
 # workstation: a repo is exported when it has any `group-*` topic, including the
 # `experiments` group. A repo can be held back by naming it, one per line, in
 # /var/lib/homelab/config/github-export-exclude.
 #
-# Each repo is cloned shallowly, written out with `git archive`, and swapped in,
+# Each repo is cloned shallowly, written out with `git archive`, and copied in with rsync,
 # so the tree holds files only, with no .git directory. A repo whose pushed_at
 # stamp is unchanged since its last export is skipped. The stamps and the
 # last-success time live in /var/lib/github-export, which homelab-health reads
@@ -45,7 +45,7 @@ fi
 exec 9>"$state/.lock"
 flock -n 9 || { log "another export is running; exiting"; exit 0; }
 
-# Scratch space on the target filesystem, so swapping a repo in is a rename.
+# Scratch space on the target filesystem, for the export before it is copied in.
 work="$(mktemp -d "$projects/.export-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
@@ -91,12 +91,11 @@ export_repo() {
     git -C "$src" archive HEAD | tar -x -C "$stage"
     printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$stage/.export"
     rm -rf "$src"
-    # Swap the new tree in. A leftover .old-<name> from an interrupted run is
-    # removed first, so the moves can't nest.
-    rm -rf "$projects/.old-$name"
-    mv "$projects/$name" "$projects/.old-$name" 2>/dev/null || true
-    mv "$stage" "$projects/$name"
-    rm -rf "$projects/.old-$name"
+    # Copy the new tree in, touching only the files whose contents changed. git archive stamps
+    # every file with the commit time, so timestamps can't tell what changed, and rsync -c
+    # compares contents instead. --delete removes files the repo no longer has.
+    mkdir -p "$projects/$name"
+    rsync -rlc --delete "$stage/" "$projects/$name/"
     printf '%s\n' "$pushed" > "$state/$name.pushed_at"
     log "exported $full at $sha"
 }

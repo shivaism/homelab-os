@@ -213,6 +213,7 @@ check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
 check "drive mirror" bash -n /usr/libexec/homelab/drive-mirror
 check "inotify" command -v inotifywait
+check "rsync" command -v rsync
 
 # The GitHub repo export is installed, parses, and its units are listed in
 # check_units above.

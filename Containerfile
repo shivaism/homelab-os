@@ -38,6 +38,7 @@ RUN dnf install -y \
         nvme-cli \
         samba \
         samba-client \
+        rsync \
         inotify-tools \
         openssh-server \
         pciutils \
