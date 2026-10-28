@@ -205,7 +205,7 @@ It's separate from the restic one, so either can be revoked alone.
    files present on both sides. Read the log when it finishes:
 
    ```bash
-   sudo systemd-run --wait --pipe -p User=sync -p Group=sync -p CacheDirectory=drive-sync -p StateDirectory=drive-sync -p Environment=HOME=/var/lib/drive-sync -p LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred /usr/libexec/homelab/drive-sync resync
+   sudo systemd-run --wait --pipe -p User=sync -p Group=sync -p UMask=0002 -p CacheDirectory=drive-sync -p StateDirectory=drive-sync -p Environment=HOME=/var/lib/drive-sync -p LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred /usr/libexec/homelab/drive-sync resync
    ```
 
    The first run copies the whole Drive, which is about 6 GB, so it takes a while. Check the
