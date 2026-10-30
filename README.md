@@ -167,7 +167,7 @@ bisync. The sync runs as the `sync` user and has three parts:
 - `homelab-drive-watch.service` starts a sync a few seconds after a change under
   `Documents/` stops. It skips `Projects/`.
 - `drive-sync` is the script that runs bisync. A failed run stops early rather than
-  deleting anything: `--max-delete 10` aborts a run that would delete more than 10% of the
+  deleting anything: `--max-delete 20` aborts a run that would delete more than 20% of the
   files.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
