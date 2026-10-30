@@ -171,7 +171,7 @@ bisync. The sync runs as the `sync` user and has three parts:
   files.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
-stay Office files; they aren't converted back into Google Docs. If a file changes on both
+stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
 sides, bisync keeps both copies, with a `.conflict` suffix.
 
 The sync token has full access to the account, because a two-way sync has to write to Drive.
