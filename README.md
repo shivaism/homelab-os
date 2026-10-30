@@ -1397,11 +1397,12 @@ The `github-export.timer` runs `github-export` every day at 03:40. For each
 repo it clones shallowly, and copies the default branch's working tree in with rsync, changing only the files whose contents differ. The tree holds files only, with no `.git` directory, and each repo
 carries a small `.export` file naming the repo and the commit it came from.
 
-- **Which repos.** The same rule `github-init.sh` uses on the workstation: every
-  owned repo with a `group-*` topic is exported, including the `experiments`
-  group. To hold one back, name it in
-  `/var/lib/homelab/config/github-export-exclude`, one repo per line (either
-  `name` or `owner/name`). The file is optional.
+- **Which repos.** Every owned repo with a `group-*` topic is exported, except the
+  `experiments` group. The repos held back by name are listed in
+  `rootfs/usr/share/homelab/github-export-exclude` in this repo, which the laptop clone
+  also reads, so the server and the laptop agree. A host can add more names in
+  `/var/lib/homelab/config/github-export-exclude`. Either file takes one repo per line, as
+  `name` or `owner/name`.
 - **What it costs.** Each repo records the `pushed_at` stamp from its last
   export, so an unchanged repo isn't cloned again. The stamps and the
   last-success time live in `/var/lib/github-export/`.

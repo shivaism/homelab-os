@@ -3,10 +3,10 @@
 # files the Drive sync can read. This is a one-way export: each run overwrites the files whose
 # contents changed in the repo, so edits made in Drive to those files are lost on the next export.
 #
-# Repos are chosen by topic, the same rule github-init.sh uses on the
-# workstation: a repo is exported when it has any `group-*` topic, including the
-# `experiments` group. A repo can be held back by naming it, one per line, in
-# /var/lib/homelab/config/github-export-exclude.
+# Repos are chosen by topic, the same rule clone-repos.sh uses on the laptop: a repo is exported
+# when it has a `group-*` topic, except the `experiments` group. Repos held back by name are in
+# /usr/share/homelab/github-export-exclude (shared with the laptop clone), and a host can add its
+# own names in /var/lib/homelab/config/github-export-exclude.
 #
 # Each repo is cloned shallowly, and its working tree is copied in with rsync,
 # so the tree holds files only, with no .git directory. A repo whose pushed_at
@@ -24,6 +24,7 @@ umask 0002
 
 projects="${PROJECTS_ROOT:-/var/srv/data/Documents/Projects}"
 state="${STATE_DIRECTORY:-/var/lib/github-export}"
+shared_exclude_file="/usr/share/homelab/github-export-exclude"
 exclude_file="${EXCLUDE_FILE:-/var/lib/homelab/config/github-export-exclude}"
 
 log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
@@ -81,6 +82,18 @@ while :; do
     page=$((page + 1))
 done
 
+# excluded <name> <full_name>: true when either exclude file names the repo. Lines starting with # are
+# comments.
+excluded() {
+    local f
+    for f in "$shared_exclude_file" "$exclude_file"; do
+        if [ -f "$f" ] && grep -v "^#" "$f" | grep -qxF -e "$1" -e "$2"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # export_repo <group> <name> <full_name> <pushed_at>
 export_repo() {
     local group="$1" name="$2" full="$3" pushed="$4" sha dest
@@ -120,8 +133,11 @@ exported=0
 # place on both.
 while IFS=$'\t' read -r group name full pushed; do
     [ -n "${name:-}" ] || continue
-    if [ -f "$exclude_file" ] && grep -qxF -e "$name" -e "$full" "$exclude_file"; then
-        log "skipping $name: listed in the exclude file"
+    if [ "$group" = experiments ]; then
+        continue
+    fi
+    if excluded "$name" "$full"; then
+        log "skipping $name: listed in an exclude file"
         continue
     fi
     if [ -f "$state/$group/$name.pushed_at" ] && [ "$(cat "$state/$group/$name.pushed_at")" = "$pushed" ]; then
