@@ -4,7 +4,7 @@
 # contents changed in the repo, so edits made in Drive to those files are lost on the next export.
 #
 # Repos are chosen by topic, the same rule clone-repos.sh uses on the laptop: a repo is exported
-# when it has a `group-*` topic, except the `experiments` group. Repos held back by name are in
+# when it has a `group-*` topic, except the `archive` group. Repos held back by name are in
 # /usr/share/homelab/github-export-exclude (shared with the laptop clone), and a host can add its
 # own names in /var/lib/homelab/config/github-export-exclude.
 #
@@ -133,7 +133,7 @@ exported=0
 # place on both.
 while IFS=$'\t' read -r group name full pushed; do
     [ -n "${name:-}" ] || continue
-    if [ "$group" = experiments ]; then
+    if [ "$group" = archive ]; then
         continue
     fi
     if excluded "$name" "$full"; then

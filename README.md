@@ -1398,7 +1398,7 @@ repo it clones shallowly, and copies the default branch's working tree in with r
 carries a small `.export` file naming the repo and the commit it came from.
 
 - **Which repos.** Every owned repo with a `group-*` topic is exported, except the
-  `experiments` group. The repos held back by name are listed in
+  `archive` group. The repos held back by name are listed in
   `rootfs/usr/share/homelab/github-export-exclude` in this repo, which the laptop clone
   also reads, so the server and the laptop agree. A host can add more names in
   `/var/lib/homelab/config/github-export-exclude`. Either file takes one repo per line, as

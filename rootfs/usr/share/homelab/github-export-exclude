@@ -1,5 +1,5 @@
 # Repos held back from the GitHub export, and from the laptop clone. One per line, either the
-# name or owner/name. The `experiments` group is skipped by topic, not listed here. A host can
+# name or owner/name. The `archive` group is skipped by topic, not listed here. A host can
 # add its own names in /var/lib/homelab/config/github-export-exclude.
 gfw-router
 courier-app-prototype
