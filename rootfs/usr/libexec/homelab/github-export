@@ -135,6 +135,11 @@ exported=0
 while IFS=$'\t' read -r group name full pushed; do
     [ -n "${name:-}" ] || continue
     if [ "$group" = archive ]; then
+        # Archive repos are never exported. A copy from before the group was archived is removed.
+        if [ -f "$projects/$name/.export" ]; then
+            log "removing the archived copy: $name"
+            rm -rf -- "$projects/$name"
+        fi
         continue
     fi
     if excluded "$name" "$full"; then
