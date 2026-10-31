@@ -175,15 +175,14 @@ jobs:
           # Add the fingerprint as a label. The label is metadata, so the layers
           # and contents stay the same as the image that was fingerprinted.
           printf 'FROM homelab-os:candidate\nLABEL org.homelab.image-fingerprint=%s\n' "$FINGERPRINT" \
-            | docker build -t "$IMAGE:stable" -t "$IMAGE:sha-$SHORT_SHA" -
-          # Sign the pushed digest, not the tag, so the signature can't be moved
-          # to another image. The private key is a GitHub secret. Its public half is
-          # in the image, so servers can check the signature against it.
-          push_output="$(docker push "$IMAGE:stable" 2>&1)"
+            | docker build -t "$IMAGE:sha-$SHORT_SHA" -
+          # Push the commit tag first. :stable isn't moved until this image is signed,
+          # so a failed signature never leaves an unsigned image as :stable.
+          push_output="$(docker push "$IMAGE:sha-$SHORT_SHA" 2>&1)"
           echo "$push_output"
           # The registry is the source of truth for the digest. Parsing the push
           # output is the fallback, in case the inspect form changes.
-          digest="$(docker buildx imagetools inspect "$IMAGE:stable" \
+          digest="$(docker buildx imagetools inspect "$IMAGE:sha-$SHORT_SHA" \
             --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
           case "$digest" in
             sha256:*) ;;
@@ -193,9 +192,20 @@ jobs:
               echo "could not read the pushed digest; not signing" >&2
               exit 1
           fi
-          docker push "$IMAGE:sha-$SHORT_SHA"
+          # Sign the pushed digest, not the tag, so the signature can't be moved
+          # to another image. The private key is a GitHub secret. Its public half is
+          # in the image, so servers can check the signature against it.
           cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
           echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
+          # Same image, same digest, so this tag points at the signed content.
+          docker tag "$IMAGE:sha-$SHORT_SHA" "$IMAGE:stable"
+          docker push "$IMAGE:stable"
+          stable_digest="$(docker buildx imagetools inspect "$IMAGE:stable" \
+            --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          if [ "$stable_digest" != "$digest" ]; then
+              echo ":stable is $stable_digest, not the signed $digest" >&2
+              exit 1
+          fi
 
       - name: Notify on publish
         # Optional. Set the NTFY_TOPIC secret to a hard-to-guess ntfy.sh topic

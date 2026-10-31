@@ -1,0 +1,28 @@
+#!/bin/bash
+# Read-only journal access for the automation account. It shows the log for one unit, or for
+# this boot. sudo can't limit journalctl's own options, so the account runs only this script,
+# and the script accepts only these two forms.
+# Usage: agent-journal -u <unit> | -b
+set -eu
+
+usage() { echo "usage: agent-journal -u <unit> | -b" >&2; exit 2; }
+
+case "${1:-}" in
+    -u)
+        [ "$#" -eq 2 ] || usage
+        unit="$2"
+        # A unit name is letters, digits and a few symbols. It can't start with "-", so it
+        # can't be read as an option.
+        case "$unit" in
+            ""|-*|*[!A-Za-z0-9@_.:-]*) echo "invalid unit name" >&2; exit 2 ;;
+        esac
+        exec /usr/bin/journalctl -u "$unit" --no-pager
+        ;;
+    -b)
+        [ "$#" -eq 1 ] || usage
+        exec /usr/bin/journalctl -b --no-pager
+        ;;
+    *)
+        usage
+        ;;
+esac

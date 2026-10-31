@@ -28,7 +28,7 @@ jobs:
         # so a pinned release tarball is used, the way actions here are pinned.
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q shellcheck
+          sudo apt-get install -y -q shellcheck libimage-exiftool-perl
           curl -fsSL \
             https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz \
             | tar -xzf - -C "$RUNNER_TEMP" actionlint
@@ -42,6 +42,10 @@ jobs:
           rootfs/usr/bin/photos-ingest
           rootfs/etc/greenboot/check/required.d/*
           rootfs/etc/greenboot/red.d/*
+
+      - name: Photo intake rules
+        # Runs photos-ingest on a temporary inbox and checks where each file ends up.
+        run: scripts/test-photos-ingest.sh
 
       - name: actionlint
         run: |

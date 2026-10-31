@@ -194,6 +194,8 @@ check "signature policy" check_signing
 check_agent() {
     grep -q '^u agent 1001 ' /usr/lib/sysusers.d/homelab.conf
     test -s /usr/share/homelab/ssh/authorized_keys/agent
+    test -x /usr/libexec/homelab/agent-journal
+    bash -n /usr/libexec/homelab/agent-journal
     visudo -cf /etc/sudoers.d/agent
 }
 check "automation account" check_agent

@@ -1,0 +1,224 @@
+{
+  ".claude/settings.json": {
+    "mtime": 1793416845.6459057,
+    "seen": 1793417353.139261,
+    "ast_hash": "c4c279ad0abd927eb2ffc25ce9a69059",
+    "semantic_hash": ""
+  },
+  ".github/actionlint.yaml": {
+    "mtime": 1792655481.181871,
+    "seen": 1793417353.139266,
+    "ast_hash": "ab7a3d956e4540a1c401d293abf934d9",
+    "semantic_hash": ""
+  },
+  ".github/dependabot.yml": {
+    "mtime": 1792072537.484889,
+    "seen": 1793417353.1392682,
+    "ast_hash": "f122b7ae4b2fa7c4e650fb46cdf018f9",
+    "semantic_hash": ""
+  },
+  ".github/workflows/build-caddy.yml": {
+    "mtime": 1792843196.45637,
+    "seen": 1793417353.139269,
+    "ast_hash": "515b866276c55be5dc4386fd78b38673",
+    "semantic_hash": ""
+  },
+  ".github/workflows/build.yml": {
+    "mtime": 1793417329.7385402,
+    "seen": 1793417353.1392698,
+    "ast_hash": "01cecb506ce387b0ccfebf0b7be2dd96",
+    "semantic_hash": ""
+  },
+  ".github/workflows/lint.yml": {
+    "mtime": 1793417323.54009,
+    "seen": 1793417353.1392698,
+    "ast_hash": "3c82e0b1033d89a8c0d1f4d412053c9f",
+    "semantic_hash": ""
+  },
+  "rootfs/etc/containers/policy.json": {
+    "mtime": 1793106929.7060468,
+    "seen": 1793417353.139271,
+    "ast_hash": "60f6009962fa4ecb90f885b738626da7",
+    "semantic_hash": ""
+  },
+  "rootfs/etc/containers/registries.d/homelab.yaml": {
+    "mtime": 1793106929.7322931,
+    "seen": 1793417353.139272,
+    "ast_hash": "51bdf8fd9cf2d174885d9134b37999ef",
+    "semantic_hash": ""
+  },
+  "rootfs/etc/greenboot/check/required.d/50-homelab-services.sh": {
+    "mtime": 1793106929.811778,
+    "seen": 1793417353.139273,
+    "ast_hash": "bd1e8274e2bd99bc5db9277926dc21b5",
+    "semantic_hash": ""
+  },
+  "rootfs/etc/greenboot/red.d/50-homelab-boot-failed": {
+    "mtime": 1793106929.8403833,
+    "seen": 1793417353.139274,
+    "ast_hash": "61e25c926ce2835ac06ade55139d3bee",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/bin/photos-ingest": {
+    "mtime": 1793417278.572624,
+    "seen": 1793417353.139274,
+    "ast_hash": "b2a069b633b775b4ef600da7fb93196c",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/bin/photos-review": {
+    "mtime": 1793417271.2681735,
+    "seen": 1793417353.139275,
+    "ast_hash": "2f0b57ba1a911706cd7e2f8216f75b69",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/agent-journal": {
+    "mtime": 1793417256.4447436,
+    "seen": 1793417353.139276,
+    "ast_hash": "5be40f3cfac7c87d49bfdcb8495d0ee3",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/backup-succeeded": {
+    "mtime": 1793106931.0157173,
+    "seen": 1793417353.139277,
+    "ast_hash": "39828a28ef501ef7d6210a31912da33e",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/caddy-prepare": {
+    "mtime": 1793106931.040319,
+    "seen": 1793417353.139277,
+    "ast_hash": "e2bd7ce811ba8a89d5ae4bb2281a188a",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/drive-sync": {
+    "mtime": 1793363241.1419208,
+    "seen": 1793417353.1392782,
+    "ast_hash": "a2f54f014f1cba123e4c00ab7aa37271",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/drive-watch": {
+    "mtime": 1793106931.089361,
+    "seen": 1793417353.1392791,
+    "ast_hash": "11e00cf79e8ccbfce301bf092048589f",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/github-export": {
+    "mtime": 1793417252.7592285,
+    "seen": 1793417353.1392798,
+    "ast_hash": "e35873934736b5ebffa3ecdd34bc550f",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/homelab-boot-report": {
+    "mtime": 1793106931.1408439,
+    "seen": 1793417353.1392798,
+    "ast_hash": "5e56b97c221bf2628719b8b99e42d4ce",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/homelab-digest": {
+    "mtime": 1793106931.1635122,
+    "seen": 1793417353.1392808,
+    "ast_hash": "122967a0a5f741fb9e123bc8c46c0977",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/homelab-health": {
+    "mtime": 1793110660.516886,
+    "seen": 1793417353.139282,
+    "ast_hash": "8163b7e10d31620ece97d74efe72b5c5",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/homelab-notify": {
+    "mtime": 1793106931.2202718,
+    "seen": 1793417353.139283,
+    "ast_hash": "035712648d36e8ccb7d842353a92856e",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/homelab-upgrade": {
+    "mtime": 1793106931.2515209,
+    "seen": 1793417353.139284,
+    "ast_hash": "80081f927dc8ccca7991b6ec411bf0cc",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/homelab-upgrade-verify": {
+    "mtime": 1793106931.2820406,
+    "seen": 1793417353.139284,
+    "ast_hash": "4a73d815045d29b5c594816911a53227",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/restic-backup": {
+    "mtime": 1793106931.3331017,
+    "seen": 1793417353.139285,
+    "ast_hash": "d546b61edfd9799f7a45de50ffbf3638",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/router-backup": {
+    "mtime": 1793416247.4415884,
+    "seen": 1793417353.139286,
+    "ast_hash": "6910b166cd5138825817131c269b888b",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/smart-notify": {
+    "mtime": 1793106931.372445,
+    "seen": 1793417353.139287,
+    "ast_hash": "d53206a1ff8e4b85c1d0851fb8bee424",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/vaultwarden-dump": {
+    "mtime": 1793106931.4107547,
+    "seen": 1793417353.139288,
+    "ast_hash": "dd3d33b8e8bffbdb18c40b64854944e4",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/vaultwarden-signups": {
+    "mtime": 1793417253.357693,
+    "seen": 1793417353.139288,
+    "ast_hash": "8e7e85f41270b400b4b60de65ca4d5b2",
+    "semantic_hash": ""
+  },
+  "scripts/image-fingerprint.sh": {
+    "mtime": 1793106931.8170757,
+    "seen": 1793417353.1392891,
+    "ast_hash": "145755d8ded195a86d3cf80281dc1e72",
+    "semantic_hash": ""
+  },
+  "scripts/package-diff.sh": {
+    "mtime": 1793106931.8502388,
+    "seen": 1793417353.13929,
+    "ast_hash": "aa89fada808dac2b96562881c4cedf44",
+    "semantic_hash": ""
+  },
+  "scripts/smoke-test.sh": {
+    "mtime": 1793417335.3951359,
+    "seen": 1793417353.13929,
+    "ast_hash": "8ffe3a7011433517419553848eb00762",
+    "semantic_hash": ""
+  },
+  "scripts/test-photos-ingest.sh": {
+    "mtime": 1793417301.508634,
+    "seen": 1793417353.1392908,
+    "ast_hash": "83a6839c3b9d5820d9ef858c9ffe9c70",
+    "semantic_hash": ""
+  },
+  "CLAUDE.md": {
+    "mtime": 1793416845.6433349,
+    "seen": 1793417353.139292,
+    "ast_hash": "67d88e9d0760c3ba54c75dfd9551c1c5",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1793417343.0388033,
+    "seen": 1793417353.139293,
+    "ast_hash": "d3d41e3668821562c600a156b2935066",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/share/photos-review/index.html": {
+    "mtime": 1793106931.7485378,
+    "seen": 1793417353.139293,
+    "ast_hash": "01f677064d77cdf3689ea15dd3b031ba",
+    "semantic_hash": ""
+  },
+  "scripts/testdata/tiny.jpg": {
+    "mtime": 1793417292.5406272,
+    "seen": 1793417353.139294,
+    "ast_hash": "dfa879b5d5bffbd629d336f2507fa53a",
+    "semantic_hash": ""
+  }
+}

@@ -170,15 +170,26 @@ def filename_hint(name):
     return None, None
 
 
+def prune_thumbnails(current):
+    """Delete thumbnails of files that changed or left the inbox."""
+    for cached in CACHE.glob("*.jpg"):
+        # Finished thumbnails are named by version tag (16 hex characters). A file being
+        # written has dots in its name, and is left alone.
+        if len(cached.stem) == 16 and cached.stem not in current:
+            cached.unlink(missing_ok=True)
+
+
 def pending():
     reviewed = read_review()
     items = []
     present = set()
+    current_tags = set()
     for path in sorted(INBOX.iterdir()):
         if (not path.is_file() or path.name.startswith(".")
                 or not MEDIA_RE.search(path.name)):
             continue
         present.add(path.name)
+        current_tags.add(version_tag(path))
         sha, meta = file_info(path)
         if sha in reviewed:
             continue  # reviewed and unchanged: photos-ingest will file it
@@ -197,6 +208,8 @@ def pending():
     with _info_lock:
         for stale in [k for k in _info_cache if k[0] not in present]:
             del _info_cache[stale]
+    if CACHE.is_dir():
+        prune_thumbnails(current_tags)
     return items
 
 

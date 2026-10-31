@@ -46,8 +46,9 @@ fi
 exec 9>"$state/.lock"
 flock -n 9 || { log "another export is running; exiting"; exit 0; }
 
-# Scratch space on the target filesystem, for the export before it is copied in.
-work="$(mktemp -d "$projects/.export-XXXXXX")"
+# Scratch space for the export before it is copied in. It's in the state directory, not in
+# Documents: Documents is synced to Google Drive, and the token file below must never be there.
+work="$(mktemp -d "$state/.export-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 # git reads the token through askpass, and curl reads it through a header file.

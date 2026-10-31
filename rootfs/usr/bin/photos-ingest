@@ -68,15 +68,18 @@ touch "$manifest" "$review"
 
 media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$'
 
+# Read the manifest once: original hash -> archived path, first entry wins. jq writes each
+# field followed by a NUL, so a path with a newline still reads back whole. A bad line stops
+# jq early, and the entries read before it are kept.
+declare -A copies=()
+while IFS= read -r -d '' orig && IFS= read -r -d '' rel; do
+    [ -n "${copies[$orig]+x}" ] || copies["$orig"]="$rel"
+done < <(jq -j 'select(.orig and .rel) | .orig, "\u0000", .rel, "\u0000"' "$manifest" 2>/dev/null || true)
+
 # Print the archived path of the file with this original hash, if the copy is
 # still on disk. A manifest line alone isn't enough.
 existing_copy() {
-    local orig="$1" rel
-    # -s slurps the file so the first match is picked inside jq: a path with a
-    # newline would otherwise be cut in half by head. || true keeps a bad line
-    # from aborting the run.
-    rel="$(jq -rs --arg h "$orig" 'map(select(.orig == $h) | .rel) | .[0] // empty' \
-        "$manifest" 2>/dev/null || true)"
+    local rel="${copies[$1]-}"
     [ -n "$rel" ] && [ -f "$root/$rel" ] && printf '%s' "$rel"
 }
 
@@ -188,6 +191,7 @@ while IFS= read -r -d '' f; do
 
     printf '%s\n' "$(jq -cn --arg orig "$orig" --arg sha "$sha" \
         --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"
+    [ -n "${copies[$orig]+x}" ] || copies["$orig"]="${dest#"$root"/}"
 
     # The archive is the copy of record, so a failed outbox link is logged, not
     # fatal: the run goes on to the next file.

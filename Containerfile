@@ -17,7 +17,7 @@ FROM quay.io/fedora/fedora-bootc:45
 # Sharing: samba, samba-client
 # Remote access: openssh-server
 # Hardware: pciutils, usbutils
-# Utilities: git, curl, htop, bind-utils, iputils, iproute, tar, gzip, unzip
+# Utilities: git, curl, htop, bind-utils, iputils, iproute, tar, gzip
 RUN dnf install -y \
         cockpit-ws \
         cockpit-system \
@@ -53,7 +53,6 @@ RUN dnf install -y \
         iproute \
         tar \
         gzip \
-        unzip \
         greenboot \
         greenboot-default-health-checks \
     && dnf clean all

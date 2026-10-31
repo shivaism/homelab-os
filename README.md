@@ -1205,8 +1205,11 @@ forwarding and no terminal.
 
 Its sudo rights are listed in `rootfs/etc/sudoers.d/agent`. They cover service status,
 journal reads, `bootc status`, and SMART reads. They don't allow service restarts,
-SMART tests, or package or config changes. The journal rules aren't fully constrained,
-since sudo matches arguments as text, so review them if the list grows.
+SMART tests, or package or config changes. Journal reads go through
+`/usr/libexec/homelab/agent-journal`, which accepts only `-u <unit>` and `-b`, because sudo
+can't limit a command's extra options on its own. The SMART rules name the device patterns
+exactly, so a trailing option like `-t short` doesn't match. If a check needs another
+device or command form, add it to the sudoers file by name, not with a trailing `*`.
 
 To revoke it, remove its line from `rootfs/usr/share/homelab/ssh/authorized_keys/agent`
 and from `AllowUsers` in the SSH config, then upgrade the server.

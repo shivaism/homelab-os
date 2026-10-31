@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Checks photos-ingest's filing rules on a temporary inbox. A WhatsApp file is held even with
+# a real date. A file with a real date is filed by month. A file with no date is held. A
+# copy of an archived file is removed from the inbox. Needs exiftool and jq.
+#
+# Usage: scripts/test-photos-ingest.sh
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+ingest="$repo/rootfs/usr/bin/photos-ingest"
+fixture="$repo/scripts/testdata/tiny.jpg"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+export PHOTOS_ROOT="$work/Photos"
+export PHOTOS_SCRATCH="$work/Scratch"
+inbox="$PHOTOS_SCRATCH/Inbox"
+mkdir -p "$inbox"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# add_photo <name> [<capture date>]: a copy of the fixture, with a date if one is given.
+add_photo() {
+    cp "$fixture" "$inbox/$1"
+    if [ -n "${2:-}" ]; then
+        exiftool -q -overwrite_original -DateTimeOriginal="$2" "$inbox/$1"
+    fi
+    # photos-ingest skips files modified in the last minute, so backdate this one.
+    touch -t 202001010000 "$inbox/$1"
+}
+
+run_ingest() {
+    bash "$ingest" 2> "$work/log"
+}
+
+add_photo IMG-20240105-WA0001.jpg "2019:06:01 12:00:00"
+add_photo holiday.jpg "2021:07:04 10:00:00"
+add_photo nodate.jpg
+run_ingest
+
+[ -f "$PHOTOS_ROOT/2021/07/holiday.jpg" ] || fail "a dated file was not filed by month"
+[ ! -e "$inbox/holiday.jpg" ] || fail "a filed file is still in the inbox"
+[ -f "$inbox/IMG-20240105-WA0001.jpg" ] || fail "a WhatsApp file was filed instead of held"
+[ -f "$inbox/nodate.jpg" ] || fail "a file with no date was filed instead of held"
+grep -q "needs a date (open photos-review): IMG-20240105-WA0001.jpg" "$work/log" \
+    || fail "the WhatsApp file was not reported as needing a date"
+grep -q "needs a date (open photos-review): nodate.jpg" "$work/log" \
+    || fail "the undated file was not reported as needing a date"
+[ "$(wc -l < "$PHOTOS_SCRATCH/manifest" | tr -d ' ')" = 1 ] || fail "manifest should list one file"
+
+# The same content again: it's a duplicate of the archived copy, so it leaves the inbox.
+add_photo holiday-copy.jpg "2021:07:04 10:00:00"
+run_ingest
+
+[ ! -e "$inbox/holiday-copy.jpg" ] || fail "a duplicate was left in the inbox"
+[ "$(find "$PHOTOS_ROOT" -type f | wc -l | tr -d ' ')" = 1 ] || fail "a duplicate was archived"
+
+echo "photos-ingest rules: PASS"
