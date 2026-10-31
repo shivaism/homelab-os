@@ -146,7 +146,7 @@ while IFS=$'\t' read -r group name full pushed; do
         log "skipping $name: listed in an exclude file"
         continue
     fi
-    if [ -f "$state/$name.pushed_at" ] && [ "$(cat "$state/$name.pushed_at")" = "$pushed" ]; then
+    if [ -f "$projects/$name/.export" ] && [ -f "$state/$name.pushed_at" ] && [ "$(cat "$state/$name.pushed_at")" = "$pushed" ]; then
         continue
     fi
     if export_repo "$name" "$full" "$pushed"; then
