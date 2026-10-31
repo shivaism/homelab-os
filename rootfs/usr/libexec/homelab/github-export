@@ -138,7 +138,7 @@ while IFS=$'\t' read -r group name full pushed; do
         # Archive repos are never exported. A copy from before the group was archived is removed.
         if [ -f "$projects/$name/.export" ]; then
             log "removing the archived copy: $name"
-            rm -rf -- "$projects/$name"
+            rm -rf -- "${projects:?}/${name:?}"
         fi
         continue
     fi
