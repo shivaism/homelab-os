@@ -18,6 +18,9 @@ CacheDirectoryMode=0700
 StateDirectory=drive-sync
 Environment=HOME=/var/lib/drive-sync
 ExecStart=/usr/libexec/homelab/drive-sync sync
+# Records the change position after a successful run, so the sync's own writes don't
+# count as changes (see drive-changes).
+ExecStartPost=/usr/libexec/homelab/drive-changes mark
 
 # Sandboxing. Network is needed for Google; only the documents tree and the sync's own
 # directories are writable.

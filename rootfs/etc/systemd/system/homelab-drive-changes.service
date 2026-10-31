@@ -1,0 +1,38 @@
+[Unit]
+Description=Check Google Drive for changes and ask for a sync when there are some
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sync
+Group=sync
+UMask=0002
+# The same encrypted token as the sync. The watcher only reads Drive.
+LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
+# The watcher's state shares the sync's state directory, so mark and check see the same position.
+StateDirectory=drive-sync
+Environment=HOME=/var/lib/drive-sync
+TimeoutStartSec=5min
+ExecStart=/usr/libexec/homelab/drive-changes check
+
+# Sandboxing. Network is needed for Google. The only writable place is the state directory.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

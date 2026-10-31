@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   ".github/workflows/lint.yml": {
-    "mtime": 1793417323.54009,
-    "seen": 1793417353.1392698,
-    "ast_hash": "3c82e0b1033d89a8c0d1f4d412053c9f",
+    "mtime": 1793420318.846364,
+    "seen": 1793420336.7094731,
+    "ast_hash": "47f664a26e517a06dafec6d0e978c955",
     "semantic_hash": ""
   },
   "rootfs/etc/containers/policy.json": {
@@ -150,9 +150,9 @@
     "semantic_hash": ""
   },
   "rootfs/usr/libexec/homelab/router-backup": {
-    "mtime": 1793416247.4415884,
-    "seen": 1793417353.139286,
-    "ast_hash": "6910b166cd5138825817131c269b888b",
+    "mtime": 1793418758.1855934,
+    "seen": 1793418823.934751,
+    "ast_hash": "fb60224a98c9b2f673210ac8ecc5c727",
     "semantic_hash": ""
   },
   "rootfs/usr/libexec/homelab/smart-notify": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "scripts/smoke-test.sh": {
-    "mtime": 1793417335.3951359,
-    "seen": 1793417353.13929,
-    "ast_hash": "8ffe3a7011433517419553848eb00762",
+    "mtime": 1793420318.844518,
+    "seen": 1793420336.7094998,
+    "ast_hash": "c96455f6fcdce90df15637b380ff3510",
     "semantic_hash": ""
   },
   "scripts/test-photos-ingest.sh": {
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1793417343.0388033,
-    "seen": 1793417353.139293,
-    "ast_hash": "d3d41e3668821562c600a156b2935066",
+    "mtime": 1793420333.9520166,
+    "seen": 1793420336.709505,
+    "ast_hash": "698ffac13b5fe8f79f8018d4295fe11c",
     "semantic_hash": ""
   },
   "rootfs/usr/share/photos-review/index.html": {
@@ -219,6 +219,24 @@
     "mtime": 1793417292.5406272,
     "seen": 1793417353.139294,
     "ast_hash": "dfa879b5d5bffbd629d336f2507fa53a",
+    "semantic_hash": ""
+  },
+  "scripts/test-router-backup.sh": {
+    "mtime": 1793418774.8690336,
+    "seen": 1793418823.934759,
+    "ast_hash": "59bbcba5b959968e3686e2fc75a436e3",
+    "semantic_hash": ""
+  },
+  "rootfs/usr/libexec/homelab/drive-changes": {
+    "mtime": 1793420265.488113,
+    "seen": 1793420336.709484,
+    "ast_hash": "8caf531c6c49b64aaebd8ac99549dffd",
+    "semantic_hash": ""
+  },
+  "scripts/test-drive-changes.sh": {
+    "mtime": 1793420295.189012,
+    "seen": 1793420336.709501,
+    "ast_hash": "176e82f5c44af7923104ff6f2ee4842e",
     "semantic_hash": ""
   }
 }

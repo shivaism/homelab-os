@@ -47,6 +47,10 @@ jobs:
         # Runs photos-ingest on a temporary inbox and checks where each file ends up.
         run: scripts/test-photos-ingest.sh
 
+      - name: Drive change check
+        # Checks the decisions in drive-changes, with Google and the sync stubbed out.
+        run: scripts/test-drive-changes.sh
+
       - name: Router snapshot pruning
         # Checks that router-backup keeps only the newest snapshots.
         run: scripts/test-router-backup.sh

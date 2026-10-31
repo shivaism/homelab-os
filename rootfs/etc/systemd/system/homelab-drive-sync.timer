@@ -1,12 +1,12 @@
 [Unit]
-Description=Pick up changes made in Google Drive every 15 minutes
+Description=Run a Drive sync every hour, as a backstop to the change check
 
 [Timer]
-# The server can't see changes made in Drive, so it polls. Runs stay short when nothing
-# changed. The timer ships disabled: it's enabled once the Drive credentials are set up
-# (see the README, "Drive sync").
+# Changes are normally picked up within a minute by homelab-drive-changes. This timer is the
+# backstop, for changes that arrive during a sync, and for a failed check. The timer ships
+# disabled: it's enabled once the Drive credentials are set up (see the README, "Drive sync").
 OnBootSec=5min
-OnUnitActiveSec=15min
+OnUnitActiveSec=60min
 
 [Install]
 WantedBy=timers.target

@@ -162,8 +162,13 @@ profile uses the same account, with the remote folder `Photos/Outbox`.
 `Documents/` syncs both ways with the personal Google Drive (Main Account), using rclone
 bisync. The sync runs as the `sync` user and has three parts:
 
-- `homelab-drive-sync.timer` runs the sync every 15 minutes, which picks up changes made in
-  Drive.
+- `homelab-drive-changes.timer` checks Drive once a minute for changes made in Drive or the
+  mobile app. It asks for a sync only when something changed, through `homelab-drive-sync.path`.
+  A quiet Drive costs one small request a minute, and a token refresh about once an hour. The
+  check reads Drive and never writes to it. After each successful sync, the sync records the
+  current change position, so its own uploads and downloads don't trigger another run.
+- `homelab-drive-sync.timer` runs the sync every hour. It's a backstop, for changes that arrive
+  during a sync, and for a check that failed.
 - `homelab-drive-watch.service` starts a sync a few seconds after a change under
   `Documents/` stops. It skips `Projects/`.
 - `drive-sync` is the script that runs bisync. A failed run stops early rather than
@@ -214,8 +219,12 @@ It's separate from the restic one, so either can be revoked alone.
 4. Turn on the timer and the watcher:
 
    ```bash
-   sudo systemctl enable --now homelab-drive-sync.timer homelab-drive-watch.service
+   sudo systemctl enable --now homelab-drive-sync.timer homelab-drive-changes.timer \
+       homelab-drive-sync.path homelab-drive-watch.service
    ```
+
+   The first change check only saves the current change position. Anything changed before
+   then is picked up by the backstop sync, which starts shortly after you enable the timer.
 
 ### Homelab state: `/var/lib/homelab/`
 
@@ -1502,11 +1511,11 @@ carries a small `.export` file naming the repo and the commit it came from.
   but it hasn't run on an installed server yet. Test it with
   [Fresh installation](#fresh-installation), step 5, and fix the policy if a test
   fails.
-- **Drive changes are polled.** Edits made in Drive or the mobile app are picked
-  up by a 15-minute timer. Google Drive's Changes API could report them within
-  about a minute, with a cheap check that starts a sync only when something
-  changed. Explore this once the basic sync is working, and test it against the
-  account before relying on it.
+- **The Drive change check hasn't run on the server yet.** Its decisions are tested
+  with stubs, and the Changes API was checked against the account with a probe. On
+  the server, check that an edit made in Drive or the phone app starts a sync within
+  about a minute: `journalctl -u homelab-drive-changes.service` shows each check, and
+  `journalctl -u homelab-drive-sync.service` shows the run it starts.
 
 ## Checklist
 

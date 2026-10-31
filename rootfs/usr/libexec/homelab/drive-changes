@@ -1,0 +1,118 @@
+#!/bin/bash
+# Checks Google Drive for changes, and asks for a Drive sync only when there are some. The timer
+# runs "check" every minute. The sync runs "mark" after each successful run, to record the position.
+#   drive-changes check   find out whether Drive changed, and ask for a sync if so (the default)
+#   drive-changes mark    record the current change position
+#
+# It runs as the sync user, with the same encrypted token as the sync, and it only reads Drive.
+# Each check is one small request. The access token is refreshed about once an hour, by rclone
+# on a private copy of its config, so no OAuth client secret is needed here. See the README,
+# "Drive sync".
+set -euo pipefail
+
+state="${STATE_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
+creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
+api=https://www.googleapis.com/drive/v3
+position="$state/changes-position"
+trigger="$state/trigger"
+last_trigger="$state/last-trigger"
+access="$state/access-token"
+copy="$state/rclone-changes.conf"
+# Google's tokens last an hour. The watcher keeps one for 50 minutes.
+token_life=3000
+# After a failed sync, wait this long before asking for another.
+retry_after=1800
+
+log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
+
+# config_value <file> <key>: the value of a key in the [personal] section of an rclone config.
+config_value() {
+    awk -v key="$2" '
+        /^\[/ { inside = ($0 == "[personal]"); next }
+        inside && $1 == key { sub(/^[^=]*= */, ""); print; exit }' "$1"
+}
+
+# access_token: prints a usable access token. rclone refreshes the token on the private copy when
+# the watcher's saved one is too old, and the copy is written from the encrypted credential first.
+access_token() {
+    local issued token now
+    now="$(date +%s)"
+    if [ -f "$access" ]; then
+        read -r issued token < "$access" || true
+        if [ -n "${token:-}" ] && [ $((now - issued)) -lt "$token_life" ]; then
+            printf '%s' "$token"
+            return 0
+        fi
+    fi
+    install -m 600 "$creds/rclone-personal.conf" "$copy"
+    # Any rclone command refreshes an expired token. about is a single small request.
+    rclone --config "$copy" about personal: >/dev/null
+    token="$(config_value "$copy" token | jq -r .access_token)"
+    umask 077
+    printf '%s %s\n' "$now" "$token" > "$access"
+    printf '%s' "$token"
+}
+
+# api_get <path>: prints the JSON from a Drive API call. The token goes to curl on stdin, so it
+# never appears in the command line.
+api_get() {
+    local token
+    token="$(access_token)"
+    printf 'header = "Authorization: Bearer %s"\n' "$token" \
+        | curl -fsS --max-time 30 --config - "$api/$1"
+}
+
+# save_position: records where the change feed is now.
+save_position() {
+    local start
+    start="$(api_get changes/startPageToken | jq -r .startPageToken)"
+    case "$start" in
+        ""|null) log "Drive returned no start position"; return 1 ;;
+    esac
+    printf '%s\n' "$start" > "$position.tmp"
+    mv "$position.tmp" "$position"
+}
+
+check() {
+    if [ ! -f "$position" ]; then
+        # No position yet: the first run, or the first run after a resync. Count changes from now.
+        save_position
+        log "saved the first change position"
+        return 0
+    fi
+
+    # One change is enough to know there's something to sync. Its details don't matter here.
+    local changes active result now last
+    changes="$(api_get "changes?pageToken=$(cat "$position")&spaces=drive&pageSize=1&fields=changes(fileId)")"
+    if [ "$(jq '.changes | length' <<<"$changes")" = 0 ]; then
+        return 0
+    fi
+
+    # A sync that is running will record the position when it ends. Changes that arrive during
+    # a run are caught by the hourly backstop timer.
+    active="$(systemctl show -p ActiveState --value homelab-drive-sync.service)"
+    case "$active" in
+        active|activating|deactivating|reloading) return 0 ;;
+    esac
+
+    # After a failed sync, don't ask again for a while, so a broken sync doesn't run every minute.
+    result="$(systemctl show -p Result --value homelab-drive-sync.service)"
+    now="$(date +%s)"
+    last=0
+    if [ -f "$last_trigger" ]; then
+        last="$(cat "$last_trigger")"
+    fi
+    if [ "$result" != success ] && [ $((now - last)) -lt "$retry_after" ]; then
+        return 0
+    fi
+
+    printf '%s\n' "$now" > "$last_trigger"
+    printf '%s\n' "$now" > "$trigger"
+    log "changes in Drive; asked for a sync"
+}
+
+case "${1:-check}" in
+    check) check ;;
+    mark) save_position ;;
+    *) echo "usage: drive-changes check | mark" >&2; exit 2 ;;
+esac

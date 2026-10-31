@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Google Drive for changes every minute
+
+[Timer]
+# One small request a minute. AccuracySec lets systemd batch wake-ups with other timers.
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

@@ -59,6 +59,9 @@ check_units() {
         /etc/systemd/system/homelab-drive-sync.service \
         /etc/systemd/system/homelab-drive-sync.timer \
         /etc/systemd/system/homelab-drive-watch.service \
+        /etc/systemd/system/homelab-drive-changes.service \
+        /etc/systemd/system/homelab-drive-changes.timer \
+        /etc/systemd/system/homelab-drive-sync.path \
         /etc/systemd/system/github-export.service \
         /etc/systemd/system/github-export.timer
 }
@@ -214,6 +217,7 @@ check "restic backup" bash -n /usr/libexec/homelab/restic-backup
 check "router backup" bash -n /usr/libexec/homelab/router-backup
 check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
+check "drive changes" bash -n /usr/libexec/homelab/drive-changes
 check "inotify" command -v inotifywait
 check "rsync" command -v rsync
 

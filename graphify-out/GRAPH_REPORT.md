@@ -1,17 +1,17 @@
 # Graph Report - homelab-os  (2026-10-31)
 
 ## Corpus Check
-- 35 files · ~25,426 words
+- 38 files · ~27,267 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 57 file(s) not represented in the graph (top: (none) 14, .conf 14, .service 14)
+- Unclassified: 60 file(s) not represented in the graph (top: .service 15, (none) 14, .conf 14)
 
 ## Summary
-- 332 nodes · 388 edges · 39 communities (12 shown, 27 thin omitted)
-- Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 4 edges (avg confidence: 0.95)
+- 357 nodes · 427 edges · 39 communities (12 shown, 27 thin omitted)
+- Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 5 edges (avg confidence: 0.86)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `6b041b2f`
+- Built from commit: `1264e5ab`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -23,11 +23,11 @@
 - lint.yml
 - Maintenance
 - build.yml
-- on
+- test-drive-changes.sh
 - updates
-- Storage
 - test-photos-ingest.sh
 - docker
+- router-backup
 - self-hosted-runner
 - 50-homelab-services.sh
 - image-fingerprint.sh
@@ -60,8 +60,8 @@ Cohesion: 0.07
 Nodes (28): steps, COSIGN_PASSWORD, COSIGN_PRIVATE_KEY, EVENT, FORCE, GH_TOKEN, NTFY_TOPIC, ON_MAIN (+20 more)
 
 ### Community 2 - "homelab-os"
-Cohesion: 0.08
-Nodes (23): 1. Boot a Fedora live environment, 2. Install to NVMe, 3. First boot, 4. Set up data disk, 5. Check the signature policy, 6. Finish the one-time setup, Add a device, Caddy (+15 more)
+Cohesion: 0.06
+Nodes (32): 1. Boot a Fedora live environment, 2. Install to NVMe, 3. First boot, 4. Set up data disk, 5. Check the signature policy, 6. Finish the one-time setup, Add a device, Backups (+24 more)
 
 ### Community 3 - "build-caddy.yml"
 Cohesion: 0.10
@@ -80,20 +80,16 @@ Cohesion: 0.12
 Nodes (17): Automatic upgrades, Automation account, Fedora release tracking, First-time setup, Future actions, GitHub Actions, Image signing, Maintenance (+9 more)
 
 ### Community 8 - "build.yml"
-Cohesion: 0.15
-Nodes (13): permissions, runs-on, timeout-minutes, concurrency, cancel-in-progress, group, jobs, build (+5 more)
+Cohesion: 0.07
+Nodes (27): permissions, runs-on, timeout-minutes, concurrency, cancel-in-progress, group, default, description (+19 more)
 
-### Community 9 - "on"
-Cohesion: 0.14
-Nodes (14): default, description, type, force, on, pull_request, push, schedule (+6 more)
+### Community 9 - "test-drive-changes.sh"
+Cohesion: 0.24
+Nodes (8): CALLS, CREDENTIALS_DIRECTORY, fail(), FAKE_START, PATH, run(), test-drive-changes.sh script, STATE_DIRECTORY
 
 ### Community 11 - "updates"
 Cohesion: 0.18
 Nodes (10): prefix, interval, updates, commit-message, directory, labels, open-pull-requests-limit, package-ecosystem (+2 more)
-
-### Community 13 - "Storage"
-Cohesion: 0.22
-Nodes (9): Backups, Data disk: `/var/srv/data`, Drive sync, Homelab state: `/var/lib/homelab/`, Network shares, Photos, Recovery, Setting up restic (+1 more)
 
 ### Community 14 - "test-photos-ingest.sh"
 Cohesion: 0.43
@@ -103,25 +99,29 @@ Nodes (6): add_photo(), fail(), PHOTOS_ROOT, PHOTOS_SCRATCH, run_ingest(), test-
 Cohesion: 0.50
 Nodes (3): docker, ghcr.io/shivaism, use-sigstore-attachments
 
+### Community 19 - "router-backup"
+Cohesion: 0.31
+Nodes (3): fail(), make_snapshots(), test-router-backup.sh script
+
 ## Knowledge Gaps
-- **2 isolated node(s):** `PHOTOS_ROOT`, `PHOTOS_SCRATCH`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 192 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **7 isolated node(s):** `PATH`, `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY`, `CALLS`, `FAKE_START` (+2 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 199 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **27 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `homelab-os` connect `homelab-os` to `Storage`, `Maintenance`?**
-  _High betweenness centrality (0.051) - this node is a cross-community bridge._
-- **What connects `PHOTOS_ROOT`, `PHOTOS_SCRATCH` to the rest of the system?**
-  _2 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Why does `homelab-os` connect `homelab-os` to `Maintenance`?**
+  _High betweenness centrality (0.044) - this node is a cross-community bridge._
+- **What connects `PATH`, `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY` to the rest of the system?**
+  _7 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `photos-review` be split into smaller, more focused modules?**
   _Cohesion score 0.06976744186046512 - nodes in this community are weakly interconnected._
 - **Why does `Repository layout` connect `Maintenance` to `homelab-os`?**
-  _High betweenness centrality (0.035) - this node is a cross-community bridge._
+  _High betweenness centrality (0.030) - this node is a cross-community bridge._
 - **Should `with` be split into smaller, more focused modules?**
   _Cohesion score 0.07142857142857142 - nodes in this community are weakly interconnected._
 - **Why does `Maintenance` connect `Maintenance` to `homelab-os`?**
-  _High betweenness centrality (0.019) - this node is a cross-community bridge._
+  _High betweenness centrality (0.016) - this node is a cross-community bridge._
 - **Should `homelab-os` be split into smaller, more focused modules?**
-  _Cohesion score 0.08333333333333333 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.06060606060606061 - nodes in this community are weakly interconnected._
