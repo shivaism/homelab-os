@@ -26,12 +26,15 @@ fi
 # than 20% of the files would be deleted, so a missing or emptied folder can't wipe the
 # other side. --links stores each symlink in Drive as a small text file, with a .rclonelink
 # extension, and turns it back into a symlink on the server. Conflicting edits keep both copies,
-# with a .conflict suffix.
+# with a .conflict suffix. --fast-list asks Drive for the whole tree in a few large requests,
+# instead of one per folder. A dry run on the server took 13 seconds with it, and 146 without,
+# and made the same decision.
 exec rclone bisync /var/srv/data/Documents personal: \
     --config "$config" \
     --workdir "$CACHE_DIRECTORY" \
     --drive-export-formats docx,xlsx,pptx \
     --max-delete 20 \
     --links \
+    --fast-list \
     --log-level INFO \
     "${resync[@]}"

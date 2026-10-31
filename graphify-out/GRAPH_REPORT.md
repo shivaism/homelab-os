@@ -1,17 +1,17 @@
 # Graph Report - homelab-os  (2026-10-31)
 
 ## Corpus Check
-- 38 files · ~27,348 words
+- 39 files · ~28,010 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 60 file(s) not represented in the graph (top: .service 15, (none) 14, .conf 14)
 
 ## Summary
-- 357 nodes · 427 edges · 39 communities (12 shown, 27 thin omitted)
+- 368 nodes · 440 edges · 40 communities (13 shown, 27 thin omitted)
 - Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 5 edges (avg confidence: 0.86)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `e2ce22e7`
+- Built from commit: `b5445a9c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -34,6 +34,7 @@
 - package-diff.sh
 - CLAUDE.md
 - smoke-test.sh
+- test-drive-watch.sh
 
 ## God Nodes (most connected - your core abstractions)
 1. `with` - 13 edges
@@ -53,7 +54,7 @@
 ## Import Cycles
 - None detected.
 
-## Communities (39 total, 27 thin omitted)
+## Communities (40 total, 27 thin omitted)
 
 ### Community 1 - "with"
 Cohesion: 0.07
@@ -103,25 +104,29 @@ Nodes (3): docker, ghcr.io/shivaism, use-sigstore-attachments
 Cohesion: 0.31
 Nodes (3): fail(), make_snapshots(), test-router-backup.sh script
 
+### Community 39 - "test-drive-watch.sh"
+Cohesion: 0.24
+Nodes (8): CALLS, DRIVE_WATCH_QUIET, EVENTS, fail(), PATH, play(), test-drive-watch.sh script, STATE
+
 ## Knowledge Gaps
-- **7 isolated node(s):** `PATH`, `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY`, `CALLS`, `FAKE_START` (+2 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 199 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **12 isolated node(s):** `PATH`, `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY`, `CALLS`, `FAKE_START` (+7 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 203 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **27 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `homelab-os` connect `homelab-os` to `Maintenance`?**
-  _High betweenness centrality (0.044) - this node is a cross-community bridge._
+  _High betweenness centrality (0.042) - this node is a cross-community bridge._
 - **What connects `PATH`, `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY` to the rest of the system?**
-  _7 weakly-connected nodes found - possible documentation gaps or missing edges._
+  _12 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `photos-review` be split into smaller, more focused modules?**
   _Cohesion score 0.06976744186046512 - nodes in this community are weakly interconnected._
 - **Why does `Repository layout` connect `Maintenance` to `homelab-os`?**
-  _High betweenness centrality (0.030) - this node is a cross-community bridge._
+  _High betweenness centrality (0.028) - this node is a cross-community bridge._
 - **Should `with` be split into smaller, more focused modules?**
   _Cohesion score 0.07142857142857142 - nodes in this community are weakly interconnected._
 - **Why does `Maintenance` connect `Maintenance` to `homelab-os`?**
-  _High betweenness centrality (0.016) - this node is a cross-community bridge._
+  _High betweenness centrality (0.015) - this node is a cross-community bridge._
 - **Should `homelab-os` be split into smaller, more focused modules?**
   _Cohesion score 0.06060606060606061 - nodes in this community are weakly interconnected._

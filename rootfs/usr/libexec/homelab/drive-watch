@@ -3,16 +3,44 @@
 # makes one run. Changes under Projects/ are left out: the GitHub export writes there on its
 # own schedule, and the timer picks those up. Runs as root, because only root can start the
 # sync unit. The sync itself runs as the sync user.
+#
+# A burst that overlaps a running sync is dropped. Those changes are the sync's own downloads,
+# and a run that ends with them would start another run for nothing. The cost: a local edit made
+# during a sync waits for the next edit, or for the hourly backstop timer.
 set -euo pipefail
 
 docs=/var/srv/data/Documents
+# Seconds with no change before a burst counts as finished. DRIVE_WATCH_QUIET is for tests.
+quiet="${DRIVE_WATCH_QUIET:-5}"
+
+# sync_running: succeeds while the Drive sync unit is starting, running or stopping.
+sync_running() {
+    case "$(systemctl show -p ActiveState --value homelab-drive-sync.service)" in
+        active|activating|deactivating|reloading) return 0 ;;
+    esac
+    return 1
+}
 
 inotifywait -m -r -q \
     -e close_write,create,delete,moved_to,moved_from \
     --exclude '/Projects/' "$docs" |
 while read -r _; do
-    # Wait until 5 seconds pass with no change, consuming the events that arrive meanwhile.
-    while read -r -t 5 _; do :; done
+    overlaps=0
+    if sync_running; then
+        overlaps=1
+    fi
+    # Wait until the quiet period passes with no change, reading the events that arrive meanwhile.
+    # Any event that arrives while a sync runs marks the burst as the sync's own.
+    while read -r -t "$quiet" _; do
+        if [ "$overlaps" = 0 ]; then
+            if sync_running; then
+                overlaps=1
+            fi
+        fi
+    done
+    if [ "$overlaps" = 1 ]; then
+        continue
+    fi
     # If a sync is already running, this does nothing, and the timer covers the change.
     systemctl start homelab-drive-sync.service || true
 done

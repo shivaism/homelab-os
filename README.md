@@ -170,9 +170,12 @@ bisync. The sync runs as the `sync` user and has three parts:
   downloads also count as changes, so a run that moved files is followed by one run that finds
   nothing to move.
 - `homelab-drive-sync.timer` runs the sync every hour, as a backstop for a check that failed.
-  Each full sync lists the whole Drive, which takes a few minutes, so runs are kept rare.
+  Each sync lists the whole Drive. With `--fast-list` that takes about 13 seconds on the
+  current Drive; without it, it took about two and a half minutes.
 - `homelab-drive-watch.service` starts a sync a few seconds after a change under
-  `Documents/` stops. It skips `Projects/`.
+  `Documents/` stops. It skips `Projects/`. A change that happens while a sync is running is
+  ignored, since it's usually the sync's own download. So a local edit made during a sync waits
+  for your next edit, or for the hourly backstop timer.
 - `drive-sync` is the script that runs bisync. A failed run stops early rather than
   deleting anything: `--max-delete 20` aborts a run that would delete more than 20% of the
   files.

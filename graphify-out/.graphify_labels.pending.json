@@ -37,5 +37,6 @@
   "35": "smart-notify",
   "36": "vaultwarden-dump",
   "37": "vaultwarden-signups",
-  "38": "smoke-test.sh"
+  "38": "smoke-test.sh",
+  "39": "test-drive-watch.sh"
 }
