@@ -1388,7 +1388,7 @@ one. Check Caddy after an update with the commands above.
 ### GitHub project export
 
 Coding projects live on GitHub. The server keeps a readable copy of each one in
-`/var/srv/data/Documents/Projects/<group>/<repo>/`, next to the documents, so they're
+`/var/srv/data/Documents/Projects/<repo>/`, next to the documents, so they're
 reachable in Drive. The export is one-way: each run overwrites only the files whose
 contents changed, so edits
 made in Drive are overwritten on the next export.

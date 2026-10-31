@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exports GitHub repositories into /var/srv/data/Documents/Projects/<group>/<repo>/, as plain
+# Exports GitHub repositories into /var/srv/data/Documents/Projects/<repo>/, as plain
 # files the Drive sync can read. This is a one-way export: each run overwrites the files whose
 # contents changed in the repo, so edits made in Drive to those files are lost on the next export.
 #
@@ -94,11 +94,11 @@ excluded() {
     return 1
 }
 
-# export_repo <group> <name> <full_name> <pushed_at>
+# export_repo <name> <full_name> <pushed_at>
 export_repo() {
-    local group="$1" name="$2" full="$3" pushed="$4" sha dest
+    local name="$1" full="$2" pushed="$3" sha dest
     local src="$work/$name.src"
-    dest="$projects/$group/$name"
+    dest="$projects/$name"
     # Each step ends in "|| return 1". This function runs inside an if, where bash ignores set -e,
     # so without these a failed step would still record the repo as exported.
     #
@@ -112,25 +112,26 @@ export_repo() {
     rsync -rlc --delete --exclude=.git "$src/" "$dest/" || return 1
     printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$dest/.export" || return 1
     rm -rf "$src"
-    mkdir -p "$state/$group" || return 1
-    printf '%s\n' "$pushed" > "$state/$group/$name.pushed_at" || return 1
-    log "exported $full to $group/$name at $sha"
+    printf '%s\n' "$pushed" > "$state/$name.pushed_at" || return 1
+    log "exported $full to $name at $sha"
 }
 
-# Remove the copies the flat layout left at the top of Projects. Only exported repos carry a
-# .export file, and the group folders don't, so nothing else is touched.
-for old in "$projects"/*/; do
-    if [ -f "$old/.export" ]; then
-        log "removing the old flat copy: $(basename "$old")"
-        rm -rf -- "$old"
-    fi
+# Remove the copies that the older group-folder layout left in Projects/<group>/<repo>. A group
+# folder has no .export file of its own, but the repos inside it do. A group folder is removed
+# once it's empty, so nothing else is touched.
+for g in "$projects"/*/; do
+    [ -f "$g/.export" ] && continue
+    for r in "$g"*/; do
+        if [ -f "$r/.export" ]; then
+            log "removing the nested copy: $(basename "$g")/$(basename "$r")"
+            rm -rf -- "$r"
+        fi
+    done
+    rmdir -- "$g" 2>/dev/null || true
 done
 
 failed=0
 exported=0
-# A repo goes in the folder named by its first group topic, in sorted order. That's the rule
-# clone-repos.sh uses on the workstation, so a repo with several group topics lands in the same
-# place on both.
 while IFS=$'\t' read -r group name full pushed; do
     [ -n "${name:-}" ] || continue
     if [ "$group" = archive ]; then
@@ -140,10 +141,10 @@ while IFS=$'\t' read -r group name full pushed; do
         log "skipping $name: listed in an exclude file"
         continue
     fi
-    if [ -f "$state/$group/$name.pushed_at" ] && [ "$(cat "$state/$group/$name.pushed_at")" = "$pushed" ]; then
+    if [ -f "$state/$name.pushed_at" ] && [ "$(cat "$state/$name.pushed_at")" = "$pushed" ]; then
         continue
     fi
-    if export_repo "$group" "$name" "$full" "$pushed"; then
+    if export_repo "$name" "$full" "$pushed"; then
         exported=$((exported + 1))
     else
         log "exporting $name failed"
