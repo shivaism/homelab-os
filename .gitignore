@@ -1,2 +1,5 @@
 # macOS metadata
 .DS_Store
+
+# Graphify knowledge graph, built for the Projects folder (see /Users/Shiva/Projects/graphify-out)
+graphify-out/
