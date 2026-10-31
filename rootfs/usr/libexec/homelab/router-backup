@@ -36,17 +36,31 @@ backup_device() {
     mv "$tmp" "$dir/$stamp" || { rm -rf "$tmp"; return 1; }
     ln -sfn "$stamp" "$dir/latest" || return 1
     # Keep the newest snapshots locally. Restic keeps the history.
-    find "$dir" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' -printf '%T@ %p\n' \
-        | sort -rn | tail -n +$((keep + 1)) | cut -d' ' -f2- | xargs -r rm -rf --
+    prune_snapshots "$dir" "$keep"
     echo "backed up $alias to $dir/$stamp"
 }
 
-for alias in router wifi; do
-    if ! backup_device "$alias"; then
-        echo "backup failed: $alias" >&2
-        failed=1
-    fi
-done
+# prune_snapshots <dir> <keep>: remove all but the <keep> newest snapshot folders. Only folders
+# named like a stamp count, so the latest link and any in-progress .tmp- folder are left alone.
+prune_snapshots() {
+    find "$1" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' -printf '%T@ %p\n' \
+        | sort -rn | tail -n +$(($2 + 1)) | cut -d' ' -f2- | xargs -r rm -rf --
+}
 
-[ "$failed" -eq 0 ] || exit 1
-/usr/libexec/homelab/backup-succeeded routers
+main() {
+    local alias
+    for alias in router wifi; do
+        if ! backup_device "$alias"; then
+            echo "backup failed: $alias" >&2
+            failed=1
+        fi
+    done
+
+    [ "$failed" -eq 0 ] || exit 1
+    /usr/libexec/homelab/backup-succeeded routers
+}
+
+# Run only when executed. A test that sources this file gets the functions without a backup.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi
