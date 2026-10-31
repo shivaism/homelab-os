@@ -1209,6 +1209,30 @@ since sudo matches arguments as text, so review them if the list grows.
 To revoke it, remove its line from `rootfs/usr/share/homelab/ssh/authorized_keys/agent`
 and from `AllowUsers` in the SSH config, then upgrade the server.
 
+### Router key
+
+The server logs in to the two OpenWrt devices with its own key, `homelab-router`. It's
+used for backups and manual access, and nothing else.
+
+- **Where it lives.** The private key is `/var/lib/homelab/secrets/router_ed25519`,
+  owned by root with mode `600`. It has no passphrase, since it's a service key, like the
+  automation key. Like the other secrets, it's covered by the restic backup.
+- **Where it's accepted.** The public key is on the router (`<router-address>`) and the access
+  point (`<ap-address>`), in `/etc/dropbear/authorized_keys`. Both devices run OpenWrt, so
+  the key is added through **System → Administration → SSH-Keys** in LuCI, or as a plain
+  line in that file. Don't add a `from=` option: dropbear rejects it, and the line is then
+  ignored. Password logins should be off on both devices.
+- **Manual access.** Root's SSH config on the server defines the `router` and `ap`
+  aliases, with the key. Use `sudo ssh router`, or `sudo ssh ap`. The `sudo` is needed
+  because the key is root-owned.
+- **Test it.**
+  ```bash
+  sudo ssh -i /var/lib/homelab/secrets/router_ed25519 -o IdentitiesOnly=yes -o PasswordAuthentication=no root@<router-address> true && echo "server key login ok"
+  ```
+- **Revoke it.** Delete its line from `/etc/dropbear/authorized_keys` on both devices,
+  and delete the private key from the server. If the key may be compromised, do this
+  first, before anything else.
+
 ### Vaultwarden
 
 Vaultwarden runs as a rootless container, as the `vaultwarden` user, and Caddy serves
