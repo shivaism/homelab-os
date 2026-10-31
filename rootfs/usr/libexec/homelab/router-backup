@@ -12,7 +12,7 @@ set -euo pipefail
 
 base=/var/lib/homelab/backups/routers
 stamp="$(date +%Y%m%d-%H%M)"
-keep=14
+keep=7
 failed=0
 
 # ssh with no prompts, so a device that needs a password fails here, rather than waiting.
