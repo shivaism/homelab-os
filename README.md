@@ -1485,9 +1485,6 @@ carries a small `.export` file naming the repo and the commit it came from.
   the workflow from the Actions tab if that happens, or push a commit.
 - **Most services aren't defined yet.** Caddy and Vaultwarden are. Homepage
   still needs its quadlet, and its backup dump step.
-- **Restic isn't set up yet.** The service, timers and script are in the image, but the
-  repository, its password and the Google token must be created first. See
-  [Setting up restic](#setting-up-restic).
 - **The photo workflow isn't configured yet.** The Samba shares are in the image, but
   they need their passwords, and the router's zone forwarding has to stay in place. See
   [Network shares](#network-shares). The FolderSync profiles on the phone and on the Pixel XL
@@ -1497,20 +1494,12 @@ carries a small `.export` file naming the repo and the commit it came from.
   `vipsthumbnail` makes HEIC thumbnails, which video codecs `ffmpegthumbnailer`
   can read, that video dates land where Google Photos expects, and that the
   systemd sandbox doesn't block anything. Test with one file of each type first.
-- **The GitHub export hasn't run against real repos.** It's been written but not
-  run on the server. After the token setup, check that the repo list matches
-  what `github-init.sh` clones, that private repos clone, and that a repo with
-  spaces or unusual names in its files exports whole.
 - **Messenger files always need review.** WhatsApp and WeChat files are never
   trusted automatically, even when they carry a date. If you later find that a
   kind of WeChat file has a reliable capture date, the exception can be lifted in
   `photos-ingest` and `photos-review`, which share the same rule.
 - **The review page has no login.** It's meant for the homelab network only.
 - **Cockpit accepts password logins.** See [Image contents](#image-contents).
-- **Signature enforcement is untested on a server.** The policy is in the image,
-  but it hasn't run on an installed server yet. Test it with
-  [Fresh installation](#fresh-installation), step 5, and fix the policy if a test
-  fails.
 - **The Drive change check hasn't run on the server yet.** Its decisions are tested
   with stubs, and the Changes API was checked against the account with a probe. On
   the server, check that an edit made in Drive or the phone app starts a sync within
