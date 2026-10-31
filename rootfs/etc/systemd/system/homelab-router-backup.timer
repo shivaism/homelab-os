@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the OpenWrt router and access point each night
+
+[Timer]
+# Before the restic backup at 02:00, so the snapshots are included that night.
+OnCalendar=*-*-* 01:45:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

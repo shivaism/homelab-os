@@ -268,11 +268,13 @@ restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
 - **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
   per line. It lives in `rootfs/usr/share/homelab/` in the repo.
 
-**Router configs (planned).** The two routers will be backed up by the server, not by
-hand. A nightly job will SSH to each router with the server's outbound key, run
-`sysupgrade -b` on it, and copy the archive to
-`/var/lib/homelab/backups/routers/<name>/`. Restic will cover that path with the rest
-of `/var/lib/homelab`, so the archives go off-site with everything else.
+**Router backups.** `homelab-router-backup.timer` runs at 01:45, before restic. For the router
+and the access point (`router` and `wifi` in root's SSH config, using the router key), it
+saves each device's `sysupgrade -b` archive, the release and board details, and the list of
+packages the user chose. Snapshots go to `/var/lib/homelab/backups/routers/<alias>/<stamp>`,
+the newest 14 are kept locally, and restic covers the rest. The archives hold the settings,
+the keys and the Wi-Fi and VPN secrets, so they stay encrypted in the restic repository.
+The image rebuild script, which turns a snapshot into a flashable image, is not written yet.
 
 - **Restore** is one step on a reflashed router: copy the archive back, then run
   `sysupgrade -r`. The archive holds the config and the secrets, so nothing needs

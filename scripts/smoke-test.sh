@@ -54,6 +54,8 @@ check_units() {
         /etc/systemd/system/homelab-restic-backup.timer \
         /etc/systemd/system/homelab-restic-check.service \
         /etc/systemd/system/homelab-restic-check.timer \
+        /etc/systemd/system/homelab-router-backup.service \
+        /etc/systemd/system/homelab-router-backup.timer \
         /etc/systemd/system/homelab-drive-sync.service \
         /etc/systemd/system/homelab-drive-sync.timer \
         /etc/systemd/system/homelab-drive-watch.service \
@@ -207,6 +209,7 @@ check "vaultwarden units" check_vaultwarden
 
 check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
 check "restic backup" bash -n /usr/libexec/homelab/restic-backup
+check "router backup" bash -n /usr/libexec/homelab/router-backup
 check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
 check "inotify" command -v inotifywait

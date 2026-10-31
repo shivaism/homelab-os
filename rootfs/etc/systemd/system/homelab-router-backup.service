@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up the OpenWrt router and access point settings
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Runs as root, since the device key is root-owned and root's SSH config defines the aliases.
+ExecStart=/usr/libexec/homelab/router-backup
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle

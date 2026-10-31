@@ -1,0 +1,51 @@
+#!/bin/bash
+# Backs up the OpenWrt router and access point each night. For each device it saves:
+#   settings.tar.gz   the output of sysupgrade -b: the config, keys and custom packages
+#   openwrt_release   the release and target, to pick the matching image builder
+#   board.json        the board id, to pick the profile
+#   world             the packages the user chose, as apk records them
+#   installed.txt     every installed package, for reference
+# Snapshots go to /var/lib/homelab/backups/routers/<alias>/<stamp>, and restic backs them up.
+# It uses root's SSH config aliases, router and wifi, and the homelab-router key. Runs before
+# the restic backup. See the README, "Backups".
+set -euo pipefail
+
+base=/var/lib/homelab/backups/routers
+stamp="$(date +%Y%m%d-%H%M)"
+keep=14
+failed=0
+
+# ssh with no prompts, so a device that needs a password fails here, rather than waiting.
+remote() {
+    ssh -o BatchMode=yes "$@"
+}
+
+backup_device() {
+    local alias="$1" dir="$base/$1" tmp
+    mkdir -p "$dir" || return 1
+    tmp="$(mktemp -d "$dir/.tmp-XXXXXX")" || return 1
+    # Settings are copied out of the device's /tmp, which is cleaned up on the device either way.
+    remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null && cat /tmp/homelab-settings.tar.gz; rm -f /tmp/homelab-settings.tar.gz' > "$tmp/settings.tar.gz" || { rm -rf "$tmp"; return 1; }
+    remote "$alias" 'cat /etc/openwrt_release' > "$tmp/openwrt_release" || { rm -rf "$tmp"; return 1; }
+    remote "$alias" 'cat /etc/board.json' > "$tmp/board.json" || { rm -rf "$tmp"; return 1; }
+    remote "$alias" 'cat /etc/apk/world' > "$tmp/world" || { rm -rf "$tmp"; return 1; }
+    remote "$alias" 'apk list -I' > "$tmp/installed.txt" || { rm -rf "$tmp"; return 1; }
+    # A snapshot must be a readable archive and must name packages, or it's not kept.
+    tar -tzf "$tmp/settings.tar.gz" >/dev/null || { rm -rf "$tmp"; return 1; }
+    [ -s "$tmp/world" ] || { rm -rf "$tmp"; return 1; }
+    mv "$tmp" "$dir/$stamp" || { rm -rf "$tmp"; return 1; }
+    ln -sfn "$stamp" "$dir/latest" || return 1
+    # Keep the newest snapshots locally. Restic keeps the history.
+    ls -1dt "$dir"/[0-9]*-[0-9]* 2>/dev/null | tail -n +$((keep + 1)) | xargs -r rm -rf --
+    echo "backed up $alias to $dir/$stamp"
+}
+
+for alias in router wifi; do
+    if ! backup_device "$alias"; then
+        echo "backup failed: $alias" >&2
+        failed=1
+    fi
+done
+
+[ "$failed" -eq 0 ] || exit 1
+/usr/libexec/homelab/backup-succeeded routers
