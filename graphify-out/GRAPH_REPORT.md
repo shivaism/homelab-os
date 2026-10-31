@@ -1,7 +1,7 @@
 # Graph Report - homelab-os  (2026-10-31)
 
 ## Corpus Check
-- 38 files · ~27,267 words
+- 38 files · ~27,348 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 60 file(s) not represented in the graph (top: .service 15, (none) 14, .conf 14)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `1264e5ab`
+- Built from commit: `e2ce22e7`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 

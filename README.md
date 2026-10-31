@@ -165,10 +165,12 @@ bisync. The sync runs as the `sync` user and has three parts:
 - `homelab-drive-changes.timer` checks Drive once a minute for changes made in Drive or the
   mobile app. It asks for a sync only when something changed, through `homelab-drive-sync.path`.
   A quiet Drive costs one small request a minute, and a token refresh about once an hour. The
-  check reads Drive and never writes to it. After each successful sync, the sync records the
-  current change position, so its own uploads and downloads don't trigger another run.
-- `homelab-drive-sync.timer` runs the sync every hour. It's a backstop, for changes that arrive
-  during a sync, and for a check that failed.
+  check reads Drive and never writes to it. The sync saves the change position as it starts,
+  so edits made during a run are picked up by the next check. The sync's own uploads and
+  downloads also count as changes, so a run that moved files is followed by one run that finds
+  nothing to move.
+- `homelab-drive-sync.timer` runs the sync every hour, as a backstop for a check that failed.
+  Each full sync lists the whole Drive, which takes a few minutes, so runs are kept rare.
 - `homelab-drive-watch.service` starts a sync a few seconds after a change under
   `Documents/` stops. It skips `Projects/`.
 - `drive-sync` is the script that runs bisync. A failed run stops early rather than

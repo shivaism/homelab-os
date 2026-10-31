@@ -3,7 +3,7 @@
 # never reaches Google or the sync unit. Checks: the first run only saves a position; no changes
 # does nothing; changes while a sync runs do nothing; changes with an idle sync ask for one; a
 # failed sync waits before asking again; mark saves the position; the token is reused until it
-# is old. Needs jq.
+# is old, and a run's start and commit keep the position right. Needs jq.
 #
 # Usage: scripts/test-drive-changes.sh
 set -euo pipefail
@@ -98,9 +98,18 @@ run check FAKE_CHANGES=yes FAKE_RESULT=failed
 [ -e "$state/trigger" ] || fail "a failed sync was not retried after the wait"
 rm -f "$state/trigger" "$state/last-trigger"
 
-# 7. mark records the current position.
-run mark FAKE_START=205
-[ "$(cat "$state/changes-position")" = 205 ] || fail "mark did not save the new position"
+# 7. start saves a pending position and leaves the current one alone; commit keeps it.
+echo 100 > "$state/changes-position"
+run start FAKE_START=205
+[ "$(cat "$state/changes-position.pending")" = 205 ] || fail "start did not save the pending position"
+[ "$(cat "$state/changes-position")" = 100 ] || fail "start changed the current position early"
+run commit
+[ "$(cat "$state/changes-position")" = 205 ] || fail "commit did not keep the pending position"
+[ ! -e "$state/changes-position.pending" ] || fail "commit left the pending position behind"
+
+# A commit with nothing pending changes nothing (a run that failed before start, for example).
+run commit
+[ "$(cat "$state/changes-position")" = 205 ] || fail "commit with nothing pending changed the position"
 
 # 8. The token is reused while it is young, and refreshed when it is old.
 echo "$(date +%s) young" > "$state/access-token"

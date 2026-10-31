@@ -1,8 +1,10 @@
 #!/bin/bash
 # Checks Google Drive for changes, and asks for a Drive sync only when there are some. The timer
-# runs "check" every minute. The sync runs "mark" after each successful run, to record the position.
-#   drive-changes check   find out whether Drive changed, and ask for a sync if so (the default)
-#   drive-changes mark    record the current change position
+# runs "check" every minute. The sync runs "start" before it lists the files, and "commit" after
+# it succeeds, so an edit made during a run is still pending for the next check.
+#   drive-changes check    find out whether Drive changed, and ask for a sync if so (the default)
+#   drive-changes start    save the change position as the sync starts (pending until commit)
+#   drive-changes commit   make the pending position the current one, after a successful run
 #
 # It runs as the sync user, with the same encrypted token as the sync, and it only reads Drive.
 # Each check is one small request. The access token is refreshed about once an hour, by rclone
@@ -14,6 +16,7 @@ state="${STATE_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
 api=https://www.googleapis.com/drive/v3
 position="$state/changes-position"
+pending="$state/changes-position.pending"
 trigger="$state/trigger"
 last_trigger="$state/last-trigger"
 access="$state/access-token"
@@ -62,21 +65,21 @@ api_get() {
         | curl -fsS --max-time 30 --config - "$api/$1"
 }
 
-# save_position: records where the change feed is now.
+# save_position <file>: writes where the change feed is now to the file.
 save_position() {
     local start
     start="$(api_get changes/startPageToken | jq -r .startPageToken)"
     case "$start" in
         ""|null) log "Drive returned no start position"; return 1 ;;
     esac
-    printf '%s\n' "$start" > "$position.tmp"
-    mv "$position.tmp" "$position"
+    printf '%s\n' "$start" > "$1.tmp"
+    mv "$1.tmp" "$1"
 }
 
 check() {
     if [ ! -f "$position" ]; then
         # No position yet: the first run, or the first run after a resync. Count changes from now.
-        save_position
+        save_position "$position"
         log "saved the first change position"
         return 0
     fi
@@ -88,8 +91,8 @@ check() {
         return 0
     fi
 
-    # A sync that is running will record the position when it ends. Changes that arrive during
-    # a run are caught by the hourly backstop timer.
+    # A sync that is running has its own position, saved when it started. Changes that arrive
+    # during the run stay pending, and the next check after the run picks them up.
     active="$(systemctl show -p ActiveState --value homelab-drive-sync.service)"
     case "$active" in
         active|activating|deactivating|reloading) return 0 ;;
@@ -113,6 +116,11 @@ check() {
 
 case "${1:-check}" in
     check) check ;;
-    mark) save_position ;;
-    *) echo "usage: drive-changes check | mark" >&2; exit 2 ;;
+    start) save_position "$pending" ;;
+    commit)
+        if [ -f "$pending" ]; then
+            mv "$pending" "$position"
+        fi
+        ;;
+    *) echo "usage: drive-changes check | start | commit" >&2; exit 2 ;;
 esac
