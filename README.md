@@ -1222,8 +1222,8 @@ used for backups and manual access, and nothing else.
   the key is added through **System → Administration → SSH-Keys** in LuCI, or as a plain
   line in that file. Don't add a `from=` option: dropbear rejects it, and the line is then
   ignored. Password logins should be off on both devices.
-- **Manual access.** Root's SSH config on the server defines the `router` and `ap`
-  aliases, with the key. Use `sudo ssh router`, or `sudo ssh ap`. The `sudo` is needed
+- **Manual access.** Root's SSH config on the server defines the `router` and `wifi`
+    aliases, with the key. Use `sudo ssh router`, or `sudo ssh wifi`. The `sudo` is needed
   because the key is root-owned.
 - **Test it.**
   ```bash
