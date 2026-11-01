@@ -16,6 +16,9 @@
   const map = L.map('map').setView([0, 0], 2);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
+    // OpenStreetMap blocks tile requests with no referrer. The page's own policy is
+    // same-origin, so the tiles need this one to send the page's origin.
+    referrerPolicy: 'strict-origin-when-cross-origin',
     attribution: '&copy; OpenStreetMap contributors',
   }).addTo(map);
   map.on('click', (e) => setLocation(e.latlng.lat, e.latlng.lng));

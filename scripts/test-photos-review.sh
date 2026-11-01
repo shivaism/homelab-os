@@ -44,6 +44,8 @@ grep -q '<script>' "$work/body" && fail "the page still has an inline script, wh
 status="$(get /app.js)"
 [ "$status" = "200 application/javascript; charset=utf-8" ] || fail "/app.js returned '$status'"
 cmp -s "$work/body" "$static/app.js" || fail "/app.js doesn't match the file in the repo"
+grep -q "referrerPolicy: 'strict-origin-when-cross-origin'" "$static/app.js" \
+    || fail "the map tiles don't send a referrer, which OpenStreetMap requires"
 
 for path in /photos-review /app.py /%2e%2e/photos-review; do
     status="$(get "$path")"
