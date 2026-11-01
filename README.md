@@ -1499,13 +1499,18 @@ carries a small `.export` file naming the repo and the commit it came from.
 - **Migrating from the old `sync` name.** An image before this change declared a
   service user called `sync`, which collided with Fedora's built-in `sync` account
   (UID 5), so the jobs ran as that account. On a server that has run such an image,
-  run this once after upgrading, then reboot (so `homelab-data-dirs.service` fixes
-  the directory owners):
+  do this once, after the upgraded image has booted. The `docs-sync` account is created
+  at boot, so the upgrade's reboot must come first:
 
   ```bash
+  getent passwd docs-sync
   sudo chown -R docs-sync:docs-sync /var/srv/data/Documents /var/lib/github-export \
       /var/lib/drive-sync /var/cache/drive-sync
+  sudo systemctl start homelab-drive-sync.service
   ```
+
+  Until the `chown` runs, the syncs fail on the files the old account owns. They retry
+  on their own, so nothing is lost.
 - **Alerts.** `homelab-health` raises a high alert if no export has succeeded
   for 26 hours. The check only runs once the timer is enabled, and a failed run
   also shows up as a failed unit.
