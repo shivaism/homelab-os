@@ -7,7 +7,7 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-index="$repo/rootfs/usr/libexec/homelab/photos-index"
+index="$repo/rootfs/usr/bin/photos-index"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

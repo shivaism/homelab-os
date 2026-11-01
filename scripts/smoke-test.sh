@@ -220,7 +220,7 @@ check "router backup" bash -n /usr/libexec/homelab/router-backup
 check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
 check "drive changes" bash -n /usr/libexec/homelab/drive-changes
-check "photo index" test -x /usr/libexec/homelab/photos-index
+check "photo index" test -x /usr/bin/photos-index
 check "inotify" command -v inotifywait
 check "rsync" command -v rsync
 

@@ -33,7 +33,7 @@ updates.
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
 | `rootfs/usr/bin/photos-ingest` | Files dated photos from `Scratch/Photos/Inbox/` into the archive and `Scratch/Photos/Outbox/` |
-| `rootfs/usr/libexec/homelab/photos-index` | Indexes the existing archive into the ingest manifest, and lists duplicates. Run once before the first ingest |
+| `rootfs/usr/bin/photos-index` | Indexes the existing archive into the ingest manifest, and lists duplicates. Run once before the first ingest |
 | `rootfs/usr/bin/photos-review` | Web page for dating inbox photos and videos, and writing their EXIF |
 | `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/` |
