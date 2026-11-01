@@ -34,7 +34,6 @@ you run a command, and never copy them into this repo.
 |---|---|---|
 | `*.internal` | The router, for every client | The server (`<server-address>`) |
 | `*.shiva.co` | The router, for every client | The server (`<server-address>`) |
-| `backup.shiva.co` | The router, forwarded upstream | The Oracle VM (`<oracle-address>`) |
 | `gateway.shiva.co` | The router, forwarded upstream | `<home-wan-address>`, kept current by DDNS |
 | `vpn.shiva.co` | The router, forwarded upstream (CNAME to `gateway`) | `<home-wan-address>` |
 | Any other public name | Cloudflare, through the router's upstream | Whatever the Cloudflare zone says |
@@ -47,7 +46,7 @@ The router's `dnsmasq` rules, in order of precedence:
 1. `local='/internal/'` keeps `.internal` queries on the router, so they're never forwarded.
 2. `address='/internal/<server-address>'` answers every `.internal` name with the server.
 3. `address='/shiva.co/<server-address>'` answers every `shiva.co` name with the server.
-4. `server='/backup.shiva.co/...'`, and the same for `vpn` and `gateway`, forward those names
+4. `server='/vpn.shiva.co/...'` and `server='/gateway.shiva.co/...'` forward those names
    upstream. Verified on the router: these answers beat the `shiva.co` rule, so the public names
    resolve correctly.
 
@@ -94,15 +93,15 @@ From a home device, after a DHCP renewal or a DNS cache flush:
 
 ```bash
 dig +short vault.internal
-dig +short backup.shiva.co
+dig +short vpn.shiva.co
 ```
 
-Expected: the server's address, then the Oracle VM's address.
+Expected: the server's address, then the home connection's public address.
 
 On the router (OpenWrt has `nslookup`, not `dig`):
 
 ```bash
-nslookup backup.shiva.co 127.0.0.1
+nslookup vpn.shiva.co 127.0.0.1
 nslookup vault.internal 127.0.0.1
 ```
 

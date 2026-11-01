@@ -1401,22 +1401,21 @@ each of its addresses.
    in this host file, not in the repo.
 2. **Point the internal names at the server.** On the router, answer the whole `shiva.co` and
    `internal` domains with the server's home-network address. Then forward the few public names
-   to a public resolver, so they still reach the Oracle VM and the VPN gateway:
+   to the router's upstream resolver, so they still reach the VPN gateway's public address:
    ```bash
    uci add_list dhcp.@dnsmasq[0].address='/internal/<home-server-address>'
-   uci add_list dhcp.@dnsmasq[0].server='/backup.shiva.co/1.1.1.1'
-   uci add_list dhcp.@dnsmasq[0].server='/vpn.shiva.co/1.1.1.1'
-   uci add_list dhcp.@dnsmasq[0].server='/gateway.shiva.co/1.1.1.1'
+   uci add_list dhcp.@dnsmasq[0].server='/vpn.shiva.co/127.0.0.1#5453'
+   uci add_list dhcp.@dnsmasq[0].server='/gateway.shiva.co/127.0.0.1#5453'
    uci commit dhcp && /etc/init.d/dnsmasq restart
    ```
    Replace `<home-server-address>` with the server's address on the home network. The
    `shiva.co` line from earlier setups should already be there, with the same address. Check that
-   with `uci show dhcp` before restarting, and add it only if it's missing. Public names go on the `server` list, one line each. New internal
-   services need no router change. Public names do: add a `server` line for each new public name.
+   with `uci show dhcp` before restarting, and add it only if it's missing. Public names go on
+   the `server` list, one line each. New internal services need no router change. Public names do: add a `server` line for each new public name.
    Then check that the public names still resolve to public addresses:
-   `dig +short backup.shiva.co @<router-address>` should print the Oracle VM's address. If it
-   prints the home address, dnsmasq is giving the whole-domain answer precedence over the
-   `server` lines, and the public names need their own `address` lines instead.
+   `dig +short vpn.shiva.co @<router-address>` should print the home connection's public address.
+   If it prints the server's address, dnsmasq is giving the whole-domain answer precedence over
+   the `server` lines, and the public names need their own `address` lines instead.
 3. **Trust Caddy's root certificate.** Copy it from the server:
    ```bash
    sudo cp /var/srv/data/Apps/caddy/data/caddy/pki/authorities/local/root.crt /tmp/caddy-root.crt && sudo chown shiva /tmp/caddy-root.crt
