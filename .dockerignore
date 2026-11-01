@@ -1,0 +1,10 @@
+# Nothing the image build needs except rootfs/ and the Containerfile itself. Keeps
+# the build context small, and keeps repo docs and git history out of it.
+.git
+.ruff_cache
+.claude
+.github
+docs
+scripts
+README.md
+RUNBOOKS.md

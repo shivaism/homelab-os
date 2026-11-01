@@ -12,7 +12,8 @@ on:
       - "**.md"
   # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC). It publishes only
   # when the image contents changed, so the server reboots only when there's
-  # something new. The server upgrades two hours later (see schedule.conf).
+  # something new. The server upgrades two hours later; the schedule is in
+  # rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer.
   schedule:
     - cron: "0 17 * * 3"
   workflow_dispatch:
@@ -48,6 +49,14 @@ jobs:
           {
             echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-os"
             echo "SHORT_SHA=${GITHUB_SHA::7}"
+            # A weekly rebuild of the same commit picks up new Fedora packages, so it
+            # produces different bytes under the same SHORT_SHA. Its tag carries the
+            # date, so :sha-<short> keeps meaning the image that commit published.
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              echo "VERSION_TAG=sha-${GITHUB_SHA::7}-$(date -u +%Y%m%d)"
+            else
+              echo "VERSION_TAG=sha-${GITHUB_SHA::7}"
+            fi
           } >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
@@ -55,7 +64,9 @@ jobs:
 
       - name: Build image locally
         # Build into the local Docker daemon only. Nothing is pushed until the
-        # contents are compared with the published image below.
+        # contents are compared with the published image below. The layer cache
+        # saves reinstalling unchanged packages; dnf still resolves the latest
+        # versions, so what lands in the image, and the fingerprint, is unaffected.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -63,6 +74,8 @@ jobs:
           load: true
           push: false
           tags: homelab-os:candidate
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Smoke test
         # A failing check fails the job before anything is published, so a broken
@@ -76,9 +89,13 @@ jobs:
 
       - name: Fingerprint image contents
         # The per-file list is kept as an artifact, so two builds can be diffed
-        # if their fingerprints differ unexpectedly.
+        # if their fingerprints differ unexpectedly. The image's own /etc/hostname
+        # is added here, from the checkout: inside the fingerprint container the
+        # file is masked by Docker's injected hostname, so the script can't see it.
         run: |
           scripts/image-fingerprint.sh --list homelab-os:candidate > "$RUNNER_TEMP/fingerprint-files.txt"
+          printf 'hostname-file %s\n' "$(sha256sum rootfs/etc/hostname | cut -d' ' -f1)" \
+            >> "$RUNNER_TEMP/fingerprint-files.txt"
           echo "FINGERPRINT=$(sha256sum "$RUNNER_TEMP/fingerprint-files.txt" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
       - name: Upload fingerprint file list
@@ -175,14 +192,14 @@ jobs:
           # Add the fingerprint as a label. The label is metadata, so the layers
           # and contents stay the same as the image that was fingerprinted.
           printf 'FROM homelab-os:candidate\nLABEL org.homelab.image-fingerprint=%s\n' "$FINGERPRINT" \
-            | docker build -t "$IMAGE:sha-$SHORT_SHA" -
+            | docker build -t "$IMAGE:$VERSION_TAG" -
           # Push the commit tag first. :stable isn't moved until this image is signed,
           # so a failed signature never leaves an unsigned image as :stable.
-          push_output="$(docker push "$IMAGE:sha-$SHORT_SHA" 2>&1)"
+          push_output="$(docker push "$IMAGE:$VERSION_TAG" 2>&1)"
           echo "$push_output"
           # The registry is the source of truth for the digest. Parsing the push
           # output is the fallback, in case the inspect form changes.
-          digest="$(docker buildx imagetools inspect "$IMAGE:sha-$SHORT_SHA" \
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION_TAG" \
             --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
           case "$digest" in
             sha256:*) ;;
@@ -198,7 +215,7 @@ jobs:
           cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
           echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
           # Same image, same digest, so this tag points at the signed content.
-          docker tag "$IMAGE:sha-$SHORT_SHA" "$IMAGE:stable"
+          docker tag "$IMAGE:$VERSION_TAG" "$IMAGE:stable"
           docker push "$IMAGE:stable"
           stable_digest="$(docker buildx imagetools inspect "$IMAGE:stable" \
             --format '{{.Manifest.Digest}}' 2>/dev/null || true)"

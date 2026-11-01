@@ -56,8 +56,11 @@ check_units() {
         /etc/systemd/system/homelab-restic-backup.timer \
         /etc/systemd/system/homelab-restic-check.service \
         /etc/systemd/system/homelab-restic-check.timer \
+        /etc/systemd/system/homelab-vaultwarden-dump.service \
+        /etc/systemd/system/homelab-vaultwarden-dump.timer \
         /etc/systemd/system/homelab-router-backup.service \
         /etc/systemd/system/homelab-router-backup.timer \
+        /etc/systemd/system/bootc-fetch-apply-updates.timer \
         /etc/systemd/system/homelab-drive-sync.service \
         /etc/systemd/system/homelab-drive-sync.timer \
         /etc/systemd/system/homelab-drive-watch.service \
