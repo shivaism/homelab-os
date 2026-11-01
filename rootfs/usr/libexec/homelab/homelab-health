@@ -140,7 +140,7 @@ check_exports() {
 # The certificate Caddy serves on 443. Reading it over the network also catches a
 # failed renewal, since the old certificate eventually expires.
 check_cert() {
-    local host cert end
+    local host cert root end
     host="$(cat /usr/share/homelab/health/cert-host)"
     cert="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null)"
     if ! printf '%s\n' "$cert" | openssl x509 -noout >/dev/null 2>&1; then
@@ -148,10 +148,17 @@ check_cert() {
         note "certificate $host: unreadable"
         return
     fi
-    end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | cut -d= -f2)"
-    note "certificate $host: expires $end"
-    if ! printf '%s\n' "$cert" | openssl x509 -noout -checkend $((14 * 86400)) >/dev/null; then
-        raise cert-expiry high "The certificate for $host expires within 14 days ($end)"
+    # Caddy renews the site certificate every few hours, so its expiry says nothing useful. The
+    # root certificate is the one that can expire, and it lasts years.
+    root=/var/srv/data/Apps/caddy/data/caddy/pki/authorities/local/root.crt
+    if [ ! -r "$root" ]; then
+        raise cert-root-missing high "Caddy's root certificate is missing at $root"
+        return
+    fi
+    end="$(openssl x509 -in "$root" -noout -enddate | cut -d= -f2)"
+    note "Caddy root certificate: expires $end"
+    if ! openssl x509 -in "$root" -noout -checkend $((14 * 86400)) >/dev/null; then
+        raise cert-expiry high "Caddy's root certificate expires within 14 days ($end)"
     fi
 }
 

@@ -1,37 +1,30 @@
-# Caddy for the homelab. Certificates come from Let's Encrypt, using a DNS challenge
-# on Cloudflare, so the names don't need to be reachable from the internet.
+# Caddy for the homelab. Each home service answers under a .internal name and a shiva.co name.
+# Certificates come from Caddy's own certificate authority, so no public DNS challenge is needed.
+# Each device that uses these names trusts Caddy's root certificate once (see the README, "Caddy").
 #
-# One wildcard certificate covers *.shiva.co. Names don't appear in certificate
-# transparency logs, because each subdomain reuses that certificate.
+# Public names are not served here. They point to the Oracle VM, which runs its own proxy.
+#
+# The router and access point addresses come from /var/lib/homelab/config/caddy.env, which
+# the image doesn't contain. Without it, the defaults point at loopback, so those two sites
+# fail with a 502 but Caddy still starts.
 
-# Global options. The email is the Let's Encrypt account contact, so certificate
-# expiry notices reach the homelab mailbox.
 {
-	email <backup-account-email>
+	# Issue every certificate from Caddy's own authority, not from Let's Encrypt.
+	local_certs
 }
 
-# Defines the (home_networks) snippet: the networks allowed to reach VPN-only sites.
+# Defines the (home_networks) snippet: the networks allowed to reach internal sites.
 # It's host-specific, so it lives in /var/lib/homelab/config, not in this repo. Until it's set,
 # only loopback is allowed.
 import /etc/caddy/allowed.caddyfile
 
-# The Cloudflare token, read from a file the root prepare service writes into a
-# RAM-backed directory. It's never stored in this image or in an environment variable.
-(cloudflare_dns) {
-	tls {
-		dns cloudflare {file./run/secrets/cloudflare_token}
-	}
-}
-
-# Anything else under shiva.co gets the same certificate, and a 404.
-*.shiva.co {
-	import cloudflare_dns
+# Anything else under .internal gets a 404.
+*.internal {
 	respond 404
 }
 
 # VPN-only: Vaultwarden at 127.0.0.1:8000.
-vault.shiva.co {
-	import cloudflare_dns
+vault.internal, vault.shiva.co {
 	import home_networks
 	handle @home {
 		reverse_proxy 127.0.0.1:8000
@@ -40,8 +33,7 @@ vault.shiva.co {
 }
 
 # VPN-only: Homepage at 127.0.0.1:3001.
-home.shiva.co {
-	import cloudflare_dns
+home.internal, home.shiva.co {
 	import home_networks
 	handle @home {
 		reverse_proxy 127.0.0.1:3001
@@ -50,12 +42,12 @@ home.shiva.co {
 }
 
 # VPN and home network only: the router's admin page, on its homelab address. Its
-# certificate is self-signed, so Caddy doesn't verify it on this hop.
-router.shiva.co {
-	import cloudflare_dns
+# certificate is self-signed, so Caddy doesn't verify it on this hop. The name isn't
+# "router.internal", because the router already answers that name for each of its addresses.
+router-admin.internal, router.shiva.co {
 	import home_networks
 	handle @home {
-		reverse_proxy https://<router-address> {
+		reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1} {
 			transport http {
 				tls_insecure_skip_verify
 			}
@@ -65,9 +57,8 @@ router.shiva.co {
 }
 
 # VPN and home network only: Cockpit on this server. Cockpit only accepts requests from
-# the origins listed in cockpit.conf, so cockpit.shiva.co must be listed there.
-cockpit.shiva.co {
-	import cloudflare_dns
+# the origins listed in cockpit.conf, so cockpit.internal must be listed there.
+cockpit.internal, cockpit.shiva.co {
 	import home_networks
 	handle @home {
 		reverse_proxy https://127.0.0.1:9090 {
@@ -81,18 +72,16 @@ cockpit.shiva.co {
 
 # VPN and home network only: the Wi-Fi access point's admin page, on its main-VLAN
 # address, reached through the router's rule for the server. The AP serves plain HTTP.
-wifi.shiva.co {
-	import cloudflare_dns
+wifi.internal, wifi.shiva.co {
 	import home_networks
 	handle @home {
-		reverse_proxy http://<ap-address>:80
+		reverse_proxy http://{$AP_ADDRESS:127.0.0.1}:80
 	}
 	respond 403
 }
 
 # VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
-photos.shiva.co {
-	import cloudflare_dns
+photos.internal, photos.shiva.co {
 	import home_networks
 	handle @home {
 		reverse_proxy 127.0.0.1:8765

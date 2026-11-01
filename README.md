@@ -408,7 +408,7 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
 1. **Upload from the phone.** Run FolderSync on the phone. It uploads new photos
    and videos to `Scratch/Photos/Inbox/` over Samba, logged in as `foldersync`, then deletes
    each one from the phone after it uploads.
-2. **Date the new files.** Open the review page at `https://photos.shiva.co` from
+2. **Date the new files.** Open the review page at `https://photos.internal` from
    the home network or the VPN. It lists the files that need a date: WhatsApp, WeChat
    and any other file without a camera date. For each one, set the date, time and
    time zone offset, and optionally pin a location on the map. Save it. Camera
@@ -487,11 +487,11 @@ inbox.
   only the photo tree and the cache are writable. It parses files other people
   sent you, so it doesn't run as root.
 - **How to reach it.** It runs as the `photos-review` service on port 8765, and
-  it listens on loopback only. Caddy serves it at `https://photos.shiva.co`, and
+  it listens on loopback only. Caddy serves it at `https://photos.internal`, and
   Caddy's allow-list applies, the same as for Homepage and Vaultwarden. Nothing
   can reach port 8765 directly from the network.
 - **Hostnames.** The page answers requests to the server's IP addresses, its own
-  hostname, `localhost`, and `photos.shiva.co`. Caddy keeps the requested name in
+  hostname, `localhost`, and `photos.internal`. Caddy keeps the requested name in
   the Host header, so the name must be listed. It's set in the unit. Anything else
   gets a 403. This stops other websites from reaching the page through DNS rebinding.
 - **Configuration.** Set `PHOTOS_REVIEW_BIND` or `PHOTOS_REVIEW_HOSTS` in
@@ -1283,6 +1283,9 @@ isn't the backup.
 
 ## Services
 
+The network, DNS and routing layout is in [docs/network.md](docs/network.md). It uses placeholders for every address. The real values are in a private file outside the repo.
+
+
 ### Dynamic DNS
 
 The home connection has a dynamic public IP. The OpenWrt gateway router runs a
@@ -1353,81 +1356,96 @@ differ from the wildcard.
 
 ### Caddy
 
-Caddy is the reverse proxy for every web service. It runs as a rootless container,
-as the `caddy` user, using our own build with the Cloudflare DNS plugin. It
-gets one wildcard certificate for `*.shiva.co` through a Cloudflare DNS challenge,
-so names don't need to be reachable from the internet to get a certificate.
+Caddy is the reverse proxy for the home services. It runs as a rootless container, as the
+`caddy` user. Each service answers under two names: one under `.internal`, and one under
+`shiva.co`. Caddy issues the certificates from its own certificate authority, so no public
+DNS challenge is needed. Each device that uses these names trusts Caddy's root certificate
+once.
 
-| Name | Access | Upstream |
+| Names | Access | Upstream |
 |---|---|---|
-| `vault.shiva.co` | VPN and home network only | Vaultwarden, `127.0.0.1:8000` |
-| `home.shiva.co` | VPN and home network only | Homepage, `127.0.0.1:3001` |
-| `photos.shiva.co` | VPN and home network only | Photo review, `127.0.0.1:8765` |
+| `vault.internal`, `vault.shiva.co` | VPN and home network only | Vaultwarden, `127.0.0.1:8000` |
+| `home.internal`, `home.shiva.co` | VPN and home network only | Homepage, `127.0.0.1:3001` |
+| `photos.internal`, `photos.shiva.co` | VPN and home network only | Photo review, `127.0.0.1:8765` |
+| `cockpit.internal`, `cockpit.shiva.co` | VPN and home network only | Cockpit, `127.0.0.1:9090` |
+| `wifi.internal`, `wifi.shiva.co` | VPN and home network only | Access point admin, `AP_ADDRESS` in `caddy.env` |
+| `router-admin.internal`, `router.shiva.co` | VPN and home network only | Router admin |
 
-Other names under `shiva.co` get the certificate and a 404.
+Other names under `.internal` get a 404. Public names aren't served here: they point to the
+Oracle VM. `router.internal` isn't used, because the router already answers that name for
+each of its addresses.
 
 **Setup, once.**
 
-1. **Create a Cloudflare token.** In the Cloudflare dashboard, create an API token
-   with *Zone → DNS → Edit*, limited to the `shiva.co` zone only.
-2. **Encrypt the token on the server.** Read it from the terminal, so it doesn't
-   reach shell history:
-   ```bash
-   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=cloudflare_token - /var/lib/homelab/secrets/cloudflare_token.cred
-   unset TOKEN
-   ```
-3. **Set the allow-list.** Start the preparation service, which creates the
-   allow-list if it's missing, then add your networks:
+1. **Set the allow-list.** Start the preparation service, which creates the allow-list if
+   it's missing, then add your networks:
    ```bash
    sudo systemctl start homelab-caddy-creds.service
    sudo vi /var/lib/homelab/config/caddy-allowed.caddyfile
+   Then set the router and access point addresses, which the Caddyfile reads:
+   ```bash
+   sudo vi /var/lib/homelab/config/caddy.env
    ```
-   Until you add your networks, only loopback can reach the VPN-only sites. The
-   file looks like this, with your own ranges in place of the placeholders:
+   Add `ROUTER_ADDRESS=<router-address>` and `AP_ADDRESS=<ap-address>`, one per line. Without
+   them, the router-admin and access point sites return 502. The rest of the setup doesn't
+   depend on them. Restart Caddy after editing the file.
+   ```
+   Until you add your networks, only loopback can reach the sites. The file looks like this,
+   with your own ranges in place of the placeholders:
    ```
    (home_networks) {
    	@home remote_ip <main-vlan>/24 <vpn-subnet>/24
    }
    ```
-   List the main client VLAN and the VPN client subnet, and nothing else. Your
-   ranges live only in this host file, not in the repo.
-4. **Make the image public.** In GitHub, set the `caddy-cloudflare` package to
-   public, as with `homelab-os`, so the server can pull it without a login.
-5. **Set the DNS records.** The router's DDNS updater keeps the `gateway` A record
-   current, and a wildcard CNAME (`*`) points to it, so `code` needs no record of
-   its own. Keep both records DNS only, with the proxy off. See
-   [Dynamic DNS](#dynamic-dns). The wildcard also resolves `vault`, `home` and
-   `photos` publicly. The Caddy allow-list blocks them from outside, and step 6
-   keeps them internal for home and VPN clients. Don't add public records for
-   `vault`, `home` or `photos`. Those names should resolve only on your internal DNS,
-   which needs to be set up first (see below).
-6. **Internal DNS.** Point `vault.shiva.co`, `home.shiva.co` and `photos.shiva.co` to the server's
-   home-network address on your internal resolver. The VPN clients need this too,
-   so they can reach the names over the tunnel.
-7. **Forward the ports.** On your router, forward TCP 80 and 443 to the server.
-   Port 80 redirects to HTTPS, and certificates use DNS, so port 80 is only for
-   redirects.
-8. **Reboot.** The port setting and the user services start at boot.
+   List the main client VLAN and the VPN client subnet, and nothing else. Your ranges live only
+   in this host file, not in the repo.
+2. **Point the internal names at the server.** On the router, answer the whole `shiva.co` and
+   `internal` domains with the server's home-network address. Then forward the few public names
+   to a public resolver, so they still reach the Oracle VM and the VPN gateway:
+   ```bash
+   uci add_list dhcp.@dnsmasq[0].address='/internal/<home-server-address>'
+   uci add_list dhcp.@dnsmasq[0].server='/backup.shiva.co/1.1.1.1'
+   uci add_list dhcp.@dnsmasq[0].server='/vpn.shiva.co/1.1.1.1'
+   uci add_list dhcp.@dnsmasq[0].server='/gateway.shiva.co/1.1.1.1'
+   uci commit dhcp && /etc/init.d/dnsmasq restart
+   ```
+   Replace `<home-server-address>` with the server's address on the home network. The
+   `shiva.co` line from earlier setups should already be there, with the same address. Check that
+   with `uci show dhcp` before restarting, and add it only if it's missing. Public names go on the `server` list, one line each. New internal
+   services need no router change. Public names do: add a `server` line for each new public name.
+   Then check that the public names still resolve to public addresses:
+   `dig +short backup.shiva.co @<router-address>` should print the Oracle VM's address. If it
+   prints the home address, dnsmasq is giving the whole-domain answer precedence over the
+   `server` lines, and the public names need their own `address` lines instead.
+3. **Trust Caddy's root certificate.** Copy it from the server:
+   ```bash
+   sudo cp /var/srv/data/Apps/caddy/data/caddy/pki/authorities/local/root.crt /tmp/caddy-root.crt && sudo chown shiva /tmp/caddy-root.crt
+   scp homelab:/tmp/caddy-root.crt ~/caddy-root.crt && ssh homelab 'rm /tmp/caddy-root.crt'
+   ```
+   On the Mac, add it to the system keychain and mark it trusted:
+   ```bash
+   sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ~/caddy-root.crt
+   ```
+   On an iPhone, open the file as a profile, install it, then enable it under *Settings →
+   General → About → Certificate Trust Settings*. On Windows, import it into the *Trusted Root
+   Certification Authorities* store. Each device needs this once. Until it's done, browsers
+   show a certificate warning for `.internal` names.
+4. **No port forwarding is needed.** Internal names have no public records, so nothing on the
+   internet reaches the server through the router. VPN clients reach it through the tunnel.
 
 **Checking it.**
 
 ```bash
 sudo systemctl --user -M caddy@ status caddy.service
-curl -sI https://vault.shiva.co | head -n 1
-curl -sI https://photos.shiva.co | head -n 1
+curl -sI https://vault.internal | head -n 1
+curl -sI https://photos.internal | head -n 1
 ```
 
-From the home network or the VPN, `vault` and `home` should answer. From anywhere
-else they should return 403. Until the upstream services exist, the proxied names
-return 502, which is expected.
+From the home network or the VPN, `vault` and `home` should answer, after the root
+certificate is trusted. From anywhere else, the names don't resolve.
 
-**Where it lives.** The quadlet is in `/etc/containers/systemd/users/901/`, which
-is the directory for the `caddy` user's UID. The Caddyfile is in
-`/usr/share/homelab/caddy/`. The token and the allow-list are never in the image.
-
-**Updates.** The Caddy container tracks latest, and Podman's daily auto-update
-pulls each new build. A new image that fails to start rolls back to the previous
-one. Check Caddy after an update with the commands above.
+The Caddy image still includes the Cloudflare DNS plugin, and the token file from earlier
+setups is no longer used. Both can be removed in a later cleanup.
 
 ### GitHub project export
 

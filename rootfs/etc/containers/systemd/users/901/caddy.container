@@ -17,6 +17,7 @@ AutoUpdate=registry
 # Rootless bridge networking would hide it behind a NAT address.
 Network=host
 # No SELinux label option here: /usr is read-only, so it can't be relabelled.
+EnvironmentFile=/var/lib/homelab/config/caddy.env
 Volume=/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
 Volume=/var/lib/homelab/config/caddy-allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro,z
 Volume=/run/homelab-creds/caddy/cloudflare_token:/run/secrets/cloudflare_token:ro,z

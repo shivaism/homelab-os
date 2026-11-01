@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs as root before the rootless caddy user starts. Decrypts the Cloudflare token
 # into a RAM-backed directory the caddy user can read, and makes sure the allow-list
-# exists. Both are needed before Caddy starts.
+# and the address file exist. All are needed before Caddy starts.
 set -eu
 
 # The token: copied from the decrypted credential, readable only by caddy.
@@ -19,4 +19,10 @@ if [ ! -f /var/lib/homelab/config/caddy-allowed.caddyfile ]; then
 }
 EOF
     chmod 0644 /var/lib/homelab/config/caddy-allowed.caddyfile
+fi
+
+# The router and access point addresses, read by the Caddyfile. Created empty, so the
+# loopback defaults apply until the host sets them (see the README, "Caddy").
+if [ ! -f /var/lib/homelab/config/caddy.env ]; then
+    install -m 0644 /dev/null /var/lib/homelab/config/caddy.env
 fi
