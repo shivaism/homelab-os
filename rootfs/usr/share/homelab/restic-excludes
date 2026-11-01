@@ -1,1 +1,7 @@
 # Paths restic skips. One pattern per line. See the README, "Backups".
+
+# The live Vaultwarden database. Its consistent nightly copy is in dumps/, written
+# before this run, and that dump is what a restore should use. The live file can be
+# torn: a snapshot taken between writes may pair a database state with a WAL that
+# doesn't match it.
+vaultwarden/db.sqlite3*

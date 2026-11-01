@@ -18,8 +18,12 @@ if [ ! -f /var/lib/homelab/config/caddy-allowed.caddyfile ]; then
 	@home remote_ip 127.0.0.1/32
 }
 EOF
-    chmod 0644 /var/lib/homelab/config/caddy-allowed.caddyfile
 fi
+# The quadlet mounts this file with "z", which makes podman relabel it. A relabel by
+# the rootless caddy user needs the file owned by caddy, so set ownership and mode on
+# every boot, also covering a file a root editor left root-owned.
+chown caddy:caddy /var/lib/homelab/config/caddy-allowed.caddyfile
+chmod 0644 /var/lib/homelab/config/caddy-allowed.caddyfile
 
 # The router and access point addresses, read by the Caddyfile. Created empty, so the
 # loopback defaults apply until the host sets them (see the README, "Caddy").

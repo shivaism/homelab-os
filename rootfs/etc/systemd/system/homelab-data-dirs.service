@@ -12,10 +12,10 @@ RemainAfterExit=yes
 # install -d creates missing directories, and resets the owner and mode of
 # existing ones, so this is safe to run on every boot.
 ExecStart=/usr/bin/install -d -m 0755 /var/srv/data/Apps
-# The sync user owns documents, which the GitHub export and the Drive sync
-# write. The setgid bit (2) keeps new files in the sync group, whoever writes
+# The docs-sync user owns documents, which the GitHub export and the Drive sync
+# write. The setgid bit (2) keeps new files in the docs-sync group, whoever writes
 # them, so the admin account can manage them too.
-ExecStart=/usr/bin/install -d -m 2775 -o sync -g sync /var/srv/data/Documents /var/srv/data/Documents/Projects
+ExecStart=/usr/bin/install -d -m 2775 -o docs-sync -g docs-sync /var/srv/data/Documents /var/srv/data/Documents/Projects
 # Caddy's certificates and config, owned by its rootless user.
 ExecStart=/usr/bin/install -d -m 0750 -o caddy -g caddy /var/srv/data/Apps/caddy /var/srv/data/Apps/caddy/data /var/srv/data/Apps/caddy/config
 ExecStart=/usr/bin/install -d -m 0750 -o vaultwarden -g vaultwarden /var/srv/data/Apps/vaultwarden /var/srv/data/Apps/vaultwarden/dumps

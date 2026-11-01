@@ -12,8 +12,12 @@ Type=oneshot
 # exists, so a server without the setup doesn't get a failed unit every day.
 LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred
 ExecStart=/usr/libexec/homelab/github-export
-User=sync
-Group=sync
+# The other nightly oneshots set this explicitly. Without it, the default start
+# timeout (about 90 seconds) can kill a large export mid-run: some repos exported,
+# no last-success written, and a false "export stopped" alert the next day.
+TimeoutStartSec=30min
+User=docs-sync
+Group=docs-sync
 UMask=0002
 StateDirectory=github-export
 Environment=HOME=/var/lib/github-export

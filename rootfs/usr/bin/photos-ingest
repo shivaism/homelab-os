@@ -69,12 +69,22 @@ touch "$manifest" "$review"
 media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$'
 
 # Read the manifest once: original hash -> archived path, first entry wins. jq writes each
-# field followed by a NUL, so a path with a newline still reads back whole. A bad line stops
-# jq early, and the entries read before it are kept.
+# field followed by a NUL, so a path with a newline still reads back whole. Each line is
+# parsed on its own (fromjson?): a corrupt line used to stop jq and silently disable
+# duplicate detection for every file after it. Now a bad line loses only itself, and is
+# reported by the pass below. `.orig?` keeps a line that parses to a non-object from
+# raising an error and aborting the rest. The archived hash is kept too, so a deletion
+# can be checked against what the manifest recorded.
 declare -A copies=()
-while IFS= read -r -d '' orig && IFS= read -r -d '' rel; do
+declare -A archived_sha=()
+while IFS= read -r -d '' orig && IFS= read -r -d '' rel && IFS= read -r -d '' sha; do
     [ -n "${copies[$orig]+x}" ] || copies["$orig"]="$rel"
-done < <(jq -j 'select(.orig and .rel) | .orig, "\u0000", .rel, "\u0000"' "$manifest" 2>/dev/null || true)
+    archived_sha["$rel"]="$sha"
+done < <(jq -jR 'fromjson? // empty | select(.orig? and .rel?) | .orig, "\u0000", .rel, "\u0000", (.sha // ""), "\u0000"' \
+    "$manifest" 2>/dev/null || true)
+while IFS= read -r bad; do
+    log "skipping bad manifest line: ${bad:0:100}"
+done < <(jq -Rr 'fromjson? // . | select(type == "string")' "$manifest" 2>/dev/null || true)
 
 # Print the archived path of the file with this original hash, if the copy is
 # still on disk. A manifest line alone isn't enough.
@@ -84,10 +94,12 @@ existing_copy() {
 }
 
 # Print the original hash recorded for a reviewed file, if this exact content
-# was reviewed. Any change to the file gives a new hash, so it has no entry.
+# was reviewed. Any change to the file gives a new hash, so it has no entry. Each
+# line is parsed on its own, as with the manifest, so one bad line can't hide the
+# reviews behind it.
 reviewed_original() {
-    jq -rs --arg h "$1" 'map(select(.reviewed == $h) | .orig) | .[0] // empty' \
-        "$review" 2>/dev/null || true
+    jq -Rr --arg h "$1" 'fromjson? | select(.reviewed == $h) | .orig' \
+        "$review" 2>/dev/null | head -n1 || true
 }
 
 # Read the capture-date tags in one ExifTool call, as JSON. Dates come back
@@ -141,18 +153,30 @@ while IFS= read -r -d '' f; do
         :
     elif ! is_messenger "$lower" && [ -n "$(folder_from "$meta")" ]; then
         orig="$sha"
+    elif [ -n "${copies[$sha]+x}" ]; then
+        # A messenger file forwarded again: the same bytes were reviewed and archived
+        # before, so this as-arrived hash is the recorded original. No new review is
+        # needed; the duplicate check below removes it.
+        orig="$sha"
     else
         log "needs a date (open photos-review): $name"
         held=$((held + 1))
         continue
     fi
 
-    # Already archived: the inbox copy is redundant.
+    # Already archived: the inbox copy is redundant — but only if the archived file is
+    # still the content the manifest recorded. An in-place edit under the same name
+    # (the Photos share is writable over Samba) would otherwise make the deletion
+    # lose the only good copy.
     if rel="$(existing_copy "$orig")" && [ -n "$rel" ]; then
-        log "duplicate, removing from inbox: $name (already at $rel)"
-        run rm -f -- "$f"
-        dupes=$((dupes + 1))
-        continue
+        recorded="${archived_sha[$rel]-}"
+        if [ -n "$recorded" ] && [ "$recorded" = "$(sha256sum < "$root/$rel" | cut -d' ' -f1)" ]; then
+            log "duplicate, removing from inbox: $name (already at $rel)"
+            run rm -f -- "$f"
+            dupes=$((dupes + 1))
+            continue
+        fi
+        log "the archived copy at $rel no longer matches the manifest; keeping the inbox copy"
     fi
 
     rel_dir="$(folder_from "$meta")"

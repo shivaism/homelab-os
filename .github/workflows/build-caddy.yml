@@ -43,6 +43,14 @@ jobs:
           {
             echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/caddy-cloudflare"
             echo "SHORT_SHA=${GITHUB_SHA::7}"
+            # As with the OS image: a weekly rebuild of the same commit can produce
+            # different bytes (a new Caddy or plugin release), so its tag carries
+            # the date and :sha-<short> keeps meaning what that commit published.
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              echo "VERSION_TAG=sha-${GITHUB_SHA::7}-$(date -u +%Y%m%d)"
+            else
+              echo "VERSION_TAG=sha-${GITHUB_SHA::7}"
+            fi
           } >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
@@ -96,15 +104,17 @@ jobs:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
-          docker tag caddy-cloudflare:candidate "$IMAGE:latest"
-          docker tag caddy-cloudflare:candidate "$IMAGE:sha-$SHORT_SHA"
-          # Sign the pushed digest, not the tag. The private key is a GitHub secret.
-          # Its public half is in the image, so servers can check the signature.
-          push_output="$(docker push "$IMAGE:latest" 2>&1)"
+          docker tag caddy-cloudflare:candidate "$IMAGE:$VERSION_TAG"
+          # Push the commit tag first and read the digest from the registry, so the
+          # signing covers exactly what was pushed. :latest isn't moved until the
+          # image is signed, the same order the OS build uses: a failed signature
+          # never leaves an unsigned image as :latest, which policy.json would then
+          # reject and caddy auto-updates would fail on until the next run.
+          push_output="$(docker push "$IMAGE:$VERSION_TAG" 2>&1)"
           echo "$push_output"
           # The registry is the source of truth for the digest. Parsing the push
           # output is the fallback, in case the inspect form changes.
-          digest="$(docker buildx imagetools inspect "$IMAGE:latest" \
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION_TAG" \
             --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
           case "$digest" in
             sha256:*) ;;
@@ -114,6 +124,10 @@ jobs:
               echo "could not read the pushed digest; not signing" >&2
               exit 1
           fi
-          docker push "$IMAGE:sha-$SHORT_SHA"
+          # Sign the pushed digest, not the tag. The private key is a GitHub secret.
+          # Its public half is in the image, so servers can check the signature.
           cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
           echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
+          # Same image, same digest, so this tag points at the signed content.
+          docker tag caddy-cloudflare:candidate "$IMAGE:latest"
+          docker push "$IMAGE:latest"

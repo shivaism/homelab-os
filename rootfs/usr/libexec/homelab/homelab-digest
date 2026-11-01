@@ -8,4 +8,4 @@ if [ -r "$status" ]; then
 else
     body="No health data yet. Check that homelab-health.timer is running."
 fi
-exec /usr/libexec/homelab/homelab-notify default "Homelab daily status" "$body"
+exec /usr/libexec/homelab/homelab-notify default "Homelab weekly status" "$body"

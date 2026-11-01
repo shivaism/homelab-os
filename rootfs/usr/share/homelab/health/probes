@@ -1,2 +1,3 @@
-# Local endpoints to check, as "name URL". An alert fires on the first failed hourly check.
+# Local endpoints to check, as "name URL". One failure may be a blip, so an alert fires
+# after three consecutive failed hourly checks.
 caddy-admin http://127.0.0.1:2019/config/

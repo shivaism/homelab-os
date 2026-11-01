@@ -27,8 +27,10 @@ if ! gh run download "$run_id" --repo "$repo" -n "fingerprint-files-${sha:0:7}" 
     exit 0
 fi
 
-# Package lines are the ones without a file hash.
-packages() { grep -v '^[0-9a-f]\{64\}  ' "$1" | sort; }
+# Package lines are the ones rpm -qa printed: name-release, then the package's
+# 32-hex SIGMD5. Everything else in the list — file hashes, symlink targets, file
+# modes, the hostname-file line — is image content, not a package.
+packages() { grep -E '^[^ ]+ [0-9a-f]{32}$' "$1" | sort; }
 
 changes="$(diff <(packages "$dir/fingerprint-files.txt") <(packages "$current") || true)"
 if [ -z "$changes" ]; then

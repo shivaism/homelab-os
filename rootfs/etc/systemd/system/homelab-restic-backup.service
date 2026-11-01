@@ -11,7 +11,6 @@ Type=oneshot
 LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred
 LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred
 CacheDirectory=restic
-CacheDirectory=restic
 CacheDirectoryMode=0700
 ExecStart=/usr/libexec/homelab/restic-backup backup
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
@@ -20,3 +19,28 @@ ExecStartPost=+/usr/libexec/homelab/backup-succeeded restic
 TimeoutStartSec=90min
 Nice=10
 IOSchedulingClass=idle
+
+# Sandboxing. Everything read (the data, the secrets) is readable, since ProtectSystem
+# only takes write access away; writes go to the cache directory and to the backup
+# record the post step makes as root. Network is needed for Google Drive. The one
+# capability kept is read-bypass, so files that aren't readable by "other" — private
+# files of the service users — are still backed up.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab-health
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

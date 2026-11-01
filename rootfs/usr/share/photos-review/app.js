@@ -12,20 +12,28 @@
     set(key, value) { try { localStorage.setItem(key, value); } catch { /* ignore */ } },
   };
 
-  // Map: one shared map for whichever file is selected.
-  const map = L.map('map').setView([0, 0], 2);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    // OpenStreetMap blocks tile requests with no referrer. The page's own policy is
-    // same-origin, so the tiles need this one to send the page's origin.
-    referrerPolicy: 'strict-origin-when-cross-origin',
-    attribution: '&copy; OpenStreetMap contributors',
-  }).addTo(map);
-  map.on('click', (e) => setLocation(e.latlng.lat, e.latlng.lng));
+  // Map: one shared map for whichever file is selected. Leaflet comes from a CDN,
+  // so if it fails to load — an offline VPN, a blocked CDN — the rest of the page
+  // must still work: only the map is lost.
+  let map = null;
+  try {
+    map = L.map('map').setView([0, 0], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      // OpenStreetMap blocks tile requests with no referrer. The page's own policy is
+      // same-origin, so the tiles need this one to send the page's origin.
+      referrerPolicy: 'strict-origin-when-cross-origin',
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+    map.on('click', (e) => setLocation(e.latlng.lat, e.latlng.lng));
+  } catch {
+    // No Leaflet: the map stays dark and setLocation is a no-op below.
+  }
 
   function setLocation(lat, lon) {
     $('lat').value = lat.toFixed(6);
     $('lon').value = lon.toFixed(6);
+    if (!map) return;
     if (marker) marker.setLatLng([lat, lon]);
     else marker = L.marker([lat, lon]).addTo(map);
   }
@@ -213,7 +221,7 @@
     const lat = Number($('lat').value), lon = Number($('lon').value);
     if ($('lat').value && $('lon').value && !Number.isNaN(lat) && !Number.isNaN(lon)) {
       setLocation(lat, lon);
-      map.setView([lat, lon], 13);
+      if (map) map.setView([lat, lon], 13);
     }
   }
 

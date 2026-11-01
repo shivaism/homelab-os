@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     runs-on: ubuntu-26.04
@@ -34,14 +38,16 @@ jobs:
             | tar -xzf - -C "$RUNNER_TEMP" actionlint
 
       - name: shellcheck
-        # Every shell script in the repo, by path.
-        run: >-
-          shellcheck
-          scripts/*.sh
-          rootfs/usr/libexec/homelab/*
-          rootfs/usr/bin/photos-ingest
-          rootfs/etc/greenboot/check/required.d/*
-          rootfs/etc/greenboot/red.d/*
+        # Every shell script in the repo. The .sh files come from git's file list,
+        # so a new script directory is covered automatically; the extensionless
+        # scripts live in these known places. photos-review and photos-index are
+        # Python, and would be rejected here, so they are not included.
+        run: |
+          git ls-files '*.sh' | xargs shellcheck \
+            rootfs/usr/libexec/homelab/* \
+            rootfs/usr/bin/photos-ingest \
+            rootfs/etc/greenboot/check/required.d/* \
+            rootfs/etc/greenboot/red.d/*
 
       - name: Photo intake rules
         # Runs photos-ingest on a temporary inbox and checks where each file ends up.
@@ -72,7 +78,8 @@ jobs:
           "$RUNNER_TEMP/actionlint"
 
       - name: ruff
-        # Newest ruff; findings it reports are style-level, not release gates.
+        # Pinned, so a new ruff release with new rules can't fail main without a
+        # repo change. Findings do fail the job: this is a gate.
         run: |
-          pip install ruff
-          ruff check rootfs/usr/bin/photos-review
+          pip install ruff==0.17.1
+          ruff check rootfs/usr/bin/photos-review rootfs/usr/bin/photos-index

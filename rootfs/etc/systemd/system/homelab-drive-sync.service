@@ -6,16 +6,19 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=sync
-Group=sync
+User=docs-sync
+Group=docs-sync
 UMask=0002
 # Decrypted by root with the host key. The rclone config holds the Google token for the
 # personal account, and it's separate from the restic one, so each can be revoked alone.
 LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
-# Bisync keeps its state here, and the first run is a resync (see the README).
+# Bisync keeps its state here, and the first run is a resync (see the README). The
+# state directory also holds the watcher's decrypted config copy and access token,
+# so it is private like the cache.
 CacheDirectory=drive-sync
 CacheDirectoryMode=0700
 StateDirectory=drive-sync
+StateDirectoryMode=0700
 Environment=HOME=/var/lib/drive-sync
 # The change position is saved before the listing, and kept once the run succeeds (see
 # drive-changes). Edits made during the run are then picked up by the next check.

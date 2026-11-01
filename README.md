@@ -11,7 +11,10 @@ updates.
 - Image: `ghcr.io/shivaism/homelab-os`
 - Tags: `:stable` (what the server tracks) and `:sha-<short>` (one per published
   build, for pinning or rolling back). A commit that doesn't change the image
-  isn't published, so it has no `:sha-` tag.
+  isn't published, so it has no `:sha-` tag. The weekly rebuild publishes under
+  `:sha-<short>-<date>` instead: it rebuilds the same commit with newer Fedora
+  packages, so its bytes differ, and `:sha-<short>` keeps meaning what that commit
+  published.
 
 ## Repository layout
 
@@ -37,7 +40,7 @@ updates.
 | `rootfs/usr/bin/photos-review` | Web page for dating inbox photos and videos, and writing their EXIF |
 | `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/` |
-| `rootfs/etc/systemd/system/github-export.service` | The export job, run as the `sync` user |
+| `rootfs/etc/systemd/system/github-export.service` | The export job, run as the `docs-sync` user |
 | `rootfs/etc/systemd/system/github-export.timer` | Runs the export every day at 03:40 |
 
 ## Image contents
@@ -67,9 +70,6 @@ private, so keep the sudo password strong. To close it later, bind Cockpit to
 localhost and reach it through `ssh -L 9090:localhost:9090`, or remove it.
 
 ## Storage
-
-> **Status: partly planned.** The data disk mount and the directory unit are in
-> the repo. The secrets tmpfiles rules and the backup and sync jobs aren't yet.
 
 Data falls into three areas, by where it lives and how it's protected.
 
@@ -111,9 +111,12 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
   snapshots go to the Backup Account.
   - A change made on the server syncs shortly after the last save. A watcher
     starts a sync a few seconds after activity stops. Changes made in Drive are
-    picked up by a timer every 15 minutes, since the server can't see them
+    picked up by a check that runs once a minute, since the server can't see them
     directly.
-  - Syncs don't overlap. A lock file makes a second run wait for the first.
+  - Syncs don't overlap. systemd skips a start while a sync is already running,
+    so a request that lands during a run is dropped rather than queued. The change
+    isn't lost: a Drive-side one is picked up by the next check, a local one by the
+    hourly backstop or your next edit.
   - `Projects/` is excluded from the watcher. It's exported on its own
     schedule, so it wouldn't trigger a sync.
 - **`Projects`** holds plain-file checkouts of each GitHub repo. It's exported
@@ -165,15 +168,14 @@ profile uses the same account, with the remote folder `Photos/Outbox`.
 ### Drive sync
 
 `Documents/` syncs both ways with the personal Google Drive (Main Account), using rclone
-bisync. The sync runs as the `sync` user and has three parts:
+bisync. The sync runs as the `docs-sync` user and has three parts:
 
 - `homelab-drive-changes.timer` checks Drive once a minute for changes made in Drive or the
   mobile app. It asks for a sync only when something changed, through `homelab-drive-sync.path`.
   A quiet Drive costs one small request a minute, and a token refresh about once an hour. The
-  check reads Drive and never writes to it. The sync saves the change position as it starts,
-  so edits made during a run are picked up by the next check. The sync's own uploads and
-  downloads also count as changes, so a run that moved files is followed by one run that finds
-  nothing to move.
+  check reads Drive and never writes to it. The sync saves the change position as it starts and
+  keeps it once the run succeeds, so edits made during a run are picked up by the next check,
+  and the run's own uploads and downloads don't start another one.
 - `homelab-drive-sync.timer` runs the sync every hour, as a backstop for a check that failed.
   Each sync lists the whole Drive. With `--fast-list` that takes about 13 seconds on the
   current Drive; without it, it took about two and a half minutes.
@@ -182,8 +184,9 @@ bisync. The sync runs as the `sync` user and has three parts:
   ignored, since it's usually the sync's own download. So a local edit made during a sync waits
   for your next edit, or for the hourly backstop timer.
 - `drive-sync` is the script that runs bisync. A failed run stops early rather than
-  deleting anything: `--max-delete 20` aborts a run that would delete more than 20% of the
-  files.
+  deleting anything: `--max-delete 20` aborts a run that would delete more than 20 files.
+  It's a file count, not a percentage, so moving a large folder looks like deletions and
+  aborts too — raise the number deliberately before moving a big tree.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
 stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
@@ -267,9 +270,9 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
-**Status.** The Vaultwarden dump and the restic job are in the image. Restic isn't running
-until the repository is set up (see [Setting up restic](#setting-up-restic)), and the
-router backup job isn't built yet.
+**Status.** The backup jobs are in the image. Restic isn't running until the repository is
+set up (see [Setting up restic](#setting-up-restic)), and the router backups need the
+router key on the devices (see [Router key](#router-key)).
 
 Restic runs nightly and backs up three paths:
 
@@ -285,13 +288,15 @@ restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
 - **`/var/lib/homelab/`** holds the secrets, alerting settings, and host config, and
   it's backed up in full.
 - **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
-  per line. It lives in `rootfs/usr/share/homelab/` in the repo.
+  per line. It lives in `rootfs/usr/share/homelab/` in the repo. It skips the live
+  Vaultwarden database (`vaultwarden/db.sqlite3*`): a live copy can be torn, and the
+  consistent nightly dump in `Apps/vaultwarden/dumps/` is what a restore should use.
 
 **Router backups.** `homelab-router-backup.timer` runs at 01:45, before restic. For the router
 and the access point (`router` and `wifi` in root's SSH config, using the router key), it
 saves each device's `sysupgrade -b` archive, the release and board details, and the list of
 packages the user chose. Snapshots go to `/var/lib/homelab/backups/routers/<alias>/<stamp>`,
-the newest 14 are kept locally, and restic covers the rest. The archives hold the settings,
+the newest 7 are kept locally, and restic covers the rest. The archives hold the settings,
 the keys and the Wi-Fi and VPN secrets, so they stay encrypted in the restic repository.
 The image rebuild script, which turns a snapshot into a flashable image, is not written yet.
 
@@ -323,6 +328,14 @@ weekly.
 
 Because documents are in restic, a file deleted in Drive or on the server can be
 restored from an earlier snapshot, even after Drive's trash is emptied.
+
+#### Offsite copy to the Oracle VM
+
+The homelab copies its restic repository to the Oracle VM over SFTP. That makes a
+third copy of the repository, alongside the Backup Account's Drive copy and the
+external-drive copy. The copy is run by hand: there is no unit or timer for it in
+the image, and it has no entry in `/usr/share/homelab/health/expected-backups`, so
+`homelab-health` doesn't monitor it yet.
 
 #### Setting up restic
 
@@ -565,7 +578,7 @@ Test a restore into a scratch directory every few months, including
 ## Monitoring and alerts
 
 Every alert goes through `homelab-notify`, which writes to the journal, sends to ntfy,
-and for urgent and high alerts also sends email. Priorities map to the phone's
+and for urgent, high and default alerts also sends email. Priorities map to the phone's
 notification levels.
 
 | Alert | Priority | Source |
@@ -603,8 +616,8 @@ runs in a row before its alert, since one failed probe may be a blip.
 3. Test it: `sudo systemctl start homelab-health.service`, then check the journal
    with `journalctl -t homelab-notify`.
 
-**Email alerts (Gmail):** urgent and high alerts are also emailed, through Gmail's
-SMTP server. Gmail needs an app password, which requires 2-Step Verification on the
+**Email alerts (Gmail):** urgent, high and default alerts are also emailed, through
+Gmail's SMTP server. Gmail needs an app password, which requires 2-Step Verification on the
 account.
 
 1. Create an app password at `https://myaccount.google.com/apppasswords`. Give it a
@@ -774,7 +787,7 @@ sudo podman pull docker.io/library/alpine:latest
 ```
 
 The first should succeed. The second should fail with a policy error, because
-Docker Hub images aren't in the policy. Then remove the test image:
+`docker.io/library/alpine` isn't in the policy. Then remove the test image:
 `sudo podman rmi docker.io/library/alpine:latest`. If the first pull fails, don't
 go on: the policy or the key is wrong, so fix it before upgrading. See
 [Image signing](#image-signing).
@@ -799,7 +812,8 @@ Authorized keys live in the repo at
 The server reads that file directly, so a key only works once its change is in
 an image the server has booted into. The `sshd` policy is in
 `rootfs/etc/ssh/sshd_config.d/10-homelab.conf`: keys only, no root login, and
-only the `shiva` account may log in.
+only the `shiva` and `agent` accounts may log in (see
+[Automation account](#automation-account)).
 
 ### Add a device
 
@@ -849,7 +863,7 @@ sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|pe
 
 Expected: `passwordauthentication no`, `kbdinteractiveauthentication no`,
 `permitrootlogin no`, `authorizedkeysfile /usr/share/homelab/ssh/authorized_keys/%u`,
-and `allowusers shiva`.
+and `allowusers shiva agent`.
 
 ### Precautions
 
@@ -879,7 +893,7 @@ has nothing else running around it.
 
 | Time | Task | Notes |
 |---|---|---|
-| Every hour, on the hour | `homelab-health.timer`: health checks | Also 5 minutes after each boot |
+| Every hour after boot | `homelab-health.timer`: health checks | First run 5 minutes after each boot |
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
@@ -893,7 +907,7 @@ has nothing else running around it.
 **Why this order.** CI rebuilds the image on Wednesday at 17:00 UTC, which is Thursday 02:00
 KST, so the upgrade at 04:00 picks up the newest build. The dump runs first, so restic
 at 02:00 backs up a complete copy. Restic is capped to finish before 03:30, which leaves
-the 04:00 upgrade clear. The hourly health check at 04:00 can overlap with the reboot.
+the 04:00 upgrade clear. The hourly health check can overlap with the reboot.
 It's quick, and an overlap doesn't matter.
 
 **Changing a time.** Edit the relevant `.timer` file in `rootfs/etc/systemd/system/`,
@@ -960,9 +974,11 @@ to 10 minutes of random delay. CI rebuilds the image two hours earlier, at 02:00
 the upgrade picks up the newest build. If the server is off at the scheduled time, it
 runs at the next boot.
 
-The timer is `bootc-fetch-apply-updates.timer`, and its schedule is in
-`rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer.d/schedule.conf`. The
-distribution's default intervals are cleared, so it runs only on that schedule.
+The timer is `bootc-fetch-apply-updates.timer`, and the schedule is set inline in
+`rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer` (`OnCalendar=Wed *-*-* 19:00:00
+UTC`, `RandomizedDelaySec=10m`). That file is a full replacement for the distribution's unit,
+so its default intervals don't apply. Don't add a drop-in for the schedule: a drop-in
+*appends* to the unit, so a second `OnCalendar=` would schedule the upgrade twice.
 
 The service runs `homelab-upgrade --unattended` (see
 [Upgrading by hand](#upgrading-by-hand)) in place of the stock `bootc upgrade --apply`,
@@ -1133,7 +1149,9 @@ can't be moved to a different image.
 
 The signature policy is in the image, at `rootfs/etc/containers/policy.json`. It
 rejects any image that isn't listed. It accepts `homelab-os` and
-`caddy-cloudflare` only when they're signed with this key. Podman and `bootc` read
+`caddy-cloudflare` only when they're signed with this key, and accepts the
+Vaultwarden image (`docker.io/vaultwarden/server`) without a signature, since it
+isn't built here. Podman and `bootc` read
 the policy on every pull, so the server needs no setup beyond installing the image.
 
 #### First-time setup
@@ -1192,10 +1210,11 @@ step in the CI log for that build.
 #### Future actions
 
 - **Adding an image to the policy.** Do this when a new service image comes from
-  another registry, such as Vaultwarden, or when you publish a new image
-  of your own. Add an entry for it to `policy.json`. For your own images, use the
-  same key. Use `insecureAcceptAnything` only for images you've checked yourself.
-  Until then, the server rejects the image.
+  another registry, or when you publish a new image of your own. Add an entry for
+  it to `policy.json`. Vaultwarden is already there: its official image isn't
+  signed by this repo, so the policy accepts it with `insecureAcceptAnything`. For
+  your own images, use the same key instead. Use `insecureAcceptAnything` only for
+  images you've checked yourself. Until an image is listed, the server rejects it.
 - **Renaming or moving an image.** Do this if you rename or transfer a repo, or
   change the owner of a published image. The key still works, but the policy names
   the image path, so update the scope in `policy.json` and every image reference in
@@ -1299,16 +1318,21 @@ IP does.
 
 The updater uses the `ddns-scripts` package with its Cloudflare provider. It
 keeps one record current, `gateway`, which holds the home connection's public
-address. Every other public name is a wildcard CNAME that points to it:
+address. There is no `*.<zone>` wildcard in Cloudflare: every other public name
+is its own record there. `vpn.<zone>` is a CNAME to `gateway`, so it follows the
+home address. Anything else points where its own record says, such as the Oracle
+VM for the services that run there.
 
 | Record | Type | Points to |
 |---|---|---|
 | `gateway.<zone>` | A | The current public address, updated by the router |
-| `*.<zone>` | CNAME | `gateway.<zone>` |
+| `vpn.<zone>` | CNAME | `gateway.<zone>` |
+| Any other public name | — | Whatever its own Cloudflare record says |
 
-Names such as `code`, `vpn` and `vault` resolve through the wildcard, so each
-needs no record of its own. Add an explicit record only where a name must
-differ from the wildcard.
+A new public name needs two things: a record in Cloudflare, and a `server=` line
+for it on the router. Without the `server=` line, the router's whole-domain
+`shiva.co` rule answers the name with the server instead. The full DNS model is
+in [docs/network.md](docs/network.md).
 
 **Setup, once, on the router.**
 
@@ -1347,11 +1371,12 @@ differ from the wildcard.
 **Operating it.**
 
 - **TTL.** Keep the TTL on the `gateway` record short, so a new IP is picked up
-  quickly. The wildcard CNAME follows whatever the `gateway` record says. A short TTL means clients re-check often, which is fine for a
+  quickly. The names that are CNAMEs to it, such as `vpn`, follow whatever the
+  `gateway` record says. A short TTL means clients re-check often, which is fine for a
   low-traffic homelab.
-- **During an IP change,** every name behind the wildcard, including `code` and
-  the VPN endpoint, fails until the updater notices the change and the new record
-  propagates. Expect a short outage each
+- **During an IP change,** every name that resolves to the home address — `gateway`
+  and the names that CNAME to it, including the VPN endpoint — fails until the
+  updater notices the change and the new record propagates. Expect a short outage each
   time the IP changes.
 - **If the updater can't reach Cloudflare,** the records keep the old address.
   Check `logread -e ddns` first when public access or the VPN stops working.
@@ -1385,32 +1410,38 @@ home network.
 
 1. **Set the allow-list.** Start the preparation service, which creates the allow-list if
    it's missing, then add your networks:
+
    ```bash
    sudo systemctl start homelab-caddy-creds.service
    sudo vi /var/lib/homelab/config/caddy-allowed.caddyfile
+   ```
+
    Then set the router and access point addresses, which the Caddyfile reads:
+
    ```bash
    sudo vi /var/lib/homelab/config/caddy.env
    ```
+
    Add `ROUTER_ADDRESS=<router-address>` and `AP_ADDRESS=<ap-address>`, one per line. Without
    them, the router-admin and access point sites return 502. The rest of the setup doesn't
    depend on them. Restart Caddy after editing the file.
-   ```
+
    Until you add your networks, only loopback can reach the sites. The file looks like this,
    with your own ranges in place of the placeholders:
+
    ```
    (home_networks) {
    	@home remote_ip <main-vlan>/24 <vpn-subnet>/24
    }
    ```
+
    List the main client VLAN and the VPN client subnet, and nothing else. Your ranges live only
    in this host file, not in the repo.
 2. **Point the names at the server.** On the router, answer the `shiva.co` domain with the
-   server's home-network address. Remove the `.internal` rules, since no service uses them.
-   Then forward the public names to the router's upstream resolver, so they still reach the
-   VPN gateway's public address:
+   server's home-network address. Then forward the public names to the router's upstream
+   resolver, so they still reach the VPN gateway's public address:
+
    ```bash
-   uci del_list dhcp.@dnsmasq[0].address='/internal/<home-server-address>'
    uci add_list dhcp.@dnsmasq[0].server='/vpn.shiva.co/127.0.0.1#5453'
    uci add_list dhcp.@dnsmasq[0].server='/gateway.shiva.co/127.0.0.1#5453'
    uci commit dhcp && /etc/init.d/dnsmasq restart
@@ -1437,8 +1468,9 @@ curl -sI https://photos.shiva.co | head -n 1
 From the home network or the VPN, these should answer with a trusted certificate. From
 anywhere else, the names don't resolve to the server.
 
-The Caddy image still includes the Cloudflare DNS plugin, and the token file from earlier
-setups is no longer used. Both can be removed in a later cleanup.
+The Caddy image includes the Cloudflare DNS plugin, and the decrypted token is mounted into
+the container. Both are required: the Let's Encrypt DNS challenge for the `shiva.co`
+certificates goes through Cloudflare, so removing either stops issuance and renewal.
 
 ### GitHub project export
 
@@ -1461,9 +1493,24 @@ carries a small `.export` file naming the repo and the commit it came from.
 - **What it costs.** Each repo records the `pushed_at` stamp from its last
   export, so an unchanged repo isn't cloned again. The stamps and the
   last-success time live in `/var/lib/github-export/`.
-- **Ownership.** Files are owned by the `sync` service user, which also runs
+- **Ownership.** Files are owned by the `docs-sync` service user, which also runs
   the export. The admin account is in its group, so it can read and manage the
   files.
+- **Migrating from the old `sync` name.** An image before this change declared a
+  service user called `sync`, which collided with Fedora's built-in `sync` account
+  (UID 5), so the jobs ran as that account. On a server that has run such an image,
+  do this once, after the upgraded image has booted. The `docs-sync` account is created
+  at boot, so the upgrade's reboot must come first:
+
+  ```bash
+  getent passwd docs-sync
+  sudo chown -R docs-sync:docs-sync /var/srv/data/Documents /var/lib/github-export \
+      /var/lib/drive-sync /var/cache/drive-sync
+  sudo systemctl start homelab-drive-sync.service
+  ```
+
+  Until the `chown` runs, the syncs fail on the files the old account owns. They retry
+  on their own, so nothing is lost.
 - **Alerts.** `homelab-health` raises a high alert if no export has succeeded
   for 26 hours. The check only runs once the timer is enabled, and a failed run
   also shows up as a failed unit.

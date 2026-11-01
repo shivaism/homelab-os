@@ -10,3 +10,27 @@ ExecStart=/usr/libexec/homelab/router-backup
 TimeoutStartSec=30min
 Nice=10
 IOSchedulingClass=idle
+
+# Sandboxing. Network is needed for SSH, and root's own SSH config is read, so
+# ProtectHome stays off. The only writable places are the backups tree and the backup
+# record. CapabilityBoundingSet= is safe here: root reads only its own files, and ssh
+# needs no capabilities.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab/backups /var/lib/homelab-health
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

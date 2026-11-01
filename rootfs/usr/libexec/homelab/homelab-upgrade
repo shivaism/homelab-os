@@ -16,10 +16,13 @@ booted() { bootc status 2>/dev/null | grep imageDigest | head -1 | awk '{print $
 
 say "Step 1/4: finding the target"
 say "Booted now: $(booted)"
-token="$(curl -fsS 'https://ghcr.io/token?scope=repository:shivaism/homelab-os:pull' |
+# Both curls have a time limit: a hung connection would otherwise sit here forever, and
+# the weekly upgrade would silently never happen. A timeout exits and reports, like the
+# other failures below.
+token="$(curl -fsS -m 30 'https://ghcr.io/token?scope=repository:shivaism/homelab-os:pull' |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')" || {
     say "Could not get a registry token. Nothing changed."; exit 1; }
-index="$(curl -fsS -H "Authorization: Bearer $token" \
+index="$(curl -fsS -m 60 -H "Authorization: Bearer $token" \
     -H 'Accept: application/vnd.oci.image.index.v1+json' \
     https://ghcr.io/v2/shivaism/homelab-os/manifests/stable)" || {
     say "Could not read :stable. Nothing changed."; exit 1; }

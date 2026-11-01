@@ -8,9 +8,42 @@ Wants=network-online.target
 Type=oneshot
 LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred
 LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred
-CacheDirectory=restic
+# Its own cache directory, so the two restic jobs can't race on the rclone config
+# copy that the script writes into $CACHE_DIRECTORY.
+CacheDirectory=restic-check
 CacheDirectoryMode=0700
+# One restic process at a time: a backup holds the repository lock, and restic
+# fails a locked repo rather than waiting, so a colliding check would just fail.
+# Both timers are Persistent, so after a downtime they can fire together; this
+# waits for the backup inside TimeoutStartSec, and a backup that never ends fails
+# the check instead of queueing behind it forever. The reverse collision — the
+# backup firing while a check runs — is left to restic's own lock: the backup is
+# retried the next night, and losing one nightly backup beats delaying or killing
+# the check.
+ExecStartPre=/bin/sh -c 'while systemctl is-active --quiet homelab-restic-backup.service; do sleep 60; done'
 ExecStart=/usr/libexec/homelab/restic-backup check
 TimeoutStartSec=3h
 Nice=10
 IOSchedulingClass=idle
+
+# Sandboxing, as with the backup: reads everywhere, writes only to the cache, and
+# network for Google Drive. The check only reads the repository, so no read-bypass
+# capability is needed.
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

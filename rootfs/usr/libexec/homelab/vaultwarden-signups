@@ -9,7 +9,9 @@ db=/var/srv/data/Apps/vaultwarden/db.sqlite3
 users=0
 if [ -f "$db" ]; then
     # If the query fails (for example, the database is locked), keep signups off.
-    users="$(sqlite3 "$db" 'select count(*) from users' 2>/dev/null)" || users=1
+    # -readonly: the query must not open the database for writing, so it can't
+    # create or upgrade the WAL and shm files.
+    users="$(sqlite3 -readonly "$db" 'select count(*) from users' 2>/dev/null)" || users=1
 fi
 if [ "$users" = 0 ]; then
     allowed=true

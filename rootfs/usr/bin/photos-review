@@ -125,10 +125,26 @@ def is_trusted(name, meta):
     return any(FOLDER_RE.match(str(meta.get(t) or "")) for t in DATE_TAGS)
 
 
+def filing_month(meta):
+    """The YYYY/MM photos-ingest will file under: the first date tag that is usable.
+
+    photos-ingest's folder_from prefers the tags in DATE_TAGS order, so this must
+    too. Returns None when no tag is usable, which is when ingest holds the file.
+    """
+    for tag in DATE_TAGS:
+        value = str(meta.get(tag) or "")
+        if FOLDER_RE.match(value):
+            return value
+    return None
+
+
 # Hashing and ExifTool are slow, and the page polls, so results are cached per
-# file version: the same name, inode, size and modification time.
-_info_cache = {}
+# file version: the same name, inode, size and modification time. The hash and the
+# ExifTool result are cached separately, so a file that is trusted without hashing
+# (a camera original) never pays for the hash.
 _info_lock = threading.Lock()
+_sha_cache = {}
+_exif_cache = {}
 
 
 def file_key(path):
@@ -136,19 +152,31 @@ def file_key(path):
     return (path.name, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def file_info(path):
-    """Return (sha256, exif) for a file, cached until the file changes."""
+def _cached(value_cache, compute, path):
     key = file_key(path)
     with _info_lock:
-        hit = _info_cache.get(key)
-    if hit:
+        hit = value_cache.get(key)
+    if hit is not None:
         return hit
-    info = (sha256(path), read_exif(path))
+    value = compute(path)
     with _info_lock:
-        for stale in [k for k in _info_cache if k[0] == path.name]:
-            del _info_cache[stale]
-        _info_cache[key] = info
-    return info
+        for stale in [k for k in value_cache if k[0] == path.name]:
+            del value_cache[stale]
+        value_cache[key] = value
+    return value
+
+
+def cached_sha(path):
+    return _cached(_sha_cache, lambda p: sha256(p), path)
+
+
+def cached_exif(path):
+    return _cached(_exif_cache, read_exif, path)
+
+
+def file_info(path):
+    """Return (sha256, exif) for a file, cached until the file changes."""
+    return cached_sha(path), cached_exif(path)
 
 
 def version_tag(path):
@@ -180,6 +208,10 @@ def prune_thumbnails(current):
 
 
 def pending():
+    if not INBOX.is_dir():
+        # The data disk is unmounted, say. An empty list beats a crashed request;
+        # the health check reports the missing disk.
+        return []
     reviewed = read_review()
     items = []
     present = set()
@@ -190,11 +222,15 @@ def pending():
             continue
         present.add(path.name)
         current_tags.add(version_tag(path))
+        # Trusted files (camera originals) are decided by their EXIF alone, so the
+        # hash — the expensive read of the whole file — is only paid for files that
+        # need the reviewed check.
+        meta = cached_exif(path)
+        if is_trusted(path.name, meta):
+            continue  # trusted: photos-ingest will file it
         sha, meta = file_info(path)
         if sha in reviewed:
             continue  # reviewed and unchanged: photos-ingest will file it
-        if is_trusted(path.name, meta):
-            continue  # trusted: photos-ingest will file it
         hint, _ = filename_hint(path.name)
         items.append({
             "name": path.name,
@@ -206,8 +242,10 @@ def pending():
         })
     # Forget cached results for files that have left the inbox.
     with _info_lock:
-        for stale in [k for k in _info_cache if k[0] not in present]:
-            del _info_cache[stale]
+        for stale in [k for k in _sha_cache if k[0] not in present]:
+            del _sha_cache[stale]
+        for stale in [k for k in _exif_cache if k[0] not in present]:
+            del _exif_cache[stale]
     if CACHE.is_dir():
         prune_thumbnails(current_tags)
     return items
@@ -254,13 +292,16 @@ def warning_for(name, local, utc_instant):
 
 
 def write_metadata(path, local, offset, lat, lon, is_video):
+    # Local wall time for both kinds: the review page files by the month you chose,
+    # and photos-ingest reads these tags back verbatim, so the wall time is what must
+    # be in the file. Cameras write local time too. Photos also get the offset tags,
+    # which QuickTime video files don't have, so a video's absolute instant is only
+    # as good as the viewer's time zone — the folder date is the point here.
+    stamp = local.strftime("%Y:%m:%d %H:%M:%S")
     if is_video:
-        # Video dates are stored in UTC.
-        stamp = local.astimezone(dt.timezone.utc).strftime("%Y:%m:%d %H:%M:%S")
-        args = [f"-CreateDate={stamp}", f"-MediaCreateDate={stamp}",
-                f"-TrackCreateDate={stamp}"]
+        args = [f"-DateTimeOriginal={stamp}", f"-CreateDate={stamp}",
+                f"-MediaCreateDate={stamp}", f"-TrackCreateDate={stamp}"]
     else:
-        stamp = local.strftime("%Y:%m:%d %H:%M:%S")
         args = [f"-DateTimeOriginal={stamp}", f"-CreateDate={stamp}",
                 f"-OffsetTimeOriginal={offset}", f"-OffsetTimeDigitized={offset}",
                 f"-OffsetTime={offset}"]
@@ -333,7 +374,19 @@ def save(body):
         current, _ = file_info(path)
         original = read_review().get(current, (current, None))[0]
         write_metadata(path, local, offset, lat, lon, is_video)
-        new_sha, _ = file_info(path)
+        new_sha, meta = file_info(path)
+        # Confirm the write took. Some formats (mpg, wmv) keep no metadata, and
+        # exiftool exits 0 on tags it couldn't write, so this is the only way to
+        # know. Without the check the page would say "Saved" and hide the file,
+        # while ingest holds it forever with no usable date. The month must match
+        # what ingest will read back: the first usable date tag, in DATE_TAGS order.
+        chosen = f"{local:%Y/%m}"
+        written = filing_month(meta)
+        if written != chosen:
+            raise BadRequest(
+                f"the date didn't stick in {name}: it would file under "
+                f"{written or 'no date'}, not {chosen}. This format may not "
+                "store metadata.")
         record_review(name, new_sha, original)
 
     warning = warning_for(name, local, local.astimezone(dt.timezone.utc))
@@ -369,6 +422,9 @@ def host_allowed(host_header):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "photos-review"
+    # A client that opens a connection and then stalls must not pin a server thread
+    # forever. Covers header reads and body reads alike.
+    timeout = 300
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
@@ -418,12 +474,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, (STATIC / "app.js").read_bytes(),
                               "application/javascript; charset=utf-8")
         if path == "/api/pending":
-            return self._json(HTTPStatus.OK, pending())
+            try:
+                return self._json(HTTPStatus.OK, pending())
+            except OSError:
+                # The hourly ingest moves or removes files while this runs; one
+                # request losing the race shouldn't drop the connection. The page
+                # polls again in half a minute.
+                return self._json(HTTPStatus.SERVICE_UNAVAILABLE,
+                                  {"error": "the inbox is changing; try again"})
         if path.startswith("/thumb/"):
             try:
                 data = thumbnail(path[len("/thumb/"):])
             except BadRequest:
                 data = None
+            except OSError:
+                data = None  # the file left the inbox mid-request
             if data is None:
                 return self.send_error(HTTPStatus.NOT_FOUND)
             # The URL carries a version tag that changes with the file, so the
@@ -466,6 +531,10 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"exiftool failed: {getattr(exc, 'stderr', '')!r}\n")
             return self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
                               {"error": "could not write metadata"})
+        except OSError:
+            # The ingest moved the file away between the listing and the save.
+            return self._json(HTTPStatus.SERVICE_UNAVAILABLE,
+                              {"error": "the file left the inbox; refresh the page"})
         self._json(HTTPStatus.OK, result)
 
 
