@@ -1,0 +1,11 @@
+[Unit]
+Description=File new phone uploads every hour
+
+[Timer]
+# Uploads are filed within the hour. A run that finds nothing new costs a directory listing.
+OnCalendar=hourly
+Persistent=true
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

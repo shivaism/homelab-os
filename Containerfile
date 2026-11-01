@@ -94,6 +94,7 @@ RUN systemctl enable \
         homelab-data-dirs.service \
         homelab-caddy-creds.service \
         photos-review.service \
+        homelab-photos-ingest.timer \
         homelab-health.timer \
         homelab-digest.timer \
         homelab-boot-report.service \

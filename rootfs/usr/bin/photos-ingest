@@ -66,7 +66,7 @@ flock -n 9 || { log "another ingest is running; exiting"; exit 0; }
 mkdir -p "$inbox" "$outbox" "$root"
 touch "$manifest" "$review"
 
-media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$'
+media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$'
 
 # Read the manifest once: original hash -> archived path, first entry wins. jq writes each
 # field followed by a NUL, so a path with a newline still reads back whole. A bad line stops

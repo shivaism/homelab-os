@@ -42,6 +42,8 @@ check "sshd config" check_sshd
 check_units() {
     systemd-analyze verify \
         /etc/systemd/system/photos-review.service \
+        /etc/systemd/system/homelab-photos-ingest.service \
+        /etc/systemd/system/homelab-photos-ingest.timer \
         /etc/systemd/system/homelab-data-dirs.service \
         /etc/systemd/system/var-srv-data.mount \
         /etc/systemd/system/homelab-health.service \
@@ -218,6 +220,7 @@ check "router backup" bash -n /usr/libexec/homelab/router-backup
 check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
 check "drive changes" bash -n /usr/libexec/homelab/drive-changes
+check "photo index" test -x /usr/libexec/homelab/photos-index
 check "inotify" command -v inotifywait
 check "rsync" command -v rsync
 

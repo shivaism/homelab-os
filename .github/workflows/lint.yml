@@ -55,6 +55,10 @@ jobs:
         # Checks which local changes start a sync, with inotify and systemd stubbed out.
         run: scripts/test-drive-watch.sh
 
+      - name: Photo archive index
+        # Checks photos-index on a small archive: duplicates, the manifest, and dry runs.
+        run: scripts/test-photos-index.sh
+
       - name: Router snapshot pruning
         # Checks that router-backup keeps only the newest snapshots.
         run: scripts/test-router-backup.sh

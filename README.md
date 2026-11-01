@@ -33,6 +33,7 @@ updates.
 | `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
 | `rootfs/usr/bin/photos-ingest` | Files dated photos from `Scratch/Photos/Inbox/` into the archive and `Scratch/Photos/Outbox/` |
+| `rootfs/usr/libexec/homelab/photos-index` | Indexes the existing archive into the ingest manifest, and lists duplicates. Run once before the first ingest |
 | `rootfs/usr/bin/photos-review` | Web page for dating inbox photos and videos, and writing their EXIF |
 | `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/` |
@@ -412,7 +413,7 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
    and any other file without a camera date. For each one, set the date, time and
    time zone offset, and optionally pin a location on the map. Save it. Camera
    originals aren't listed, since they already have their dates.
-3. **Ingest on the server.** Run `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do.
+3. **Ingest on the server.** `homelab-photos-ingest.timer` runs it every hour. To run it by hand, use `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do. Before the first run, index the existing archive: `sudo photos-index --dry-run`, then `sudo photos-index`. Without the index, a phone upload of a photo already in the archive is filed a second time.
    It switches to the `photos` user straight away, so it never parses files as root.
 4. **Pull the batch onto the Pixel XL.** Turn it on and charge it. Run its
    FolderSync profile, which copies the outbox from the server into a folder that
@@ -1510,6 +1511,14 @@ carries a small `.export` file naming the repo and the commit it came from.
   the server, check that an edit made in Drive or the phone app starts a sync within
   about a minute: `journalctl -u homelab-drive-changes.service` shows each check, and
   `journalctl -u homelab-drive-sync.service` shows the run it starts.
+
+- **The photo archive isn't backed up.** `Photos/` (about 779 GB) isn't in restic, by
+  choice for now: the Drive account has less free space than the archive needs. A disk failure
+  on the server loses the archive. See [Recovery](#recovery) for what to do after a loss, and
+  revisit once there's a second copy.
+- **The archive isn't indexed until `photos-index` runs.** Until it has run once, the ingest
+  can't tell a phone upload from a photo already in the archive, and files it twice. Run
+  `sudo photos-index --dry-run`, then `sudo photos-index`, before the first hourly ingest.
 
 ## Checklist
 

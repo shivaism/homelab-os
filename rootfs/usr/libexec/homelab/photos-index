@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+# Indexes the photo archive into the ingest manifest, so photos-ingest can recognise a photo
+# that is already filed. Files already in the manifest are skipped, so the script can run again.
+# It also lists exact duplicates inside the archive, such as one photo in two folders.
+#
+# Run it once, before the first hourly ingest, and again after a large import. It reads the whole
+# archive, so it can take hours. Usage: photos-index [--dry-run]
+import fcntl
+import hashlib
+import json
+import os
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
+SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
+MANIFEST = SCRATCH / "manifest"
+LOCK = SCRATCH / ".ingest.lock"
+MEDIA = (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".dng",
+         ".mp4", ".mov", ".m4v", ".3gp", ".avi", ".wmv", ".mpg")
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    dry_run = "--dry-run" in sys.argv[1:]
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    # The same lock photos-ingest uses, so an index and an ingest never write the manifest together.
+    with open(LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        known = set()
+        existing = MANIFEST.read_text().splitlines() if MANIFEST.exists() else []
+        for line in existing:
+            try:
+                known.add(json.loads(line)["rel"])
+            except (ValueError, KeyError):
+                continue
+
+        by_hash = defaultdict(list)
+        new_lines = []
+        for path in sorted(ROOT.rglob("*")):
+            if not path.is_file() or path.name.startswith(".") or path.suffix.lower() not in MEDIA:
+                continue
+            rel = str(path.relative_to(ROOT))
+            digest = sha256(path)
+            by_hash[digest].append(rel)
+            if rel not in known:
+                # The archive's files are the originals, so the original and archived hash match.
+                new_lines.append(json.dumps({"orig": digest, "sha": digest, "rel": rel}))
+
+        if not dry_run and new_lines:
+            tmp = MANIFEST.with_name(MANIFEST.name + ".tmp")
+            tmp.write_text("".join(line + "\n" for line in existing + new_lines))
+            os.replace(tmp, MANIFEST)
+
+    dupes = {h: paths for h, paths in by_hash.items() if len(paths) > 1}
+    for paths in dupes.values():
+        print("duplicate: " + " = ".join(paths))
+    verb = "would index" if dry_run else "indexed"
+    print(f"{verb} {len(new_lines)} file(s); {len(by_hash)} distinct content(s); "
+          f"{sum(len(p) - 1 for p in dupes.values())} duplicate file(s)")
+
+
+if __name__ == "__main__":
+    main()

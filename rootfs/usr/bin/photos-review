@@ -41,8 +41,8 @@ PORT = int(os.environ.get("PHOTOS_REVIEW_PORT", "8765"))
 # local DNS name. IP addresses, localhost and the server's hostname always work.
 EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("PHOTOS_REVIEW_HOSTS", "").split(",") if h.strip()}
 
-MEDIA_RE = re.compile(r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp)$", re.IGNORECASE)
-VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp)$", re.IGNORECASE)
+MEDIA_RE = re.compile(r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$", re.IGNORECASE)
+VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp|avi|wmv|mpg)$", re.IGNORECASE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
 OFFSET_RE = re.compile(r"^[+-]\d{2}:\d{2}$")

@@ -1,0 +1,13 @@
+[Unit]
+Description=File dated photos and videos from the phone into the archive
+RequiresMountsFor=/var/srv/data
+Wants=homelab-data-dirs.service
+After=var-srv-data.mount homelab-data-dirs.service
+
+[Service]
+Type=oneshot
+# Runs as root, and photos-ingest switches to the photos user itself.
+ExecStart=/usr/bin/photos-ingest
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
