@@ -27,13 +27,15 @@ cat > "$work/bin/systemctl" <<'STUB'
 #!/bin/bash
 case "$*" in
     *ActiveState*) cat "$STATE" ;;
+    *Result*) cat "$RESULT" ;;
     *start*) echo start >> "$CALLS" ;;
 esac
 STUB
 chmod +x "$work/bin/"*
 
 export PATH="$work/bin:$PATH"
-export EVENTS="$work/events" STATE="$work/state" CALLS="$work/calls" DRIVE_WATCH_QUIET=1
+export EVENTS="$work/events" STATE="$work/state" RESULT="$work/result" CALLS="$work/calls" DRIVE_WATCH_QUIET=1
+echo success > "$work/result"
 mkfifo "$EVENTS"
 
 # play <lines...>: plays a script into the watcher. "event" is a file change, "active" and
@@ -73,5 +75,11 @@ play event active event wait inactive wait
 # 4. An edit after a sync has finished starts one.
 play active inactive wait event wait
 [ "$(starts)" = 1 ] || fail "an edit after a sync did not start one (starts: $(starts))"
+
+# 5. An edit after a failed sync starts nothing, so a broken sync doesn't run on every save.
+echo failed > "$work/result"
+play event wait
+[ "$(starts)" = 0 ] || fail "an edit after a failed sync started one (starts: $(starts))"
+echo success > "$work/result"
 
 echo "drive-watch decisions: PASS"

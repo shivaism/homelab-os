@@ -41,6 +41,10 @@ while read -r _; do
     if [ "$overlaps" = 1 ]; then
         continue
     fi
+    # After a failed sync, leave the retry to drive-changes, which waits between attempts.
+    if [ "$(systemctl show -p Result --value homelab-drive-sync.service)" != success ]; then
+        continue
+    fi
     # If a sync is already running, this does nothing, and the timer covers the change.
     systemctl start homelab-drive-sync.service || true
 done
