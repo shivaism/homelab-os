@@ -140,7 +140,7 @@ check_exports() {
 # The certificate Caddy serves on 443. Reading it over the network also catches a
 # failed renewal, since the old certificate eventually expires.
 check_cert() {
-    local host cert root end
+    local host cert end
     host="$(cat /usr/share/homelab/health/cert-host)"
     cert="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null)"
     if ! printf '%s\n' "$cert" | openssl x509 -noout >/dev/null 2>&1; then
