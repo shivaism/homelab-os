@@ -1377,10 +1377,9 @@ The names resolve to the server only on the home network and the VPN, through th
 Unknown names aren't served. Public names aren't served here either: they point to the
 Oracle VM.
 
-**Certificate transparency.** Every issued certificate is published in public logs, so the
-service names above are visible to anyone who searches for them. The names aren't secret,
-and the sites still require the VPN or home network. If that matters, a single wildcard
-certificate would hide the individual names.
+**Certificate transparency.** The certificate is a wildcard for `*.shiva.co`, so the public logs
+show only that wildcard, not the individual service names. The sites still require the VPN or
+home network.
 
 **Setup, once.**
 

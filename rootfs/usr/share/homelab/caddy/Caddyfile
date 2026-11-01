@@ -1,6 +1,7 @@
 # Caddy for the homelab. Each home service answers under one shiva.co name.
-# Certificates come from Let's Encrypt, through a DNS challenge on Cloudflare, so devices
-# need nothing installed. The names resolve on the home network through the router.
+# One wildcard certificate for *.shiva.co comes from Let's Encrypt, through a DNS challenge on
+# Cloudflare, so devices need nothing installed. Certificate transparency logs show only the
+# wildcard, not the individual service names. The names resolve on the home network through the router.
 #
 # Public names are not served here. They point to the Oracle VM, which runs its own proxy.
 #
@@ -20,73 +21,77 @@
 # only loopback is allowed.
 import /etc/caddy/allowed.caddyfile
 
-# VPN-only: Vaultwarden at 127.0.0.1:8000.
-vault.shiva.co {
+# One site for every shiva.co name, so one certificate covers them all. Each service is a
+# matcher on its host name. Unknown names get a 404.
+*.shiva.co {
 	import public_tls
 	import home_networks
-	handle @home {
-		reverse_proxy 127.0.0.1:8000
-	}
-	respond 403
-}
 
-# VPN-only: Homepage at 127.0.0.1:3001.
-home.shiva.co {
-	import public_tls
-	import home_networks
-	handle @home {
-		reverse_proxy 127.0.0.1:3001
-	}
-	respond 403
-}
+	@vault host vault.shiva.co
+	@home_page host home.shiva.co
+	@router host router.shiva.co
+	@cockpit host cockpit.shiva.co
+	@wifi host wifi.shiva.co
+	@photos host photos.shiva.co
 
-# VPN and home network only: the router's admin page, on its homelab address. Its
-# certificate is self-signed, so Caddy doesn't verify it on this hop.
-router.shiva.co {
-	import public_tls
-	import home_networks
-	handle @home {
-		reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1} {
-			transport http {
-				tls_insecure_skip_verify
+	# VPN-only: Vaultwarden at 127.0.0.1:8000.
+	handle @vault {
+		handle @home {
+			reverse_proxy 127.0.0.1:8000
+		}
+		respond 403
+	}
+
+	# VPN-only: Homepage at 127.0.0.1:3001.
+	handle @home_page {
+		handle @home {
+			reverse_proxy 127.0.0.1:3001
+		}
+		respond 403
+	}
+
+	# VPN and home network only: the router's admin page, on its homelab address. Its
+	# certificate is self-signed, so Caddy doesn't verify it on this hop.
+	handle @router {
+		handle @home {
+			reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1} {
+				transport http {
+					tls_insecure_skip_verify
+				}
 			}
 		}
+		respond 403
 	}
-	respond 403
-}
 
-# VPN and home network only: Cockpit on this server. Cockpit only accepts requests from
-# the origins listed in cockpit.conf, so cockpit.shiva.co must be listed there.
-cockpit.shiva.co {
-	import public_tls
-	import home_networks
-	handle @home {
-		reverse_proxy https://127.0.0.1:9090 {
-			transport http {
-				tls_insecure_skip_verify
+	# VPN and home network only: Cockpit on this server. Cockpit only accepts requests from
+	# the origins listed in cockpit.conf, so cockpit.shiva.co must be listed there.
+	handle @cockpit {
+		handle @home {
+			reverse_proxy https://127.0.0.1:9090 {
+				transport http {
+					tls_insecure_skip_verify
+				}
 			}
 		}
+		respond 403
 	}
-	respond 403
-}
 
-# VPN and home network only: the Wi-Fi access point's admin page, on its main-VLAN
-# address, reached through the router's rule for the server. The AP serves plain HTTP.
-wifi.shiva.co {
-	import public_tls
-	import home_networks
-	handle @home {
-		reverse_proxy http://{$AP_ADDRESS:127.0.0.1}:80
+	# VPN and home network only: the Wi-Fi access point's admin page, on its main-VLAN
+	# address, reached through the router's rule for the server. The AP serves plain HTTP.
+	handle @wifi {
+		handle @home {
+			reverse_proxy http://{$AP_ADDRESS:127.0.0.1}:80
+		}
+		respond 403
 	}
-	respond 403
-}
 
-# VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
-photos.shiva.co {
-	import public_tls
-	import home_networks
-	handle @home {
-		reverse_proxy 127.0.0.1:8765
+	# VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
+	handle @photos {
+		handle @home {
+			reverse_proxy 127.0.0.1:8765
+		}
+		respond 403
 	}
-	respond 403
+
+	respond 404
 }

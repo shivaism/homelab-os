@@ -72,8 +72,8 @@ Unknown names aren't served. Caddy reads the router and access point addresses f
 
 - Certificates come from Let's Encrypt, through a DNS challenge on Cloudflare, using the token
   that `caddy-prepare` decrypts at boot. Devices need nothing installed.
-- Every issued certificate is published in public Certificate Transparency logs, so the service
-  names are visible to anyone who searches for them. The sites still require the VPN or home network.
+- One wildcard certificate covers `*.shiva.co`, so the public Certificate Transparency logs show
+  only the wildcard, not the individual service names. The sites still require the VPN or home network.
 - The health check reads the certificate Caddy serves for `vault.shiva.co`, and alerts within 14
   days of expiry. If renewal fails, that's what runs out.
 
