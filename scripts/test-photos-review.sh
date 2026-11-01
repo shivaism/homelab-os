@@ -9,7 +9,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 static="$repo/rootfs/usr/share/photos-review"
 port=$((18000 + RANDOM % 1000))
-host="photos.internal"
+host="photos.shiva.co"
 
 work="$(mktemp -d)"
 pid=""

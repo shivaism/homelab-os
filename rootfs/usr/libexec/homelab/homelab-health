@@ -148,17 +148,12 @@ check_cert() {
         note "certificate $host: unreadable"
         return
     fi
-    # Caddy renews the site certificate every few hours, so its expiry says nothing useful. The
-    # root certificate is the one that can expire, and it lasts years.
-    root=/var/srv/data/Apps/caddy/data/caddy/pki/authorities/local/root.crt
-    if [ ! -r "$root" ]; then
-        raise cert-root-missing high "Caddy's root certificate is missing at $root"
-        return
-    fi
-    end="$(openssl x509 -in "$root" -noout -enddate | cut -d= -f2)"
-    note "Caddy root certificate: expires $end"
-    if ! openssl x509 -in "$root" -noout -checkend $((14 * 86400)) >/dev/null; then
-        raise cert-expiry high "Caddy's root certificate expires within 14 days ($end)"
+    # Caddy renews the site certificate from Let's Encrypt well before it expires. If renewal
+    # fails, the served certificate runs out eventually, so its expiry is the signal to watch.
+    end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | cut -d= -f2)"
+    note "certificate $host: expires $end"
+    if ! printf '%s\n' "$cert" | openssl x509 -noout -checkend $((14 * 86400)) >/dev/null; then
+        raise cert-expiry high "The certificate for $host expires within 14 days ($end)"
     fi
 }
 

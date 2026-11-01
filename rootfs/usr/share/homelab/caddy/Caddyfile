@@ -1,6 +1,6 @@
-# Caddy for the homelab. Each home service answers under a .internal name and a shiva.co name.
-# Certificates come from Caddy's own certificate authority, so no public DNS challenge is needed.
-# Each device that uses these names trusts Caddy's root certificate once (see the README, "Caddy").
+# Caddy for the homelab. Each home service answers under one shiva.co name.
+# Certificates come from Let's Encrypt, through a DNS challenge on Cloudflare, so devices
+# need nothing installed. The names resolve on the home network through the router.
 #
 # Public names are not served here. They point to the Oracle VM, which runs its own proxy.
 #
@@ -8,23 +8,21 @@
 # the image doesn't contain. Without it, the defaults point at loopback, so those two sites
 # fail with a 502 but Caddy still starts.
 
-{
-	# Issue every certificate from Caddy's own authority, not from Let's Encrypt.
-	local_certs
+# The DNS challenge uses the Cloudflare token that the caddy-prepare script decrypts at boot.
+(public_tls) {
+	tls {
+		dns cloudflare {file./run/secrets/cloudflare_token}
+	}
 }
 
-# Defines the (home_networks) snippet: the networks allowed to reach internal sites.
+# Defines the (home_networks) snippet: the networks allowed to reach these sites.
 # It's host-specific, so it lives in /var/lib/homelab/config, not in this repo. Until it's set,
 # only loopback is allowed.
 import /etc/caddy/allowed.caddyfile
 
-# Anything else under .internal gets a 404.
-*.internal {
-	respond 404
-}
-
 # VPN-only: Vaultwarden at 127.0.0.1:8000.
-vault.internal, vault.shiva.co {
+vault.shiva.co {
+	import public_tls
 	import home_networks
 	handle @home {
 		reverse_proxy 127.0.0.1:8000
@@ -33,7 +31,8 @@ vault.internal, vault.shiva.co {
 }
 
 # VPN-only: Homepage at 127.0.0.1:3001.
-home.internal, home.shiva.co {
+home.shiva.co {
+	import public_tls
 	import home_networks
 	handle @home {
 		reverse_proxy 127.0.0.1:3001
@@ -42,9 +41,9 @@ home.internal, home.shiva.co {
 }
 
 # VPN and home network only: the router's admin page, on its homelab address. Its
-# certificate is self-signed, so Caddy doesn't verify it on this hop. The name isn't
-# "router.internal", because the router already answers that name for each of its addresses.
-router-admin.internal, router.shiva.co {
+# certificate is self-signed, so Caddy doesn't verify it on this hop.
+router.shiva.co {
+	import public_tls
 	import home_networks
 	handle @home {
 		reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1} {
@@ -57,8 +56,9 @@ router-admin.internal, router.shiva.co {
 }
 
 # VPN and home network only: Cockpit on this server. Cockpit only accepts requests from
-# the origins listed in cockpit.conf, so cockpit.internal must be listed there.
-cockpit.internal, cockpit.shiva.co {
+# the origins listed in cockpit.conf, so cockpit.shiva.co must be listed there.
+cockpit.shiva.co {
+	import public_tls
 	import home_networks
 	handle @home {
 		reverse_proxy https://127.0.0.1:9090 {
@@ -72,7 +72,8 @@ cockpit.internal, cockpit.shiva.co {
 
 # VPN and home network only: the Wi-Fi access point's admin page, on its main-VLAN
 # address, reached through the router's rule for the server. The AP serves plain HTTP.
-wifi.internal, wifi.shiva.co {
+wifi.shiva.co {
+	import public_tls
 	import home_networks
 	handle @home {
 		reverse_proxy http://{$AP_ADDRESS:127.0.0.1}:80
@@ -81,7 +82,8 @@ wifi.internal, wifi.shiva.co {
 }
 
 # VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
-photos.internal, photos.shiva.co {
+photos.shiva.co {
+	import public_tls
 	import home_networks
 	handle @home {
 		reverse_proxy 127.0.0.1:8765

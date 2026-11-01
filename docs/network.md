@@ -32,21 +32,19 @@ you run a command, and never copy them into this repo.
 
 | Name | Answered by | Result |
 |---|---|---|
-| `*.internal` | The router, for every client | The server (`<server-address>`) |
 | `*.shiva.co` | The router, for every client | The server (`<server-address>`) |
 | `gateway.shiva.co` | The router, forwarded upstream | `<home-wan-address>`, kept current by DDNS |
 | `vpn.shiva.co` | The router, forwarded upstream (CNAME to `gateway`) | `<home-wan-address>` |
 | Any other public name | Cloudflare, through the router's upstream | Whatever the Cloudflare zone says |
 
 Internal names get no public records. Cloudflare has no `*.shiva.co` wildcard, so a name
-without a record returns no answer from outside.
+without a record returns no answer from outside. Public names here are records in Cloudflare,
+not wildcards on the server.
 
 The router's `dnsmasq` rules, in order of precedence:
 
-1. `local='/internal/'` keeps `.internal` queries on the router, so they're never forwarded.
-2. `address='/internal/<server-address>'` answers every `.internal` name with the server.
-3. `address='/shiva.co/<server-address>'` answers every `shiva.co` name with the server.
-4. `server='/vpn.shiva.co/...'` and `server='/gateway.shiva.co/...'` forward those names
+1. `address='/shiva.co/<server-address>'` answers every `shiva.co` name with the server.
+2. `server='/vpn.shiva.co/...'` and `server='/gateway.shiva.co/...'` forward those names
    upstream. Verified on the router: these answers beat the `shiva.co` rule, so the public names
    resolve correctly.
 
@@ -56,29 +54,28 @@ resolves to the server. A new public name needs two things: a record in Cloudfla
 
 ## Services
 
-Each internal service answers under both names. Caddy serves them from one site block.
+Each service answers under one `shiva.co` name. Caddy serves each from its own site block.
 
-| Names | Upstream |
+| Name | Upstream |
 |---|---|
-| `vault.internal`, `vault.shiva.co` | Vaultwarden, loopback |
-| `home.internal`, `home.shiva.co` | Homepage, loopback |
-| `photos.internal`, `photos.shiva.co` | Photo review, loopback |
-| `cockpit.internal`, `cockpit.shiva.co` | Cockpit, loopback |
-| `wifi.internal`, `wifi.shiva.co` | Access point admin, `<ap-address>` |
-| `router-admin.internal`, `router.shiva.co` | Router admin, `<router-address>` |
+| `vault.shiva.co` | Vaultwarden, loopback |
+| `home.shiva.co` | Homepage, loopback |
+| `photos.shiva.co` | Photo review, loopback |
+| `cockpit.shiva.co` | Cockpit, loopback |
+| `wifi.shiva.co` | Access point admin, `<ap-address>` |
+| `router.shiva.co` | Router admin, `<router-address>` |
 
-Everything under `.internal` that isn't listed gets a 404. Caddy reads the router and access
-point addresses from `/var/lib/homelab/config/caddy.env` on the server.
+Unknown names aren't served. Caddy reads the router and access point addresses from
+`/var/lib/homelab/config/caddy.env` on the server.
 
 ## Certificates and trust
 
-- Internal names get certificates from Caddy's own certificate authority (`local_certs`). Public
-  DNS challenges aren't used.
-- Every device that uses these names must trust Caddy's root certificate once. Until it does,
-  browsers warn about the certificate. The root is at
-  `/var/srv/data/Apps/caddy/data/caddy/pki/authorities/local/root.crt` on the server.
-- The health check watches the root certificate's expiry, not the site certificates. Caddy
-  renews site certificates every few hours, so their expiry says nothing useful.
+- Certificates come from Let's Encrypt, through a DNS challenge on Cloudflare, using the token
+  that `caddy-prepare` decrypts at boot. Devices need nothing installed.
+- Every issued certificate is published in public Certificate Transparency logs, so the service
+  names are visible to anyone who searches for them. The sites still require the VPN or home network.
+- The health check reads the certificate Caddy serves for `vault.shiva.co`, and alerts within 14
+  days of expiry. If renewal fails, that's what runs out.
 
 ## Access rules
 
@@ -92,7 +89,7 @@ point addresses from `/var/lib/homelab/config/caddy.env` on the server.
 From a home device, after a DHCP renewal or a DNS cache flush:
 
 ```bash
-dig +short vault.internal
+dig +short vault.shiva.co
 dig +short vpn.shiva.co
 ```
 
@@ -102,10 +99,10 @@ On the router (OpenWrt has `nslookup`, not `dig`):
 
 ```bash
 nslookup vpn.shiva.co 127.0.0.1
-nslookup vault.internal 127.0.0.1
+nslookup vault.shiva.co 127.0.0.1
 ```
 
-Checking a site through its proxy, without the trust check:
+Checking a site through its proxy:
 
 ```bash
 curl -skI --resolve vault.shiva.co:443:<server-address> https://vault.shiva.co | head -1
@@ -123,9 +120,9 @@ Then open `https://localhost:9090`. The `localhost` origin is listed in `cockpit
 
 ## Runbooks
 
-**Add an internal service.** Add a site block to the Caddyfile, with both names, a
-`home_networks` import and a loopback upstream. Nothing changes on the router: the `.internal`
-and `shiva.co` rules already cover it.
+**Add an internal service.** Add a site block to the Caddyfile, with a `shiva.co` name, the
+`public_tls` and `home_networks` imports, and a loopback upstream. Nothing changes on the
+router: the `shiva.co` rule already covers it.
 
 **Add a public service.** Add the record in Cloudflare, pointing to the Oracle VM or the
 gateway. On the router, add a `server=/<name>/127.0.0.1#5453` line, then restart dnsmasq. Check

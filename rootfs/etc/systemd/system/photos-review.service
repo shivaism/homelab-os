@@ -6,7 +6,7 @@ After=var-srv-data.mount homelab-data-dirs.service
 
 [Service]
 # The page is served through Caddy at this name, so the request's Host header must match.
-Environment=PHOTOS_REVIEW_HOSTS=photos.internal,photos.shiva.co
+Environment=PHOTOS_REVIEW_HOSTS=photos.shiva.co
 # Optional overrides, such as PHOTOS_REVIEW_BIND or PHOTOS_REVIEW_HOSTS. The file
 # doesn't have to exist. Set in the file, it replaces the value above.
 EnvironmentFile=-/var/lib/homelab/config/photos-review.env
