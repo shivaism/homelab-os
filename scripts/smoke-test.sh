@@ -80,8 +80,8 @@ check_sysusers() {
     systemd-sysusers --root=/tmp/smoke_root /usr/lib/sysusers.d/homelab.conf
     grep -q '^photos:' /tmp/smoke_root/etc/passwd
     grep -q '^photos:.*shiva' /tmp/smoke_root/etc/group
-    grep -q '^sync:' /tmp/smoke_root/etc/passwd
-    grep -q '^sync:.*shiva' /tmp/smoke_root/etc/group
+    grep -q '^docs-sync:' /tmp/smoke_root/etc/passwd
+    grep -q '^docs-sync:.*shiva' /tmp/smoke_root/etc/group
 }
 check "service users" check_sysusers
 
