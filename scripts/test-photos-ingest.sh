@@ -65,4 +65,9 @@ grep -q "no longer matches the manifest" "$work/log" || fail "the changed archiv
 [ -f "$PHOTOS_ROOT/2021/07/holiday-again.jpg" ] || fail "the inbox copy was lost when the archived copy had changed"
 [ "$(cat "$PHOTOS_ROOT/2021/07/holiday.jpg")" = "edited in place" ] || fail "the changed archived copy was overwritten"
 
+# The outbox holds a copy, not a link: editing the outbox file leaves the archive alone.
+[ -f "$PHOTOS_SCRATCH/Outbox/holiday.jpg" ] || fail "holiday.jpg was not copied into the outbox"
+[ "$(stat -c %i "$PHOTOS_SCRATCH/Outbox/holiday.jpg")" != "$(stat -c %i "$PHOTOS_ROOT/2021/07/holiday.jpg")" ] \
+    || fail "the outbox file is a hard link to the archive"
+
 echo "photos-ingest rules: PASS"

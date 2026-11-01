@@ -101,7 +101,7 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
 └── Scratch/                # staging areas, shared over Samba
     └── Photos/             # photo staging
         ├── Inbox/          # uploads from the phone, dated in photos-review, then ingested
-        ├── Outbox/         # hard links to new files, synced to the Pixel XL
+        ├── Outbox/         # copies of new files, synced to the Pixel XL
         ├── manifest        # JSON lines: original and archived SHA-256 of each file, for duplicate checks
         └── .review         # JSON lines: which inbox files have been dated, and their hashes
 ```
@@ -413,7 +413,7 @@ server is the hub, and the library on the server is the permanent archive.
 
 ```
 Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──► Photos/YYYY/MM (permanent)
-                                                          └─► Scratch/Photos/Outbox (hard links)
+                                                          └─► Scratch/Photos/Outbox (copies)
                                                   FolderSync (two-way, manual)
                                                         │
                                                     Pixel XL
@@ -485,7 +485,7 @@ saving midnight.
 - Any other file is moved into `Photos/YYYY/MM/`, using its EXIF capture date. A file
   with no usable date stays in `Scratch/Photos/Inbox/`. A name clash keeps both files, with a
   short hash added to the new name.
-- A hard link to the file is placed in `Scratch/Photos/Outbox/`.
+- A copy of the file is placed in `Scratch/Photos/Outbox/`. It's a copy, not a hard link, so the phone's account can't reach the archive through it.
 - Files modified in the last minute are skipped, in case the upload is still
   running.
 
@@ -538,7 +538,7 @@ inbox.
 
 **If something goes missing.** The library is the safety net. If a batch never
 reached one of the accounts and the phone still has the files, back them up
-before freeing space. If the space is already freed, hard-link those files from
+before freeing space. If the space is already freed, copy those files from
 `Photos/YYYY/MM/` into `Scratch/Photos/Outbox/` again. The next FolderSync run sends them to the Pixel
 XL, and then back them up to each account in turn.
 

@@ -4,7 +4,8 @@
 # The archive is in $PHOTOS_ROOT (default /var/srv/data/Photos). The staging files are in
 # $PHOTOS_SCRATCH (default /var/srv/data/Scratch/Photos):
 #   inbox/    new uploads (FolderSync writes here). Only top-level files are read.
-#   outbox/   hard links to newly added files, synced to the Pixels
+#   outbox/   copies of newly added files, synced to the Pixels. Copies, not hard links, so
+#             the phone's account can't reach the archive through the outbox.
 #   manifest  one JSON object per archived file:
 #               {"orig": <original sha256>, "sha": <archived sha256>, "rel": <path>}
 #             rel is relative to the archive, so it's the same wherever the manifest is.
@@ -22,7 +23,7 @@
 # Anything else stays in inbox/ and is listed as needing a date.
 #
 # Each ingested file is either a duplicate of an archived file (removed from the
-# inbox), or moved into YYYY/MM/ and linked into outbox/.
+# inbox), or moved into YYYY/MM/ and copied into outbox/.
 #
 # Usage: sudo photos-ingest [--dry-run]
 set -euo pipefail
@@ -217,14 +218,14 @@ while IFS= read -r -d '' f; do
         --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"
     [ -n "${copies[$orig]+x}" ] || copies["$orig"]="${dest#"$root"/}"
 
-    # The archive is the copy of record, so a failed outbox link is logged, not
+    # The archive is the copy of record, so a failed outbox copy is logged, not
     # fatal: the run goes on to the next file.
     out="$outbox/$(basename "$dest")"
     if [ -e "$out" ]; then
         out="$outbox/$(basename "${dest%.*}")_${sha:0:8}.${ext}"
     fi
-    if ! run ln -- "$dest" "$out"; then
-        log "could not link into outbox: $name"
+    if ! run cp -- "$dest" "$out"; then
+        log "could not copy into outbox: $name"
     fi
 
     log "added: $name -> ${dest#"$root"/}"
