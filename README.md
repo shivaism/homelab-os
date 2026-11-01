@@ -139,6 +139,10 @@ The shares are in the image, but the server needs these steps once.
    sudo smbpasswd -a foldersync
    ```
 
+   Use letters and digits only for the `foldersync` password. Other characters can be mistyped or
+   mangled between the terminal, FolderSync and macOS, which makes logins fail with no clear reason.
+   Keep the password in Vaultwarden and re-enter it on the phone after any reset.
+
 2. **Check the router's zone forwarding.** The `lan` and `vpn` zones must forward to
    `homelab` (under Network → Firewall → Zones). They already do, so Samba needs no
    traffic rule. A rule is only needed if that forwarding is removed.
