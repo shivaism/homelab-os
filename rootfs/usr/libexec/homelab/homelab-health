@@ -138,16 +138,29 @@ check_exports() {
 }
 
 # The certificate Caddy serves on 443. Reading it over the network also catches a
-# failed renewal, since the old certificate eventually expires.
+# failed renewal, since the old certificate eventually expires. Like the probes, an
+# unreadable certificate takes three hourly runs in a row to alert: on a slow boot
+# Caddy may not be serving yet when the first post-boot run happens, and one
+# false page at high priority is worse than three hours' delay.
 check_cert() {
-    local host cert end
+    local host cert end fails n
     host="$(cat /usr/share/homelab/health/cert-host)"
     cert="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null)"
     if ! printf '%s\n' "$cert" | openssl x509 -noout >/dev/null 2>&1; then
-        raise cert-unreadable high "Could not read the certificate for $host from Caddy"
-        note "certificate $host: unreadable"
+        fails="$STATE/cert-unreadable"
+        n="$(cat "$fails" 2>/dev/null || true)"
+        case "$n" in ''|*[!0-9]*) n=0 ;; esac
+        n=$((n + 1))
+        echo "$n" > "$fails"
+        if [ "$n" -ge 3 ]; then
+            raise cert-unreadable high "Could not read the certificate for $host from Caddy ($n hours)"
+            note "certificate $host: unreadable ($n hours)"
+        else
+            note "certificate $host: unreadable ($n)"
+        fi
         return
     fi
+    rm -f "$STATE/cert-unreadable"
     # Caddy renews the site certificate from Let's Encrypt well before it expires. If renewal
     # fails, the served certificate runs out eventually, so its expiry is the signal to watch.
     end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | cut -d= -f2)"
@@ -169,7 +182,10 @@ check_probes() {
             rm -f "$fails"
             note "service $name: ok"
         else
-            n=$(( $(cat "$fails" 2>/dev/null || echo 0) + 1 ))
+            # An empty or torn count file counts as no failures yet.
+            n="$(cat "$fails" 2>/dev/null || true)"
+            case "$n" in ''|*[!0-9]*) n=0 ;; esac
+            n=$((n + 1))
             echo "$n" > "$fails"
             if [ "$n" -ge 3 ]; then
                 raise "service-$name" urgent "Service $name has not responded for $n hours: $url"
@@ -201,7 +217,10 @@ send_alerts() {
     while IFS=$'\t' read -r key prio msg; do
         file="$(alert_file "$key")"
         printf '%s\n' "$file" >> "$keep"
-        last="$(cat "$file" 2>/dev/null || echo 0)"
+        # An empty or torn timestamp file reads as "never alerted", not as an error:
+        # an arithmetic error here would silence this alert key for good.
+        last="$(cat "$file" 2>/dev/null || true)"
+        case "$last" in ''|*[!0-9]*) last=0 ;; esac
         if [ $((now - last)) -ge 86400 ] && "$NOTIFY" "$prio" "Homelab alert" "$msg" < /dev/null; then
             printf '%s\n' "$now" > "$file"
         fi
@@ -215,6 +234,8 @@ send_alerts() {
 }
 
 write_status() {
+    # Written to a temp file and renamed: the digest reads this file, and a run
+    # overlapping the rewrite would otherwise email a truncated summary.
     {
         echo "Checked $(date '+%Y-%m-%d %H:%M %Z')"
         cat "$status"
@@ -224,7 +245,8 @@ write_status() {
         else
             echo "Active alerts: none"
         fi
-    } > "$STATE/status.txt"
+    } > "$STATE/status.txt.tmp"
+    mv "$STATE/status.txt.tmp" "$STATE/status.txt"
 }
 
 check_disks

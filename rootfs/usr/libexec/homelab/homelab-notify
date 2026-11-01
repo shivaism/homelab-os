@@ -33,8 +33,10 @@ logger -t homelab-notify -p user.warning -- "[$priority] $title: $message"
 
 if [ -r /var/lib/homelab/alerting/ntfy-topic ]; then
     topic="$(tr -d '[:space:]' < /var/lib/homelab/alerting/ntfy-topic)"
+    # --data-raw, not -d: -d reads an @-leading message as a file to upload, which
+    # fails and drops the alert.
     if [ -n "$topic" ] && ! curl -fsS -m 20 -H "Title: $title" -H "Priority: $level" \
-        -d "$message" "https://ntfy.sh/$topic" >/dev/null; then
+        --data-raw "$message" "https://ntfy.sh/$topic" >/dev/null; then
         failed=1
     fi
 fi

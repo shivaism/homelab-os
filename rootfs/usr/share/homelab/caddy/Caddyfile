@@ -34,7 +34,7 @@ import /etc/caddy/allowed.caddyfile
 	@wifi host wifi.shiva.co
 	@photos host photos.shiva.co
 
-	# VPN-only: Vaultwarden at 127.0.0.1:8000.
+	# Only from the allow-listed networks (home and VPN): Vaultwarden at 127.0.0.1:8000.
 	handle @vault {
 		handle @home {
 			reverse_proxy 127.0.0.1:8000
@@ -42,7 +42,7 @@ import /etc/caddy/allowed.caddyfile
 		respond 403
 	}
 
-	# VPN-only: Homepage at 127.0.0.1:3001.
+	# Only from the allow-listed networks (home and VPN): Homepage at 127.0.0.1:3001.
 	handle @home_page {
 		handle @home {
 			reverse_proxy 127.0.0.1:3001
@@ -50,7 +50,7 @@ import /etc/caddy/allowed.caddyfile
 		respond 403
 	}
 
-	# VPN and home network only: the router's admin page, on its homelab address. Its
+	# Only from the allow-listed networks (home and VPN): the router's admin page, on its homelab address. Its
 	# certificate is self-signed, so Caddy doesn't verify it on this hop.
 	handle @router {
 		handle @home {
@@ -63,7 +63,7 @@ import /etc/caddy/allowed.caddyfile
 		respond 403
 	}
 
-	# VPN and home network only: Cockpit on this server. Cockpit only accepts requests from
+	# Only from the allow-listed networks (home and VPN): Cockpit on this server. Cockpit only accepts requests from
 	# the origins listed in cockpit.conf, so cockpit.shiva.co must be listed there.
 	handle @cockpit {
 		handle @home {
@@ -76,7 +76,7 @@ import /etc/caddy/allowed.caddyfile
 		respond 403
 	}
 
-	# VPN and home network only: the Wi-Fi access point's admin page, on its main-VLAN
+	# Only from the allow-listed networks (home and VPN): the Wi-Fi access point's admin page, on its main-VLAN
 	# address, reached through the router's rule for the server. The AP serves plain HTTP.
 	handle @wifi {
 		handle @home {
@@ -85,7 +85,8 @@ import /etc/caddy/allowed.caddyfile
 		respond 403
 	}
 
-	# VPN-only: the photo review page at 127.0.0.1:8765. The page only listens on loopback.
+	# Only from the allow-listed networks (home and VPN): the photo review page at 127.0.0.1:8765.
+	# The page only listens on loopback.
 	handle @photos {
 		handle @home {
 			reverse_proxy 127.0.0.1:8765

@@ -3,7 +3,8 @@
 # never reaches Google or the sync unit. Checks: the first run only saves a position; no changes
 # does nothing; changes while a sync runs do nothing; changes with an idle sync ask for one; a
 # failed sync waits before asking again; mark saves the position; the token is reused until it
-# is old, and a run's start and commit keep the position right. Needs jq.
+# is old, and a run's start and commit keep the position right; an expired position is re-read
+# with a sync asked for, and a network failure is not mistaken for an expired one. Needs jq.
 #
 # Usage: scripts/test-drive-changes.sh
 set -euo pipefail
@@ -25,7 +26,18 @@ url="${*: -1}"
 echo "curl ${url##*/}" >> "$CALLS"
 case "$url" in
     *startPageToken*) printf '{"startPageToken":"%s"}\n' "$FAKE_START" ;;
-    *) if [ "${FAKE_CHANGES:-no}" = yes ]; then echo '{"changes":[{"fileId":"x"}]}'; else echo '{"changes":[]}'; fi ;;
+    *)
+        # A Google answer the script should treat as a rejected position, or a
+        # network failure it should not.
+        if [ -n "${FAKE_CHANGES_CODE:-}" ]; then
+            echo "curl: (22) The requested URL returned error: $FAKE_CHANGES_CODE" >&2
+            exit 22
+        fi
+        if [ -n "${FAKE_CHANGES_NETFAIL:-}" ]; then
+            echo "curl: (7) Failed to connect" >&2
+            exit 7
+        fi
+        if [ "${FAKE_CHANGES:-no}" = yes ]; then echo '{"changes":[{"fileId":"x"}]}'; else echo '{"changes":[]}'; fi ;;
 esac
 STUB
 cat > "$work/bin/rclone" <<'STUB'
@@ -119,5 +131,23 @@ run check
 echo "$(( $(date +%s) - 4000 )) old" > "$state/access-token"
 run check
 [ "$(calls_to 'rclone about')" = 1 ] || fail "an old token was not refreshed"
+
+# 9. An expired position (Google answers 410) is re-read from startPageToken, and a
+#    sync is asked for, since anything could have changed in the gap.
+echo 205 > "$state/changes-position"
+run check FAKE_CHANGES_CODE=410 FAKE_START=300
+[ "$(cat "$state/changes-position")" = 300 ] || fail "an expired position was not re-read"
+[ -e "$state/trigger" ] || fail "an expired position did not ask for a sync"
+rm -f "$state/trigger" "$state/last-trigger"
+
+# 10. A network failure is not a rejected position: the check fails, and the
+#     position and the backoff are left alone.
+echo 300 > "$state/changes-position"
+echo 0 > "$state/last-trigger"
+if run check FAKE_CHANGES_NETFAIL=yes; then
+    fail "a network failure did not fail the check"
+fi
+[ "$(cat "$state/changes-position")" = 300 ] || fail "a network failure changed the position"
+[ ! -e "$state/trigger" ] || fail "a network failure asked for a sync"
 
 echo "drive-changes decisions: PASS"

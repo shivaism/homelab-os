@@ -6,7 +6,7 @@
 #   drive-changes start    save the change position as the sync starts (pending until commit)
 #   drive-changes commit   make the pending position the current one, after a successful run
 #
-# It runs as the sync user, with the same encrypted token as the sync, and it only reads Drive.
+# It runs as the docs-sync user, with the same encrypted token as the sync, and it only reads Drive.
 # Each check is one small request. The access token is refreshed about once an hour, by rclone
 # on a private copy of its config, so no OAuth client secret is needed here. See the README,
 # "Drive sync".
@@ -42,6 +42,8 @@ access_token() {
     now="$(date +%s)"
     if [ -f "$access" ]; then
         read -r issued token < "$access" || true
+        # A damaged file reads as "no token yet": the age arithmetic must not break.
+        case "${issued:-}" in ''|*[!0-9]*) issued=0 ;; esac
         if [ -n "${token:-}" ] && [ $((now - issued)) -lt "$token_life" ]; then
             printf '%s' "$token"
             return 0
@@ -52,7 +54,10 @@ access_token() {
     rclone --config "$copy" about personal: >/dev/null
     token="$(config_value "$copy" token | jq -r .access_token)"
     umask 077
-    printf '%s %s\n' "$now" "$token" > "$access"
+    # Temp file then rename, so a reader never sees a torn write: a half-written
+    # timestamp would break the age arithmetic on every later run.
+    printf '%s %s\n' "$now" "$token" > "$access.tmp"
+    mv "$access.tmp" "$access"
     printf '%s' "$token"
 }
 
@@ -85,8 +90,29 @@ check() {
     fi
 
     # One change is enough to know there's something to sync. Its details don't matter here.
-    local changes active result now last
-    changes="$(api_get "changes?pageToken=$(cat "$position")&spaces=drive&pageSize=1&fields=changes(fileId)")"
+    local changes rc active result now last
+    if changes="$(api_get "changes?pageToken=$(cat "$position")&spaces=drive&pageSize=1&fields=changes(fileId)")"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    if [ "$rc" -eq 22 ]; then
+        # HTTP 4xx, typically the 410 Google sends when a saved position has expired
+        # (after long enough without runs, or a resync). Left alone, every check fails
+        # until the hourly backstop sync happens to commit a fresh position. Re-read
+        # the position now and ask for a sync: bisync reconciles whatever changed in
+        # the gap, and later checks count from the new position. Other failures —
+        # network trouble, a dead token — are left to fail the unit and be retried.
+        log "Drive rejected the change position; re-reading it and asking for a sync"
+        save_position "$position" || return 1
+        printf '%s\n' "$(date +%s)" > "$last_trigger"
+        printf '%s\n' "$(date +%s)" > "$trigger"
+        log "saved a new change position; asked for a sync"
+        return 0
+    fi
+    if [ "$rc" -ne 0 ]; then
+        exit "$rc"
+    fi
     if [ "$(jq '.changes | length' <<<"$changes")" = 0 ]; then
         return 0
     fi
@@ -104,13 +130,17 @@ check() {
     last=0
     if [ -f "$last_trigger" ]; then
         last="$(cat "$last_trigger")"
+        case "$last" in ''|*[!0-9]*) last=0 ;; esac
     fi
     if [ "$result" != success ] && [ $((now - last)) -lt "$retry_after" ]; then
         return 0
     fi
 
-    printf '%s\n' "$now" > "$last_trigger"
-    printf '%s\n' "$now" > "$trigger"
+    # Temp file then rename, so a reader never sees a torn write.
+    printf '%s\n' "$now" > "$last_trigger.tmp"
+    mv "$last_trigger.tmp" "$last_trigger"
+    printf '%s\n' "$now" > "$trigger.tmp"
+    mv "$trigger.tmp" "$trigger"
     log "changes in Drive; asked for a sync"
 }
 

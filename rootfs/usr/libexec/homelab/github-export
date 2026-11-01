@@ -118,17 +118,20 @@ export_repo() {
 }
 
 # Remove the copies that the older group-folder layout left in Projects/<group>/<repo>. A group
-# folder has no .export file of its own, but the repos inside it do. A group folder is removed
-# once it's empty, so nothing else is touched.
+# folder has no .export file of its own, but the repos inside it do. The group folder is
+# removed once it's empty — but only when it actually held such copies, so an empty folder
+# of your own in Projects is never touched.
 for g in "$projects"/*/; do
     [ -f "$g/.export" ] && continue
+    legacy=false
     for r in "$g"*/; do
         if [ -f "$r/.export" ]; then
+            legacy=true
             log "removing the nested copy: $(basename "$g")/$(basename "$r")"
             rm -rf -- "$r"
         fi
     done
-    rmdir -- "$g" 2>/dev/null || true
+    $legacy && rmdir -- "$g" 2>/dev/null || true
 done
 
 failed=0

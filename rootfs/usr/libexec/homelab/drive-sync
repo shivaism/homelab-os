@@ -22,9 +22,11 @@ if [ "$mode" = resync ]; then
 fi
 
 # Google Docs, Sheets and Slides are exported to Office formats, and no import formats are
-# set, so an edited Office file stays an Office file. --max-delete stops the run if more
-# than 20% of the files would be deleted, so a missing or emptied folder can't wipe the
-# other side. --links stores each symlink in Drive as a small text file, with a .rclonelink
+# set, so an edited Office file stays an Office file. --max-delete is a file count, not a
+# percentage: it stops the run if more than 20 files would be deleted, so a missing or
+# emptied folder can't wipe the other side. A big folder move also looks like deletes, and
+# aborts here, so raise this number deliberately before moving a large tree.
+# --links stores each symlink in Drive as a small text file, with a .rclonelink
 # extension, and turns it back into a symlink on the server. Conflicting edits keep both copies,
 # with a .conflict suffix. --fast-list asks Drive for the whole tree in a few large requests,
 # instead of one per folder. A dry run on the server took 13 seconds with it, and 146 without,

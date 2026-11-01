@@ -5,13 +5,15 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=sync
-Group=sync
+User=docs-sync
+Group=docs-sync
 UMask=0002
 # The same encrypted token as the sync. The watcher only reads Drive.
 LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
 # The watcher's state shares the sync's state directory, so mark and check see the same position.
+# It holds the decrypted config copy and the access token, so keep it private.
 StateDirectory=drive-sync
+StateDirectoryMode=0700
 Environment=HOME=/var/lib/drive-sync
 TimeoutStartSec=5min
 ExecStart=/usr/libexec/homelab/drive-changes check
