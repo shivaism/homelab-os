@@ -412,6 +412,11 @@ class Handler(BaseHTTPRequestHandler):
                    "form-action 'self'")
             return self._send(HTTPStatus.OK, (STATIC / "index.html").read_bytes(),
                               "text/html; charset=utf-8", csp=csp)
+        if path == "/app.js":
+            # The page's script lives in its own file, because the Content Security Policy
+            # doesn't allow inline scripts. Only this file is served under this path.
+            return self._send(HTTPStatus.OK, (STATIC / "app.js").read_bytes(),
+                              "application/javascript; charset=utf-8")
         if path == "/api/pending":
             return self._json(HTTPStatus.OK, pending())
         if path.startswith("/thumb/"):

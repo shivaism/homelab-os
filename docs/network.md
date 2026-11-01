@@ -131,6 +131,12 @@ and `shiva.co` rules already cover it.
 gateway. On the router, add a `server=/<name>/127.0.0.1#5453` line, then restart dnsmasq. Check
 the answer with `nslookup` on the router.
 
+**Remove a public name.** Delete its record in Cloudflare, then check that the name no longer
+answers there. On the router, remove its `server=` line if it has one. Then add an empty
+`address` line for it, `uci add_list dhcp.@dnsmasq[0].address='/<name>/'`, which makes it
+return NXDOMAIN. Without that line, the `shiva.co` override would send the name to the server.
+Restart dnsmasq and check with `nslookup` on the router.
+
 **Change the server's address.** Update the router's `address` lines, then the Caddy
 environment file where the router and AP addresses are set. Update the private values file too.
 

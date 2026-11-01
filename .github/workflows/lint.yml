@@ -59,6 +59,10 @@ jobs:
         # Checks photos-index on a small archive: duplicates, the manifest, and dry runs.
         run: scripts/test-photos-index.sh
 
+      - name: Photo review page
+        # Checks that the page has no inline script, and that /app.js is served.
+        run: scripts/test-photos-review.sh
+
       - name: Router snapshot pruning
         # Checks that router-backup keeps only the newest snapshots.
         run: scripts/test-router-backup.sh
