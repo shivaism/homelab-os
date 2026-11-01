@@ -1,16 +1,22 @@
-# Runbooks — temporary, for review
+# Runbooks
 
 Five sections: two planned changes (runbooks 1–2), the remote-access design
 (runbook 4), a ladder for bringing the routers into IaC (runbook 5), and a list of
-further ideas for the OCI VM (section 3). Nothing here is implemented yet; this file
-is untracked and can be deleted once its content moves into the README (or is
-dropped).
+further ideas for the OCI VM (section 3). The file is tracked in git. Some of what
+it describes is now in the image; each runbook says which parts are still planned.
 Account naming: **A** = personal Drive (documents bisync), **B** = secondary account
 (documents mirror), **C** = restic target (`gdrive:Backups`).
 
 ---
 
 ## 1. Offsite backup to an Oracle Cloud VM (restic → rest-server)
+
+> **Note (2026-11).** The offsite copy already works, differently: the homelab
+> copies its restic repository to the Oracle VM over SFTP, by hand. There is no
+> rest-server on the VM yet. This runbook describes the planned append-only
+> rest-server hardening of that target, and stays here for when that work
+> happens. What runs today is described in the README, under "Offsite copy to
+> the Oracle VM".
 
 ### Design decisions
 
@@ -143,9 +149,9 @@ Drive, OCI) — a temporary return to the two-copy status quo, not data loss.
   of Account A's Drive. Remote-to-remote (streams through the server); the local
   `documents/` tree is untouched, so no contention with the bisync, watcher, or Samba.
   Includes `Projects/`, because the source is `personal:` itself.
-- **Deletions propagate** (true mirror), guarded by `--max-delete`. Note the semantics
-  change from the existing script: in bisync it's a *percentage* (`10` = 10%); in
-  plain sync it's a **file count** — suggest `--max-delete 25`.
+- **Deletions propagate** (true mirror), guarded by `--max-delete`, a **file count** in
+  both bisync and plain sync (corrected from an earlier note that claimed a percentage;
+  bisync's `--max-delete` counts files too) — the bisync uses `--max-delete 20`.
 - **Least-privileged token**: `drive.file` scope on Account B suffices (rclone only
   touches files it created there). Own config file `rclone-mirror.conf`, revocable
   alone, per the existing token-isolation principle.
@@ -164,7 +170,7 @@ Drive, OCI) — a temporary return to the two-copy status quo, not data loss.
   dir, `exec rclone sync personal: gdriveb: --config ... --max-delete 25
   --drive-export-formats docx,xlsx,pptx --log-level INFO`.
 - `homelab-drive-mirror.service` — same sandbox block as `drive-sync.service`, minus
-  `ReadWritePaths` and `StateDirectory`; `User=sync`.
+  `ReadWritePaths` and `StateDirectory`; `User=docs-sync`.
 - `homelab-drive-mirror.timer` — ships **disabled** (like `homelab-drive-sync.timer`),
   enabled once the credential exists.
 
@@ -221,8 +227,8 @@ Ideas 1 (tunnel host) and 2 (VPN endpoint) were promoted into runbook 4. Remaini
 1. **Outside-in monitoring.** Alerting currently dies with the homelab. A cron on the
    VM probing the homelab's services and DNS — plus a tiny status page — adds the
    vantage point that can't exist from inside. Complements healthchecks.io as the
-   dead-man's switch; can also verify from outside that the nightly copy to the
-   rest-server actually landed.
+   dead-man's switch; can also verify from outside that the nightly offsite copy
+   actually landed.
 2. **Secondary DNS.** Only if the DNS story has a single point of failure worth
    fixing: a hidden secondary (NSD/PowerDNS as slave) is classic redundancy for
    near-zero resource cost.
@@ -248,13 +254,13 @@ router model in runbook 4.
 
 ### Tier 1 — Drift detection (read-only, fold into the router-backup job)
 
-The planned nightly router-backup job already SSHes to each router for
+The nightly router-backup job already SSHes to each router for
 `sysupgrade -b`. Extend it to also fetch `/etc/config/*`, `/etc/sysupgrade.conf`, and
 `opkg list-installed`, and diff against a committed baseline in the homelab repo.
 Divergence → `homelab-notify` alert (same pattern as `expected-backups`).
 
 Value: git becomes the record of what the routers should look like, checked nightly.
-Catches forgotten hand-edits. ~30 lines added to a job that already exists on paper.
+Catches forgotten hand-edits. ~30 lines added to a job that already exists.
 
 ### Tier 2 — Declarative apply (push)
 
@@ -289,7 +295,7 @@ sysupgrade images per device profile. Pipeline mirrors the bootc one:
   `sysupgrade -n` full reflash that re-derives everything from the image — the
   greenboot-equivalent "return to declared state".
 - **Secrets**: never bake WG private keys or tokens into images. Keys stay on the
-  devices; the planned nightly backup captures them (restic-encrypted), and the
+  devices; the nightly router backup captures them (restic-encrypted), and the
   committed config references them.
 
 Middle option skipped deliberately: ASU (Attended Sysupgrade) builds custom
@@ -297,7 +303,7 @@ Middle option skipped deliberately: ASU (Attended Sysupgrade) builds custom
 
 ### Sequencing
 
-Tier 1 when the router-backup job is built (highest value per line). Tier 2 when
+Tier 1 now: the router-backup job it builds on exists (highest value per line). Tier 2 when
 the watchdog is built. Tier 3 when router config churn justifies the flash-and-
 canary workflow.
 
@@ -445,7 +451,7 @@ runbook 1, Portability).
 
 - Shares the VM with the rest-server (runbook 1) — restic over HTTPS (TCP/443) and
   AWG (UDP) coexist behind the same security list; no Caddy involvement for AWG.
-- Composes with the router-backup plan in the README: the homelab SSHes *out* to the
+- Composes with the router-backup job in the README: the homelab SSHes *out* to the
   routers, which already fits the unreachable-router model.
 - The portability principle still holds: if the VM dies, remote access falls back to
   break-glass, and the backup repo migrates per runbook 1.

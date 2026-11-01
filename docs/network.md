@@ -144,4 +144,3 @@ environment file where the router and AP addresses are set. Update the private v
 - Clients that cached an old answer keep it until their cache expires.
 - VPN clients can use the router for DNS, since the firewall allows it. Whether the VPN
   profile actually sets the router as their DNS server hasn't been checked.
-- The Cloudflare plugin and token in the Caddy setup aren't used any more, and can be removed.
