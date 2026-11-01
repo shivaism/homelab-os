@@ -56,4 +56,13 @@ run_ingest
 [ ! -e "$inbox/holiday-copy.jpg" ] || fail "a duplicate was left in the inbox"
 [ "$(find "$PHOTOS_ROOT" -type f | wc -l | tr -d ' ')" = 1 ] || fail "a duplicate was archived"
 
+# The archived copy changed after it was recorded (an in-place edit over Samba): the inbox
+# copy is not deleted as a duplicate. It is filed as a new file, so no photo is lost.
+add_photo holiday-again.jpg "2021:07:04 10:00:00"
+printf 'edited in place' > "$PHOTOS_ROOT/2021/07/holiday.jpg"
+run_ingest
+grep -q "no longer matches the manifest" "$work/log" || fail "the changed archived copy was not reported"
+[ -f "$PHOTOS_ROOT/2021/07/holiday-again.jpg" ] || fail "the inbox copy was lost when the archived copy had changed"
+[ "$(cat "$PHOTOS_ROOT/2021/07/holiday.jpg")" = "edited in place" ] || fail "the changed archived copy was overwritten"
+
 echo "photos-ingest rules: PASS"
