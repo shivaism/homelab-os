@@ -1,0 +1,45 @@
+[Unit]
+Description=Check the OpenWrt routers for configuration drift
+# Runs on tonight's snapshot: after the router backup has finished. Wants= pulls
+# the backup in when the drift check is started without it, so the ordering holds
+# even when the backup's timer hasn't fired. A failed backup doesn't block the
+# check: it compares against the newest snapshot it has.
+Wants=homelab-router-backup.service
+After=homelab-router-backup.service
+# The encrypted export token is created by the GitHub export setup (see the
+# README). Until then the unit skips — cleanly, not as a failure — the way the
+# other setup-gated units behave.
+ConditionPathExists=/var/lib/homelab/secrets/github_token.cred
+
+[Service]
+Type=oneshot
+# Runs as root: it reads the backups (root-owned) and writes the baseline cache
+# under /var/lib/homelab/config. Network is needed for the baseline fetch.
+LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred
+ExecStart=/usr/libexec/homelab/router-drift
+TimeoutStartSec=10min
+Nice=10
+IOSchedulingClass=idle
+
+# Sandboxing. Only the config tree (the baseline cache) and the backups tree
+# (the drift diffs) are writable.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab/config /var/lib/homelab/backups
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
