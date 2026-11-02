@@ -141,10 +141,11 @@ check() {
         # enough without runs, or a resync). Left alone, every check fails until
         # the hourly backstop sync happens to commit a fresh position. Re-read the
         # position now and ask for a sync: bisync reconciles whatever changed in
-        # the gap, and later checks count from the new position. The same guards as
-        # an ordinary change apply: while a sync runs, its commit brings the position
-        # from its own start, and overwriting it from here would undo that; after a
-        # failed sync, the backoff spaces the retries.
+        # the gap, and later checks count from the new position. The position is saved
+        # even while a sync runs: that sync's commit then replaces it with the sync's own
+        # start position, which is older but still valid, so the only cost is re-checking
+        # a few changes. The sync request itself goes through the same guards as an
+        # ordinary change.
         log "Drive rejected the change position; re-reading it"
         save_position "$position" || return 1
         ask_for_sync "saved a new change position; asked for a sync"

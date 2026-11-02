@@ -150,9 +150,20 @@ flock -w 300 8 || { log "a Drive sync held the tree lock for 5 minutes; exiting"
 # OOM, the 04:00 reboot) used to leave the tree changed with no marker, and the next
 # sync then wanted to delete the files itself and tripped its guard.
 mass_delete=0
+failed=0
+# A ceiling on what one run may remove. The sync's guard is raised by this count, so a wrong
+# answer from GitHub (every repo reported archived, say) would otherwise let the sync delete
+# the whole tree on Drive. Past the ceiling the copy stays, the run fails, and the removal
+# is done by hand if it is really intended.
+max_removals=1000
 removed() {
     local n prev=0 total
     n="$(find "$1" -type f 2>/dev/null | wc -l)"
+    if [ $((mass_delete + n)) -gt "$max_removals" ]; then
+        log "refusing to remove $1: this run would remove more than $max_removals files"
+        failed=1
+        return 0
+    fi
     mass_delete=$((mass_delete + n))
     if [ -f "$drive_state/mass-delete" ]; then
         read -r prev < "$drive_state/mass-delete" || true
@@ -182,7 +193,6 @@ for g in "$projects"/*/; do
     $legacy && rmdir -- "$g" 2>/dev/null || true
 done
 
-failed=0
 exported=0
 while IFS=$'\t' read -r group name full pushed; do
     [ -n "${name:-}" ] || continue
