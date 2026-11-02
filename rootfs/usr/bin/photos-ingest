@@ -92,6 +92,19 @@ while IFS= read -r bad; do
     log "skipping bad manifest line: ${bad:0:100}"
 done < <(jq -Rr 'fromjson? // . | select(type == "string")' "$manifest" 2>/dev/null || true)
 
+# The review file, read once the same way: reviewed hash -> original hash, first
+# entry wins. photos-review takes the same lock when it writes, so the file can't
+# change under this run. Re-reading the whole file per inbox file made a backlog
+# of a few thousand cost minutes of jq alone.
+declare -A reviewed=()
+while IFS= read -r -d '' rev && IFS= read -r -d '' orig; do
+    [ -n "${reviewed[$rev]+x}" ] || reviewed["$rev"]="$orig"
+done < <(jq -jR 'fromjson? // empty | select(.reviewed? and .orig?) | .reviewed, "\u0000", .orig, "\u0000"' \
+    "$review" 2>/dev/null || true)
+while IFS= read -r bad; do
+    log "skipping bad review line: ${bad:0:100}"
+done < <(jq -Rr 'fromjson? // . | select(type == "string")' "$review" 2>/dev/null || true)
+
 # Print the archived path of the file with this original hash, if the copy is
 # still on disk. A manifest line alone isn't enough.
 existing_copy() {
@@ -99,17 +112,9 @@ existing_copy() {
     [ -n "$rel" ] && [ -f "$root/$rel" ] && printf '%s' "$rel"
 }
 
-# Print the original hash recorded for a reviewed file, if this exact content
-# was reviewed. Any change to the file gives a new hash, so it has no entry. Each
-# line is parsed on its own, as with the manifest, so one bad line can't hide the
-# reviews behind it.
-reviewed_original() {
-    jq -Rr --arg h "$1" 'fromjson? | select(.reviewed == $h) | .orig' \
-        "$review" 2>/dev/null | head -n1 || true
-}
-
-# Read the capture-date tags in one ExifTool call, as JSON. Dates come back
-# formatted as YYYY/MM.
+# Read the capture-date tags of one file in one ExifTool call, as JSON. Dates come
+# back formatted as YYYY/MM. Only the fallback below uses this; the main path reads
+# every file's tags in chunked calls.
 read_meta() {
     exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null || echo '[{}]'
 }
@@ -136,7 +141,53 @@ dupes=0
 held=0
 skipped=0
 
+# The inbox listing, taken once: the loop below moves files out, and find works from
+# a snapshot either way.
+files=()
 while IFS= read -r -d '' f; do
+    files+=("$f")
+done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
+
+# ExifTool costs about 100 ms to start, and one call per file made a backlog of a
+# few thousand take many minutes of process starts alone. Read every media file's
+# tags in one call per chunk instead, and record the usable capture month per file. The key is the path
+# ExifTool echoes back (SourceFile) — the same string find printed, so a file name
+# with spaces or a newline round-trips whole. read_meta and folder_from remain for
+# the fallback below.
+declare -A metas=()
+chunk=()
+read_chunk() {
+    local out f src dir
+    if out="$(exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "${chunk[@]}" 2>/dev/null)" && [ -n "$out" ]; then
+        while IFS= read -r -d '' src && IFS= read -r -d '' dir; do
+            metas["$src"]="$dir"
+        done < <(printf '%s' "$out" | jq -j '.[]? | (.SourceFile // empty) as $s |
+                ([.DateTimeOriginal, .CreateDate, .MediaCreateDate]
+                 | map(select(. != null) | tostring)
+                 | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$"))))
+                | first // empty | $s, "\u0000", ., "\u0000"' 2>/dev/null || true)
+    else
+        # ExifTool failed for the whole chunk: fall back to one call per file, so a
+        # broken chunk costs the old speed, not every file in it being held.
+        for f in "${chunk[@]}"; do
+            metas["$f"]="$(read_meta "$f" | folder_from)"
+        done
+    fi
+    chunk=()
+}
+for f in "${files[@]}"; do
+    lower="${f##*/}"; lower="${lower,,}"
+    [[ "$lower" =~ $media_re ]] || continue
+    chunk+=("$f")
+    if [ "${#chunk[@]}" -ge 200 ]; then
+        read_chunk
+    fi
+done
+if [ "${#chunk[@]}" -gt 0 ]; then
+    read_chunk
+fi
+
+for f in "${files[@]}"; do
     name="$(basename "$f")"
     lower="${name,,}"
 
@@ -150,14 +201,14 @@ while IFS= read -r -d '' f; do
     # The file goes in by stdin: a file name with a newline or backslash makes
     # sha256sum escape its output, which would corrupt the hash.
     sha="$(sha256sum < "$f" | cut -d' ' -f1)"
-    meta="$(read_meta "$f")"
+    meta_dir="${metas[$f]-}"
 
     # The original hash is the content as it arrived, before any review edits.
     # Trusted: reviewed and unchanged, or a non-messenger file with a real
     # capture date. Everything else needs a date from photos-review.
-    if orig="$(reviewed_original "$sha")" && [ -n "$orig" ]; then
+    if orig="${reviewed[$sha]-}" && [ -n "$orig" ]; then
         :
-    elif ! is_messenger "$lower" && [ -n "$(folder_from "$meta")" ]; then
+    elif ! is_messenger "$lower" && [ -n "$meta_dir" ]; then
         orig="$sha"
     elif [ -n "${copies[$sha]+x}" ]; then
         # A messenger file forwarded again: the same bytes were reviewed and archived
@@ -185,7 +236,7 @@ while IFS= read -r -d '' f; do
         log "the archived copy at $rel no longer matches the manifest; keeping the inbox copy"
     fi
 
-    rel_dir="$(folder_from "$meta")"
+    rel_dir="$meta_dir"
     if [ -z "$rel_dir" ]; then
         log "no usable capture date, held: $name"
         held=$((held + 1))
@@ -256,7 +307,7 @@ while IFS= read -r -d '' f; do
 
     log "added: $name -> ${dest#"$root"/}"
     added=$((added + 1))
-done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
+done
 
 # Drop review entries for files that are no longer in the inbox. Each line is
 # JSON, so any file name round-trips, including ones with spaces or quotes.
