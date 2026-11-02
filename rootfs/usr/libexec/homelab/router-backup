@@ -38,7 +38,7 @@ backup_device() {
     # A second run in the same minute must replace the existing stamp directory, not
     # move this one inside it. mv -T refuses to replace a non-empty directory, so the
     # old stamp is removed first; a run in a new minute never finds one.
-    rm -rf -- "$dir/$stamp"
+    rm -rf -- "${dir:?}/$stamp"
     mv -- "$tmp" "$dir/$stamp" || { rm -rf "$tmp"; return 1; }
     ln -sfn "$stamp" "$dir/latest" || return 1
     # Keep the newest snapshots locally. Restic keeps the history.

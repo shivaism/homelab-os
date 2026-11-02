@@ -119,14 +119,15 @@ read_meta() {
     exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null || echo '[{}]'
 }
 
-# Print YYYY/MM from the first usable capture date. Prints nothing if there's
-# none. Zero dates (0000:00:00, which some messenger apps write) and years before
-# 1990 don't match, so the file is held rather than filed under a guessed month.
+# Print YYYY/MM from the first usable capture date, read from stdin. Prints
+# nothing if there's none. Zero dates (0000:00:00, which some messenger apps
+# write) and years before 1990 don't match, so the file is held rather than
+# filed under a guessed month.
 folder_from() {
     jq -r '.[0] | [.DateTimeOriginal, .CreateDate, .MediaCreateDate]
            | map(select(. != null) | tostring)
            | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$")))
-           | first // empty' <<<"$1" 2>/dev/null || true
+           | first // empty' 2>/dev/null || true
 }
 
 # True for WhatsApp and WeChat filenames. Their dates are the save or receive
