@@ -12,7 +12,12 @@ unattended=0
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 trap 'printf "\n"; say "Cancelled. The upgrade stays queued and applies at the next boot."; exit 130' INT
 
-booted() { bootc status 2>/dev/null | grep imageDigest | head -1 | awk '{print $2}'; }
+# Read the digest from the JSON output, not the YAML one: piped YAML lists the staged
+# deployment before the booted one, so the first imageDigest line is the staged digest
+# whenever an upgrade is queued but not yet rebooted — and this run would then see itself
+# as already on the target, and leave the old image running forever. --json keys the
+# digests unambiguously, the way homelab-boot-report reads them.
+booted() { bootc status --json 2>/dev/null | jq -r '.status.booted.image.imageDigest // empty'; }
 
 say "Step 1/4: finding the target"
 say "Booted now: $(booted)"
@@ -67,13 +72,20 @@ say "Finalising the staged image (ostree admin finalize-staged)"
 ostree admin finalize-staged || { say "Could not finalise the staged image. Not rebooting."; exit 1; }
 
 # set-default takes a deployment's index in the list that ostree admin status prints, not its
-# checksum. Index 0 is the default, the one the next boot uses. Each deployment line has a
-# checksum; the origin lines below them don't.
+# checksum. Index 0 is the default, the one the next boot uses. Each deployment line carries
+# a 64-hex-digit checksum ending in a serial; only those lines count. A bare grep for
+# hex.digits would also match the "Version: 45.20261102.0" line printed under every
+# deployment, which inflates the index whenever the pending deployment isn't first.
 deployment_index() {
     ostree admin status | awk -v want="$1" '
-        /[0-9a-f]+\.[0-9]+/ {
-            i++
-            if (want == "pending" && /\(pending\)/) { print i - 1; exit }
+        {
+            n = split($0, w, /[ \t]+/)
+            for (k = 1; k <= n; k++)
+                if (w[k] ~ /^[0-9a-f]{64}\.[0-9]+$/) {
+                    i++
+                    if (want == "pending" && /\(pending\)/) { print i - 1; exit }
+                    break
+                }
         }'
 }
 pending="$(deployment_index pending)"
