@@ -19,7 +19,11 @@ TimeoutStartSec=30min
 User=docs-sync
 Group=docs-sync
 UMask=0002
-StateDirectory=github-export
+# The sync's state directory too: the export takes the tree lock there before it touches
+# Projects/, and records bulk removals for the sync to raise its delete guard by (see
+# both scripts). Listing it here creates it and makes it writable even on a server
+# where the Drive sync has never run.
+StateDirectory=github-export drive-sync
 Environment=HOME=/var/lib/github-export
 
 # Sandboxing. Network is needed for GitHub; only the documents tree is writable.
