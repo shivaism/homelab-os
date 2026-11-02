@@ -5,6 +5,11 @@ Description=Create the directory layout on the data disk
 RequiresMountsFor=/var/srv/data
 ConditionPathIsMountPoint=/var/srv/data
 After=var-srv-data.mount systemd-sysusers.service
+# The rootless containers bind-mount these directories, and logind starts their user
+# managers early through linger — so order this before them, the way homelab-caddy-creds
+# does. Without it, a boot where the disk mounts slowly had the containers start first
+# and fail their first starts, relying on Restart=always to self-heal.
+Before=user@901.service user@902.service
 
 [Service]
 Type=oneshot

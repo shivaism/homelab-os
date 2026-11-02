@@ -23,9 +23,12 @@ case "${1:-backup}" in
     backup)
         # The paths and exclusions are the ones the README describes. Database files are
         # never backed up live: their dumps are in dumps/, written before this runs.
-        restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
+        # --retry-lock, because a stale lock — the machine lost power mid-backup, and
+        # the next boot reused the PID in it — would otherwise fail every later run
+        # with "repository is already locked" until a manual unlock.
+        restic --retry-lock 10m backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
             --exclude-caches --exclude-file /usr/share/homelab/restic-excludes
-        restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+        restic --retry-lock 10m forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
         ;;
     check)
         restic check

@@ -62,6 +62,10 @@ class BadRequest(ValueError):
     pass
 
 
+class IngestBusy(Exception):
+    """The ingest lock was held by another run when a save wanted it."""
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -105,12 +109,18 @@ def read_review():
 
 def read_exif(path):
     """Read the tags we need in one call. Dates come back formatted as YYYY/MM."""
-    out = subprocess.run(
-        ["exiftool", "-j", "-d", "%Y/%m",
-         *[f"-{t}" for t in DATE_TAGS],
-         "-GPSLatitude", "-GPSLongitude", str(path)],
-        capture_output=True, text=True, timeout=60,
-    )
+    try:
+        out = subprocess.run(
+            ["exiftool", "-j", "-d", "%Y/%m",
+             *[f"-{t}" for t in DATE_TAGS],
+             "-GPSLatitude", "-GPSLongitude", str(path)],
+            capture_output=True, text=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        # One file that makes exiftool hang must not break every poll from every
+        # open tab: the failure isn't cached, so without this each 30-second poll
+        # spawned another 60-second exiftool, indefinitely.
+        return {}
     try:
         return json.loads(out.stdout)[0]
     except (ValueError, IndexError):
@@ -188,7 +198,15 @@ def filename_hint(name):
     """Return (description, UTC datetime or date) for a WhatsApp or WeChat name."""
     m = WA_RE.search(name)
     if m:
-        d = dt.date(int(m.group(2)), int(m.group(3)), int(m.group(4)))
+        # The name matched the messenger regex, but nothing says the date in it is
+        # real: IMG-20241305-WA0001.jpg is syntactically valid and impossible as a
+        # date. Such a file reaches the pending list for sure (ingest holds every
+        # messenger name), and an uncaught ValueError here broke the whole list for
+        # every file until the offending one was removed by hand.
+        try:
+            d = dt.date(int(m.group(2)), int(m.group(3)), int(m.group(4)))
+        except ValueError:
+            return None, None
         return f"saved/received {d.isoformat()}", d
     m = WECHAT_RE.search(name)
     if m:
@@ -327,6 +345,10 @@ def record_review(name, reviewed_sha, original_sha):
     with tmp.open("w") as fh:
         for entry in entries:
             fh.write(json.dumps(entry) + "\n")
+        # On disk before the rename: a power loss otherwise leaves the review file
+        # truncated or missing, and with it every date this page ever saved.
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, REVIEW)
 
 
@@ -370,7 +392,15 @@ def save(body):
 
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(LOCK, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # wait for any ingest run to finish
+        # Non-blocking, and a busy lock is reported, not waited on: an archive index
+        # can hold this lock for hours, and every save that hung for that long would
+        # pile up queued requests in every open tab, all firing when it ended.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise IngestBusy(
+                "an ingest or archive index is running; try again in a few minutes"
+            ) from None
         current, _ = file_info(path)
         original = read_review().get(current, (current, None))[0]
         write_metadata(path, local, offset, lat, lon, is_video)
@@ -476,10 +506,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pending":
             try:
                 return self._json(HTTPStatus.OK, pending())
-            except OSError:
-                # The hourly ingest moves or removes files while this runs; one
-                # request losing the race shouldn't drop the connection. The page
-                # polls again in half a minute.
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                # The hourly ingest moves or removes files while this runs, so an
+                # OSError is the normal race; the others are belt and braces for the
+                # tag readers (a malformed file name, an exiftool that hung). Any of
+                # them losing the race shouldn't drop the connection: the page polls
+                # again in half a minute.
                 return self._json(HTTPStatus.SERVICE_UNAVAILABLE,
                                   {"error": "the inbox is changing; try again"})
         if path.startswith("/thumb/"):
@@ -525,6 +557,10 @@ class Handler(BaseHTTPRequestHandler):
             result = save(body)
         except BadRequest as exc:
             return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except IngestBusy as exc:
+            # Before the OSError clause: a busy ingest lock is a different situation
+            # from a file that left the inbox, and the message has to say which.
+            return self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
         except (ValueError, TypeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:

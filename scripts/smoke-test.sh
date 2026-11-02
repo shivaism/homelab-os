@@ -61,6 +61,7 @@ check_units() {
         /etc/systemd/system/homelab-digest.timer \
         /etc/systemd/system/homelab-boot-report.service \
         /etc/systemd/system/homelab-upgrade-verify.service \
+        /etc/systemd/system/homelab-caddy-config.service \
         /etc/systemd/system/homelab-caddy-creds.service \
         /etc/systemd/system/homelab-restic-backup.service \
         /etc/systemd/system/homelab-restic-backup.timer \
@@ -84,6 +85,9 @@ check "unit files" check_units
 
 # The photo service user and its group membership are defined. The image's
 # passwd and group files are copied first, so the membership of shiva resolves.
+# The pinned UIDs are asserted too: dynamic users are allocated from the system
+# pool downwards, and if one ever took 901 or 902 first, caddy and vaultwarden
+# would silently get other UIDs, and their quadlet directories would never match.
 check_sysusers() {
     rm -rf /tmp/smoke_root && mkdir -p /tmp/smoke_root/etc
     cp /etc/passwd /etc/group /tmp/smoke_root/etc/
@@ -92,6 +96,8 @@ check_sysusers() {
     grep -q '^photos:.*shiva' /tmp/smoke_root/etc/group
     grep -q '^docs-sync:' /tmp/smoke_root/etc/passwd
     grep -q '^docs-sync:.*shiva' /tmp/smoke_root/etc/group
+    grep -q '^caddy:[^:]*:901:' /tmp/smoke_root/etc/passwd
+    grep -q '^vaultwarden:[^:]*:902:' /tmp/smoke_root/etc/passwd
 }
 check "service users" check_sysusers
 
@@ -149,15 +155,26 @@ check_ingest_formats() {
     printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/.review"
     printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/manifest"
     chown -R photos "$root"
-    PHOTOS_ROOT=$root PHOTOS_SCRATCH=$scratch /usr/bin/photos-ingest --dry-run 2>&1 | grep -q 'duplicate, removing'
+    # Capture, don't pipe: in a pipeline the status is grep's, so an ingest that
+    # printed the duplicate line and then crashed would pass.
+    out="$(PHOTOS_ROOT=$root PHOTOS_SCRATCH=$scratch /usr/bin/photos-ingest --dry-run 2>&1)"
+    printf '%s' "$out" | grep -q 'duplicate, removing'
 }
 check "photo data formats" check_ingest_formats
 
 # greenboot is a package of services and scripts, not a command, so check the package.
 check "greenboot package" rpm -q greenboot
 
-# The greenboot checks are installed and executable.
-check "greenboot checks" test -x /etc/greenboot/check/required.d/50-homelab-services.sh
+# The greenboot checks are installed, executable, and parse: a typo here fails every
+# boot and rolls the server back, so it must be caught before the image is published.
+check_greenboot() {
+    test -x /etc/greenboot/check/required.d/50-homelab-services.sh
+    bash -n /etc/greenboot/check/required.d/50-homelab-services.sh
+    # The drop-in gives the checks the start budget their waits need; without it the
+    # stock 90s limit kills them mid-run on a slow boot.
+    test -f /etc/systemd/system/greenboot-healthcheck.service.d/homelab.conf
+}
+check "greenboot checks" check_greenboot
 
 # smartd monitors every drive with our schedule, and its alert script is installed.
 # No drives exist in CI, so this checks the config text, not a live run.
@@ -173,6 +190,7 @@ check "smartd config" check_smart
 check_monitoring() {
     for script in /usr/libexec/homelab/homelab-notify /usr/libexec/homelab/homelab-health \
                   /usr/libexec/homelab/homelab-digest /usr/libexec/homelab/homelab-boot-report \
+                  /usr/libexec/homelab/caddy-prepare \
                   /usr/libexec/homelab/backup-succeeded /etc/greenboot/red.d/50-homelab-boot-failed; do
         test -x "$script"
         bash -n "$script"
@@ -223,11 +241,22 @@ check_agent() {
 check "automation account" check_agent
 
 # Vaultwarden: the user, its quadlet, and the signup script are present and parse.
+# The quadlet gets the same dry-run as caddy's: it only becomes a unit at boot, so
+# a broken one must fail here.
 check_vaultwarden() {
     grep -q '^u vaultwarden 902 ' /usr/lib/sysusers.d/homelab.conf
     test -s /etc/containers/systemd/users/902/vaultwarden.container
-    bash -n /usr/libexec/homelab/vaultwarden-signups
-    test -x /usr/libexec/homelab/vaultwarden-signups
+    quadlet="$(command -v quadlet 2>/dev/null || true)"
+    [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
+    [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
+    cp /etc/containers/systemd/users/902/vaultwarden.container /etc/containers/systemd/vaultwarden-smoke.container
+    if "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'; then
+        rc=0
+    else
+        rc=1
+    fi
+    rm -f /etc/containers/systemd/vaultwarden-smoke.container
+    return "$rc"
 }
 check "vaultwarden units" check_vaultwarden
 

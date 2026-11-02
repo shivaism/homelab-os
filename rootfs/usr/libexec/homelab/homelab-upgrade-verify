@@ -1,24 +1,46 @@
 #!/bin/bash
 # Runs once per boot. If homelab-upgrade recorded an expected digest before rebooting,
-# this checks that the running image matches it, and emails the result. It does nothing
+# this checks that the running image matches it, and reports the result. It does nothing
 # when no upgrade was in progress.
 set -u
 
 expect_file=/var/lib/homelab-health/upgrade-expect
+STATE=/var/lib/homelab-health
 NOTIFY=/usr/libexec/homelab/homelab-notify
 
 [ -r "$expect_file" ] || exit 0
 expected="$(cat "$expect_file")"
-rm -f "$expect_file"
 
-booted="$(bootc status 2>/dev/null | grep imageDigest | head -1 | awk '{print $2}')"
-# Record the booted digest, so homelab-boot-report doesn't also report this change. It runs
-# after this unit. A boot with no expected upgrade doesn't reach this point, so an unexpected
-# change still gets reported there.
-printf '%s\n' "$booted" > /var/lib/homelab-health/booted-digest
+# From the JSON output, not the YAML one: piped YAML lists the staged deployment before
+# the booted one, so the first imageDigest line can be a digest that was never booted.
+booted="$(bootc status --json 2>/dev/null | jq -r '.status.booted.image.imageDigest // empty')"
+if [ -z "$booted" ]; then
+    # Leave the expectation in place: the next boot re-runs this check.
+    logger -t homelab-upgrade-verify -p user.warning -- \
+        "could not read the booted image digest; the upgrade check stays pending"
+    exit 0
+fi
+
 if [ "$booted" = "$expected" ]; then
-    "$NOTIFY" default "Upgrade applied" "The server booted the expected image: $booted"
+    level=default
+    title="Upgrade applied"
+    body="The server booted the expected image: $booted"
 else
-    "$NOTIFY" urgent "Upgrade did not apply" "Expected $expected, but the server booted ${booted:-an unknown image}. Check 'sudo bootc status' and 'sudo ostree admin status'."
+    level=urgent
+    title="Upgrade did not apply"
+    body="Expected $expected, but the server booted ${booted:-an unknown image}. Check 'sudo bootc status' and 'sudo ostree admin status'."
+fi
+
+# The expectation is only removed once the report was sent. An early rm would make a
+# single failed send lose an urgent "Upgrade did not apply" forever, because nothing
+# retries a boot-time unit — the next boot re-runs this instead. This script also writes
+# the booted digest below, which is what keeps homelab-boot-report from reporting the
+# same change again, so the digest is only recorded once the report went out.
+if "$NOTIFY" "$level" "$title" "$body"; then
+    rm -f "$expect_file"
+    printf '%s\n' "$booted" > "$STATE/booted-digest"
+else
+    logger -t homelab-upgrade-verify -p user.warning -- \
+        "could not send the upgrade report; it is retried at the next boot"
 fi
 exit 0

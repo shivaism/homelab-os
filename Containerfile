@@ -92,6 +92,7 @@ RUN systemctl enable \
         greenboot-healthcheck.service \
         var-srv-data.mount \
         homelab-data-dirs.service \
+        homelab-caddy-config.service \
         homelab-caddy-creds.service \
         photos-review.service \
         homelab-photos-ingest.timer \

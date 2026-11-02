@@ -45,7 +45,12 @@ outbox="$scratch/Outbox"
 manifest="$scratch/manifest"
 review="$scratch/.review"
 dry_run=false
-[ "${1:-}" = "--dry-run" ] && dry_run=true
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) dry_run=true ;;
+        *) printf 'usage: photos-ingest [--dry-run]\n' >&2; exit 2 ;;
+    esac
+done
 
 # Logs go to stderr, so they never mix with values captured by $(...).
 log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
@@ -90,7 +95,7 @@ done < <(jq -jR 'fromjson? // empty | select(.orig? and .rel?) | .orig, "\u0000"
     "$manifest" 2>/dev/null || true)
 while IFS= read -r bad; do
     log "skipping bad manifest line: ${bad:0:100}"
-done < <(jq -Rr 'fromjson? // . | select(type == "string")' "$manifest" 2>/dev/null || true)
+done < <(jq -Rr 'fromjson? // . | select(type != "object")' "$manifest" 2>/dev/null || true)
 
 # The review file, read once the same way: reviewed hash -> original hash, first
 # entry wins. photos-review takes the same lock when it writes, so the file can't
@@ -103,7 +108,7 @@ done < <(jq -jR 'fromjson? // empty | select(.reviewed? and .orig?) | .reviewed,
     "$review" 2>/dev/null || true)
 while IFS= read -r bad; do
     log "skipping bad review line: ${bad:0:100}"
-done < <(jq -Rr 'fromjson? // . | select(type == "string")' "$review" 2>/dev/null || true)
+done < <(jq -Rr 'fromjson? // . | select(type != "object")' "$review" 2>/dev/null || true)
 
 # Print the archived path of the file with this original hash, if the copy is
 # still on disk. A manifest line alone isn't enough.
@@ -200,8 +205,16 @@ for f in "${files[@]}"; do
     fi
 
     # The file goes in by stdin: a file name with a newline or backslash makes
-    # sha256sum escape its output, which would corrupt the hash.
-    sha="$(sha256sum < "$f" | cut -d' ' -f1)"
+    # sha256sum escape its output, which would corrupt the hash. Guarded, because
+    # one unreadable file — copied in with the wrong permissions, gone since the
+    # listing — must cost that file, not the whole run: under set -e an unguarded
+    # failure here stopped the loop, and every later file in the snapshot sat in
+    # the inbox until the health check noticed, a week later.
+    if ! sha="$(sha256sum < "$f" | cut -d' ' -f1)" || [ -z "$sha" ]; then
+        log "could not read, left in inbox: $name"
+        held=$((held + 1))
+        continue
+    fi
     meta_dir="${metas[$f]-}"
 
     # The original hash is the content as it arrived, before any review edits.
@@ -235,6 +248,11 @@ for f in "${files[@]}"; do
             continue
         fi
         log "the archived copy at $rel no longer matches the manifest; keeping the inbox copy"
+        # The entry is stale: its file is there, but its content isn't what was
+        # recorded. Drop it now so the fresh copy filed below takes the mapping over,
+        # like the vanish case already does. Without this, every later upload of the
+        # same content repeated the mismatch path and filed yet another copy.
+        unset 'copies[$orig]'
     fi
 
     rel_dir="$meta_dir"
@@ -262,8 +280,18 @@ for f in "${files[@]}"; do
         done
     fi
 
-    run mkdir -p -- "$dest_dir"
-    run mv -n -- "$f" "$dest"
+    # Guarded like the hash above: a destination that can't be created, or a move
+    # that fails (a file gone since the listing), costs this file, not the run.
+    if ! run mkdir -p -- "$dest_dir"; then
+        log "could not create $rel_dir, left in inbox: $name"
+        held=$((held + 1))
+        continue
+    fi
+    if ! run mv -n -- "$f" "$dest"; then
+        log "could not move, left in inbox: $name"
+        held=$((held + 1))
+        continue
+    fi
 
     if $dry_run; then
         log "would add: $name -> ${dest#"$root"/}"
@@ -279,8 +307,13 @@ for f in "${files[@]}"; do
         continue
     fi
 
-    printf '%s\n' "$(jq -cn --arg orig "$orig" --arg sha "$sha" \
-        --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"
+    # A manifest write that fails (a full disk, say) must not abort the run with
+    # later files unprocessed: the file is already archived, so this loses only
+    # its duplicate entry, which the next index run or the next upload repairs.
+    if ! printf '%s\n' "$(jq -cn --arg orig "$orig" --arg sha "$sha" \
+        --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"; then
+        log "could not record in the manifest: $name"
+    fi
     # Remember where this content lives, for later runs' duplicate checks. A stale
     # entry — the archived file deleted over Samba, say — must not block a good one:
     # if the recorded copy is gone, the fresh path replaces it.
@@ -296,9 +329,19 @@ for f in "${files[@]}"; do
     # would push the truncated copy onward.
     out="$outbox/$(basename "$dest")"
     if [ -e "$out" ]; then
-        out="$outbox/$(basename "${dest%.*}")_${sha:0:8}.${ext}"
+        # The same counter the archive path uses, so a collision picks the next free
+        # name instead of the single fallback overwriting whatever sits there.
+        out="$outbox/${stem}_${sha:0:8}.${ext}"
+        n=1
+        while [ -e "$out" ]; do
+            out="$outbox/${stem}_${sha:0:8}_$n.${ext}"
+            n=$((n + 1))
+        done
     fi
-    tmp="$outbox/.cp.$$.${name}"
+    # The temporary name doesn't include the file's: a 255-byte name plus this
+    # prefix would not fit in a directory entry, and the copy would be skipped.
+    # The content hash is unique per file here.
+    tmp="$outbox/.cp.$$.${sha:0:12}"
     if run cp -- "$dest" "$tmp" && run mv -T -- "$tmp" "$out"; then
         :
     else

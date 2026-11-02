@@ -48,10 +48,16 @@ case "$priority" in
             # The sender's address is the account msmtp sends as, from the msmtprc's from line.
             # The display name is "Homelab".
             sender="$(awk '$1 == "from" { print $2; exit }' /var/lib/homelab/alerting/msmtprc)"
-            if [ -z "$sender" ]; then
+            if [ -z "$to" ]; then
+                # An empty recipient file counts as unconfigured, not as "mail off":
+                # a half-set-up email channel must not silently swallow every alert
+                # and still report success.
+                echo "homelab-notify: alert-email is empty; not sending" >&2
+                failed=1
+            elif [ -z "$sender" ]; then
                 echo "homelab-notify: no from address in msmtprc; not sending" >&2
                 failed=1
-            elif [ -n "$to" ] && ! { printf 'To: %s\nFrom: Homelab <%s>\nSubject: %s\n\n%s\n' \
+            elif ! { printf 'To: %s\nFrom: Homelab <%s>\nSubject: %s\n\n%s\n' \
                 "$to" "$sender" "$title" "$message" | msmtp -C /var/lib/homelab/alerting/msmtprc -t; }; then
                 failed=1
             fi

@@ -1,32 +1,47 @@
 #!/bin/bash
-# Runs as root before the rootless caddy user starts. Decrypts the Cloudflare token
-# into a RAM-backed directory the caddy user can read, and makes sure the allow-list
-# and the address file exist. All are needed before Caddy starts.
+# Runs as root before the rootless caddy user starts, in two steps.
+#
+# 'config' runs at every boot with no conditions: the allow-list and the address file
+# are mounted into the container, so the container can't start at all until they exist
+# — they are needed even while the Caddy setup (the Cloudflare token) hasn't happened.
+# 'token' decrypts the Cloudflare token into a RAM-backed directory the caddy user can
+# read. It only runs when the encrypted credential exists, which is the part the
+# homelab-caddy-creds unit gates on.
 set -eu
 
-# The token: copied from the decrypted credential, readable only by caddy.
-install -d -m 0700 -o caddy -g caddy /run/homelab-creds/caddy
-install -m 0400 -o caddy -g caddy \
-    "$CREDENTIALS_DIRECTORY/cloudflare_token" /run/homelab-creds/caddy/cloudflare_token
-
-# The allow-list: host-specific, so it's created here only if missing. The default
-# fails closed, allowing loopback only, until you add your own networks.
-install -d -m 0755 /var/lib/homelab/config
-if [ ! -f /var/lib/homelab/config/caddy-allowed.caddyfile ]; then
-    cat > /var/lib/homelab/config/caddy-allowed.caddyfile <<'EOF'
+prepare_config() {
+    # The allow-list: host-specific, so it's created here only if missing. The default
+    # fails closed, allowing loopback only, until you add your own networks.
+    install -d -m 0755 /var/lib/homelab/config
+    if [ ! -f /var/lib/homelab/config/caddy-allowed.caddyfile ]; then
+        cat > /var/lib/homelab/config/caddy-allowed.caddyfile <<'EOF'
 (home_networks) {
 	@home remote_ip 127.0.0.1/32
 }
 EOF
-fi
-# The quadlet mounts this file with "z", which makes podman relabel it. A relabel by
-# the rootless caddy user needs the file owned by caddy, so set ownership and mode on
-# every boot, also covering a file a root editor left root-owned.
-chown caddy:caddy /var/lib/homelab/config/caddy-allowed.caddyfile
-chmod 0644 /var/lib/homelab/config/caddy-allowed.caddyfile
+    fi
+    # The quadlet mounts this file with "z", which makes podman relabel it. A relabel by
+    # the rootless caddy user needs the file owned by caddy, so set ownership and mode on
+    # every boot, also covering a file a root editor left root-owned.
+    chown caddy:caddy /var/lib/homelab/config/caddy-allowed.caddyfile
+    chmod 0644 /var/lib/homelab/config/caddy-allowed.caddyfile
 
-# The router and access point addresses, read by the Caddyfile. Created empty, so the
-# loopback defaults apply until the host sets them (see the README, "Caddy").
-if [ ! -f /var/lib/homelab/config/caddy.env ]; then
-    install -m 0644 /dev/null /var/lib/homelab/config/caddy.env
-fi
+    # The router and access point addresses, read by the Caddyfile. Created empty, so the
+    # loopback defaults apply until the host sets them (see the README, "Caddy").
+    if [ ! -f /var/lib/homelab/config/caddy.env ]; then
+        install -m 0644 /dev/null /var/lib/homelab/config/caddy.env
+    fi
+}
+
+prepare_token() {
+    # The token: copied from the decrypted credential, readable only by caddy.
+    install -d -m 0700 -o caddy -g caddy /run/homelab-creds/caddy
+    install -m 0400 -o caddy -g caddy \
+        "$CREDENTIALS_DIRECTORY/cloudflare_token" /run/homelab-creds/caddy/cloudflare_token
+}
+
+case "${1:-}" in
+    config) prepare_config ;;
+    token)  prepare_token ;;
+    *) printf 'usage: caddy-prepare config|token\n' >&2; exit 2 ;;
+esac

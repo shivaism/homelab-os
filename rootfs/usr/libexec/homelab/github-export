@@ -54,6 +54,12 @@ flock -n 9 || { log "another export is running; exiting"; exit 0; }
 work="$(mktemp -d "$state/.export-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
+# A run killed hard — SIGKILL after the stop timeout, or the OOM killer — skips the trap
+# above and leaves its scratch tree behind. Nothing else looks at these, so sweep them
+# at startup: any .export-* older than a day can't be a live run (the lock is held for
+# the whole run, so a concurrent one can't exist, and a live one isn't a day old).
+find "$state" -maxdepth 1 -name '.export-*' -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+
 # git reads the token through askpass, and curl reads it through a header file.
 # In both cases the token moves by file, never in argv.
 cat > "$work/askpass" <<EOF
@@ -73,7 +79,7 @@ repos="$work/repos.jsonl"
 : > "$repos"
 page=1
 while :; do
-    if ! curl -fsS --header @"$work/auth" \
+    if ! curl -fsS --max-time 60 --header @"$work/auth" \
             "https://api.github.com/user/repos?affiliation=owner&visibility=all&per_page=100&page=$page" \
             > "$work/page.json"; then
         log "could not list repositories from GitHub"
@@ -86,12 +92,13 @@ while :; do
     page=$((page + 1))
 done
 
-# excluded <name> <full_name>: true when either exclude file names the repo. Lines starting with # are
-# comments.
+# excluded <name> <full_name>: true when either exclude file names the repo. Lines
+# starting with # are comments, blank lines are ignored, and surrounding whitespace
+# doesn't stop a line from matching.
 excluded() {
     local f
     for f in "$shared_exclude_file" "$exclude_file"; do
-        if [ -f "$f" ] && grep -v "^#" "$f" | grep -qxF -e "$1" -e "$2"; then
+        if [ -f "$f" ] && grep -vE '^[[:space:]]*(#|$)' "$f" | tr -d '[:space:]' | grep -qxF -e "$1" -e "$2"; then
             return 0
         fi
     done
@@ -129,18 +136,36 @@ export_repo() {
 # the sync holds the same lock for its whole run (see drive-sync), so this waits for it
 # rather than skipping: the export runs once a day and a sync is minutes. This is taken
 # after the repositories are listed, so a slow API call doesn't block syncs needlessly.
+# The wait is a fraction of the unit's 15-minute budget, not all of it: a wait that could
+# consume the whole run made a long sync cost the export its whole window, and the health
+# check then reported a failed export on a day nothing was wrong with it.
 exec 8>"$drive_state/.tree.lock"
-flock -w 900 8 || { log "a Drive sync held the tree lock for 15 minutes; exiting"; exit 1; }
+flock -w 300 8 || { log "a Drive sync held the tree lock for 5 minutes; exiting"; exit 1; }
 
 # Removing many files at once would trip the bisync --max-delete guard, leaving the next
 # syncs aborted wanting a --resync. The removals are deliberate, so each file that goes
 # is counted, and the total is left for the sync, which raises its guard by exactly that
-# amount once (see drive-sync).
+# amount once (see drive-sync). The raise is recorded as the removals happen, not at the
+# end of the run: a run killed between the first removal and the end (the unit timeout,
+# OOM, the 04:00 reboot) used to leave the tree changed with no marker, and the next
+# sync then wanted to delete the files itself and tripped its guard.
 mass_delete=0
 removed() {
-    local n
+    local n prev=0 total
     n="$(find "$1" -type f 2>/dev/null | wc -l)"
     mass_delete=$((mass_delete + n))
+    if [ -f "$drive_state/mass-delete" ]; then
+        read -r prev < "$drive_state/mass-delete" || true
+        case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+    fi
+    total=$((prev + n))
+    # Below the sync's guard of 20 nothing is recorded, as before: a sync deletes up to
+    # that many files in a run without help. A leftover marker from an earlier run counts
+    # toward the total, so its removals stay recorded too.
+    if [ "$total" -gt 20 ]; then
+        printf '%s\n' "$total" > "$drive_state/mass-delete.tmp"
+        mv "$drive_state/mass-delete.tmp" "$drive_state/mass-delete"
+    fi
     rm -rf -- "$1"
 }
 
@@ -186,19 +211,10 @@ done < <(jq -r 'select(any(.topics[]?; startswith("group-")))
                 | [([.topics[]? | select(startswith("group-"))] | sort | first | ltrimstr("group-")),
                    .name, .full_name, .pushed_at] | @tsv' "$repos")
 
-# More deletions than the sync's guard allows are left for it to raise by (see removed
-# above and drive-sync). This is written even when exports failed: the removals happened,
-# and the next sync wedges without the raise. Added to what a previous export left
-# unconsumed — the sync clears the marker only after a successful run. Temp file then
-# rename, so a reader never sees a torn write.
+# The raise for anything above the sync's guard was already recorded by removed() as the
+# removals happened, so nothing is written here — a run killed part-way through still
+# leaves the marker consistent with the tree. This only reports what happened.
 if [ "$mass_delete" -gt 20 ]; then
-    prev=0
-    if [ -f "$drive_state/mass-delete" ]; then
-        read -r prev < "$drive_state/mass-delete" || true
-        case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
-    fi
-    printf '%s\n' "$((prev + mass_delete))" > "$drive_state/mass-delete.tmp"
-    mv "$drive_state/mass-delete.tmp" "$drive_state/mass-delete"
     log "recorded $mass_delete removal(s) for the next Drive sync"
 elif [ "$mass_delete" -gt 0 ]; then
     log "removed $mass_delete file(s) from Projects"
