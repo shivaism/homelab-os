@@ -197,9 +197,17 @@ while IFS= read -r -d '' f; do
     ext="${name##*.}"
     dest="$dest_dir/$name"
 
-    # Same name, different content: keep both, with a short hash in the name.
+    # Same name, different content: keep both, with a short hash in the name. If even
+    # that name is taken — the same content re-uploaded while its duplicate entry was
+    # broken — add a counter rather than leaving the file stuck in the inbox: mv -n
+    # would refuse, and every later run would log it without ever filing it.
     if [ -e "$dest" ]; then
         dest="$dest_dir/${stem}_${sha:0:8}.${ext}"
+        n=1
+        while [ -e "$dest" ]; do
+            dest="$dest_dir/${stem}_${sha:0:8}_$n.${ext}"
+            n=$((n + 1))
+        done
     fi
 
     run mkdir -p -- "$dest_dir"
@@ -221,7 +229,12 @@ while IFS= read -r -d '' f; do
 
     printf '%s\n' "$(jq -cn --arg orig "$orig" --arg sha "$sha" \
         --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"
-    [ -n "${copies[$orig]+x}" ] || copies["$orig"]="${dest#"$root"/}"
+    # Remember where this content lives, for later runs' duplicate checks. A stale
+    # entry — the archived file deleted over Samba, say — must not block a good one:
+    # if the recorded copy is gone, the fresh path replaces it.
+    if [ -z "${copies[$orig]+x}" ] || [ ! -f "$root/${copies[$orig]}" ]; then
+        copies["$orig"]="${dest#"$root"/}"
+    fi
 
     # The archive is the copy of record, so a failed outbox copy is logged, not
     # fatal: the run goes on to the next file. The copy lands at a temporary name

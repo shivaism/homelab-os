@@ -20,9 +20,15 @@ UMask=0002
 # Thumbnail cache, rebuilt on demand. systemd creates it, owned by photos.
 CacheDirectory=photos-review
 
-# Sandboxing. Only the photo archive, the scratch area and the cache are writable.
+# HOME points at the thumbnail cache: the photos user has no real home, and exiftool
+# probes $HOME for its config file.
+Environment=HOME=/var/cache/photos-review
+
+# Sandboxing. Only the scratch area (the inbox it dates, the .review file) and the
+# cache are writable — the archive is only ever read, and this service parses files
+# sent by other people.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Photos /var/srv/data/Scratch
+ReadWritePaths=/var/srv/data/Scratch
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
