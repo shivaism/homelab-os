@@ -38,7 +38,8 @@ printf 'busybox\n' > "$device/world"
 printf 'VERSION=24.10\n' > "$device/openwrt_release"
 
 take_snapshot() {
-    local dir="$work/backups/router/$(date +%s)"
+    local dir
+    dir="$work/backups/router/$(date +%s)"
     mkdir -p "$dir"
     tar -czf "$dir/settings.tar.gz" -C "$device" etc
     cp "$device/world" "$device/openwrt_release" "$dir/"
