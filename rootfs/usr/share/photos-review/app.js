@@ -3,6 +3,7 @@
   let items = [];
   let lastListJson = '';
   let current = null;
+  let saving = false;
   const checked = new Set();
   let marker = null;
 
@@ -140,7 +141,9 @@
     // stamp a new batch with a week-old date.
     if (!$('offset').value) $('offset').value = defaultOffset();
     setStatus('');
-    $('save').disabled = false;
+    // Stays disabled while a batch save is in flight: re-enabling here would let a
+    // second save loop run over the files the first one is still working through.
+    $('save').disabled = saving;
     render();
   }
 
@@ -191,13 +194,23 @@
     }
 
     const body = { date, time, offset };
-    if ($('lat').value.trim() !== '' || $('lon').value.trim() !== '') {
-      body.lat = Number($('lat').value);
-      body.lon = Number($('lon').value);
+    const latText = $('lat').value.trim();
+    const lonText = $('lon').value.trim();
+    if (latText !== '' || lonText !== '') {
+      // Both or neither: a lone coordinate would silently save the other as 0.
+      // And a value like "37,5668" parses as NaN, which JSON.stringify turns into
+      // null — the location would be dropped with a green "Saved", so refuse here.
+      if (latText === '' || lonText === '') return setStatus('Set both latitude and longitude, or neither.', 'error');
+      const lat = Number(latText), lon = Number(lonText);
+      if (Number.isNaN(lat) || Number.isNaN(lon)) {
+        return setStatus('Latitude and longitude must be numbers, like 37.5668.', 'error');
+      }
+      body.lat = lat;
+      body.lon = lon;
     }
     store.set('offset', offset);
-    store.set('date', date);
 
+    saving = true;
     $('save').disabled = true;
     const warnings = [];
     const errors = [];
@@ -220,6 +233,7 @@
     // file saved, so a failed one can be retried with the same coordinates; a
     // leftover location would otherwise stamp the next, unrelated batch.
     if (!errors.length) clearLocation();
+    saving = false;
     $('save').disabled = false;
     lastListJson = '';
     await loadPending();

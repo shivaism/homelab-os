@@ -73,6 +73,12 @@ grep -q "no longer matches the manifest" "$work/log" || fail "the changed archiv
 [ -f "$PHOTOS_ROOT/2021/07/holiday-again.jpg" ] || fail "the inbox copy was lost when the archived copy had changed"
 [ "$(cat "$PHOTOS_ROOT/2021/07/holiday.jpg")" = "edited in place" ] || fail "the changed archived copy was overwritten"
 
+# After the fresh copy took over the stale entry, the same content again is an
+# ordinary duplicate — not another filed copy piling up.
+add_photo holiday-third.jpg "2021:07:04 10:00:00"
+run_ingest
+[ ! -e "$inbox/holiday-third.jpg" ] || fail "after an in-place edit, the next upload of the same content was not a duplicate"
+
 # A duplicate entry whose archived file has vanished must not disable duplicate
 # detection forever: the next upload of that content files a fresh copy and takes
 # over the entry, so a third upload is a duplicate again instead of piling up.
