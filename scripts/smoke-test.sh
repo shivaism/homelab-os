@@ -17,12 +17,16 @@ if ! docker run --rm -i -e HOMELAB_SCOPE="${HOMELAB_SCOPE:-ghcr.io/shivaism/home
     --entrypoint /bin/sh "$image" -s > "$results" 2>&1 <<'CHECKS'
 # A function's result is only its last command's status, so a failing grep or test in
 # the middle of a check is swallowed and the check passes vacuously. The check runs in
-# a subshell with set -e set explicitly: a set -e inherited into $(...) is not reliable
-# under /bin/sh, so this one is.
+# a subshell with set -e set explicitly. Its status is read outside an if, because a
+# shell ignores set -e in an if condition, including in the subshell (bash does this).
 set -eu
 check() {
     name="$1"; shift
-    if out="$( (set -e; "$@") 2>&1)"; then
+    set +e
+    out="$( (set -e; "$@") 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
         echo "PASS $name"
     else
         echo "FAIL $name: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
