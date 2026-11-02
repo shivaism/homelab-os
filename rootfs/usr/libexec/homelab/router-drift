@@ -1,0 +1,236 @@
+#!/bin/bash
+# Checks each OpenWrt device's live configuration against the committed baseline
+# in shivaism/network-topology, and alerts when they diverge. Read-only against
+# the devices: the comparison runs on the snapshot the nightly router-backup job
+# just took. See the README, "Router drift detection", and the network-topology
+# repo's README for the redaction rule and the accept-drift workflow.
+#
+# Modes:
+#   check (default)  fetch the baseline, compare with the latest snapshot, alert on drift
+#   init             extract the live state into redacted candidate files, for the
+#                    first baseline or for accepting drift into the repo
+#   seed             push the candidates as the repo's first commit (bootstrap;
+#                    refuses once the repo has commits — commit normally after that)
+set -euo pipefail
+
+umask 0002
+
+repo="${BASELINE_REPO:-shivaism/network-topology}"
+backups="${ROUTER_BACKUPS:-/var/lib/homelab/backups/routers}"
+base="${BASELINE_DIR:-/var/lib/homelab/config/router-baseline}"
+notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
+readme="${README_TEMPLATE:-/usr/share/homelab/network-topology-README.md}"
+
+log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
+
+# The devices, in the order the backup job uses.
+devices="${ROUTER_DEVICES:-router wifi}"
+
+# The options whose values are secrets. Deliberately explicit and narrow:
+# everything here is a credential or a value only a credential holder would set.
+# A peer's public_key is not secret and stays visible — a changed peer is exactly
+# the drift worth seeing.
+secret_re='(key|private_key|preshared_key|password|secret|token|passphrase)'
+
+# redact <file>: secret-bearing option values become '_redacted_'.
+redact() {
+    sed -E "s/^([[:space:]]*(option|list)[[:space:]]+${secret_re}[[:space:]]+).*/\1'_redacted_'/"
+}
+
+# extract_device <alias> <dest>: unpack the latest snapshot and write the
+# redacted state the baseline is made of: etc/config/*, etc/sysupgrade.conf,
+# and the package and firmware files the backup captured.
+extract_device() {
+    local alias="$1" dest="$2" rc=0
+    local snap="$backups/$alias/latest" tmp f name
+    tmp="$(mktemp -d)"
+    # The unpacked snapshot holds keys and passwords: root-only until redacted.
+    chmod 700 "$tmp"
+    if [ ! -d "$snap" ]; then
+        log "no snapshot for $alias yet"
+        rc=1
+    elif ! tar -xzf "$snap/settings.tar.gz" -C "$tmp"; then
+        log "unreadable snapshot for $alias"
+        rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        mkdir -p "$dest/etc/config"
+        for f in "$tmp"/etc/config/*; do
+            [ -f "$f" ] || continue
+            name="$(basename "$f")"
+            redact < "$f" > "$dest/etc/config/$name"
+        done
+        for f in etc/sysupgrade.conf world openwrt_release; do
+            [ -f "$tmp/$f" ] || continue
+            mkdir -p "$dest/$(dirname "$f")"
+            cp "$tmp/$f" "$dest/$f"
+        done
+        [ -n "$(ls -A "$dest/etc/config" 2>/dev/null)" ] \
+            || { log "no config files in the $alias snapshot"; rc=1; }
+    fi
+    rm -rf "$tmp"
+    return "$rc"
+}
+
+# fetch_baseline: download the repository tarball through the GitHub API with
+# the export token, and refresh the cached copy of baseline/. A failed fetch
+# leaves the previous cache in place and returns 1.
+fetch_baseline() {
+    local token_file token work tgz
+    token_file="${CREDENTIALS_DIRECTORY:?run through systemd, with github_token loaded}/github_token"
+    [ -r "$token_file" ] || { log "no GitHub token; set it up as described in the README"; return 1; }
+    token="$(tr -d '[:space:]' < "$token_file")"
+    work="$(mktemp -d)"
+    chmod 700 "$work"
+    # The token moves by header file, never on the command line.
+    printf 'Authorization: Bearer %s\n' "$token" > "$work/auth"
+    tgz="$work/repo.tar.gz"
+    if ! curl -fsSL -m 60 -H @"$work/auth" "https://api.github.com/repos/$repo/tarball" -o "$tgz"; then
+        rm -rf "$work"
+        return 1
+    fi
+    mkdir -p "$work/unpack" "$base"
+    # The tarball's top directory is named after the commit; strip one level.
+    # The repo stays small, so extract all of it rather than pattern-matching a
+    # name that differs between tar implementations.
+    tar -xzf "$tgz" -C "$work/unpack" --strip-components 1 \
+        || { log "unreadable repository tarball"; rm -rf "$work"; return 1; }
+    [ -d "$work/unpack/baseline" ] \
+        || { log "the repository holds no baseline/ yet"; rm -rf "$work"; return 1; }
+    mv "$base/unpack" "$base/unpack.old" 2>/dev/null || true
+    mv "$work/unpack" "$base/unpack"
+    rm -rf "$work" "$base/unpack.old"
+}
+
+# compare_device <alias> <baseline-dir> <extracted-dir>: print the drift between
+# the two trees as text. Empty output means none.
+compare_device() {
+    local alias="$1" want="$2" have="$3" rel
+    ( cd "$want" && find . -type f | sort ) | while IFS= read -r rel; do
+        rel="${rel#./}"
+        if [ ! -f "$have/$rel" ]; then
+            printf '%s: %s is in the baseline but not on the device\n' "$alias" "$rel"
+        elif ! cmp -s "$want/$rel" "$have/$rel"; then
+            diff -u -L "baseline/$alias/$rel" -L "device/$alias/$rel" \
+                "$want/$rel" "$have/$rel" || true
+        fi
+    done
+    # Files on the device that the baseline doesn't know about: new config files,
+    # new packages. Worth seeing, not necessarily drift to fix.
+    ( cd "$have" && find . -type f | sort ) | while IFS= read -r rel; do
+        rel="${rel#./}"
+        [ -f "$want/$rel" ] || printf '%s: %s is on the device but not in the baseline\n' "$alias" "$rel"
+    done
+}
+
+status_file() { printf '%s/drift-%s.diff' "$backups" "$1"; }
+
+# check: the nightly comparison.
+check() {
+    local alias drift have
+    if ! fetch_baseline; then
+        log "using the cached baseline from the last good fetch"
+    fi
+    [ -d "$base/unpack/baseline" ] \
+        || { log "no baseline available; run 'router-drift init' and seed the repo first"; exit 1; }
+
+    for alias in $devices; do
+        have="$(mktemp -d)"
+        chmod 700 "$have"
+        if ! extract_device "$alias" "$have"; then
+            rm -rf "$have"
+            continue
+        fi
+        drift="$(compare_device "$alias" "$base/unpack/baseline/$alias" "$have")"
+        rm -rf "$have"
+        if [ -n "$drift" ]; then
+            printf '%s\n' "$drift" > "$(status_file "$alias")"
+            "$notify" high "Router drift: $alias" \
+                "The $alias configuration diverged from the committed baseline. The diff is in $(status_file "$alias")." \
+                || log "could not send the drift alert"
+            log "drift detected on $alias"
+        elif [ -e "$(status_file "$alias")" ]; then
+            rm -f "$(status_file "$alias")"
+            "$notify" low "Router drift resolved: $alias" \
+                "The $alias configuration matches the committed baseline again." \
+                || log "could not send the resolution notice"
+            log "drift resolved on $alias"
+        else
+            log "$alias matches the baseline"
+        fi
+    done
+}
+
+# init: redacted candidates for the first baseline, or for accepting drift.
+init() {
+    local alias
+    rm -rf "$base/candidates"
+    mkdir -p "$base/candidates"
+    for alias in $devices; do
+        extract_device "$alias" "$base/candidates/$alias" \
+            || log "skipping $alias: no usable snapshot"
+    done
+    log "candidates in $base/candidates; review them, then 'router-drift seed' pushes them as the repo's first commit"
+}
+
+# seed: the one-time bootstrap. The repository starts empty (an empty repository
+# can't be written through the Git Data API at all), so this makes its first
+# commit. Afterwards this repo is authoritative and the server never seeds again.
+seed() {
+    local token_file
+    token_file="${CREDENTIALS_DIRECTORY:?run through systemd, with github_token loaded}/github_token"
+    [ -r "$token_file" ] || { log "no GitHub token; set it up as described in the README"; exit 1; }
+    [ -d "$base/candidates" ] && [ -n "$(ls -A "$base/candidates" 2>/dev/null)" ] \
+        || { log "no candidates; run 'router-drift init' first"; exit 1; }
+    [ -f "$readme" ] || { log "the README template is missing"; exit 1; }
+
+    # The scratch dir lives in a global, because the EXIT trap runs after this
+    # function's locals are gone (and after set -u complains about them).
+    seed_tmp="$(mktemp -d)"
+    tmp="$seed_tmp"
+    trap 'rm -rf "$seed_tmp"' EXIT
+    chmod 700 "$tmp"
+    # The token moves through askpass, never on the command line (the same
+    # pattern github-export uses).
+    cat > "$tmp/askpass" <<EOF
+#!/bin/sh
+case "\$1" in
+    "Username"*) echo x-access-token ;;
+    *) cat "$token_file" ;;
+esac
+EOF
+    chmod 700 "$tmp/askpass"
+    export GIT_ASKPASS="$tmp/askpass" GIT_TERMINAL_PROMPT=0
+    git clone --quiet "https://github.com/$repo.git" "$tmp/repo" 2>/dev/null \
+        || { log "could not clone $repo"; exit 1; }
+    if git -C "$tmp/repo" rev-parse --verify -q HEAD >/dev/null; then
+        log "$repo already has commits; commit the candidates from a normal checkout instead"
+        exit 1
+    fi
+    mkdir -p "$tmp/repo/baseline"
+    cp "$readme" "$tmp/repo/README.md"
+    cp -R "$base/candidates/." "$tmp/repo/baseline/"
+    # Refuse to push anything that still holds a secret value. The redaction
+    # above rewrites every secret option's value; a survivor means the redaction
+    # missed a shape, not that a secret is acceptable to commit.
+    if grep -RIE "^[[:space:]]*(option|list)[[:space:]]+${secret_re}[[:space:]]+" \
+            "$tmp/repo/baseline" 2>/dev/null | grep -v "_redacted_" | grep -q .; then
+        log "refusing to seed: a candidate still holds an unredacted secret value"
+        exit 1
+    fi
+    git -C "$tmp/repo" add -A
+    git -C "$tmp/repo" commit --quiet \
+        -m "Seed the drift-detection baselines from the live routers" \
+        --author="shivaism <63526897+shivaism@users.noreply.github.com>"
+    git -C "$tmp/repo" push --quiet origin main \
+        || { log "could not push to $repo"; exit 1; }
+    log "seeded $repo with the baselines for: $(ls "$base/candidates")"
+    log "review the pushed files on GitHub, especially the redaction"
+}
+
+case "${1:-check}" in
+    check) check ;;
+    init)  init ;;
+    seed)  seed ;;
+    *) echo "usage: router-drift [check|init|seed]" >&2; exit 2 ;;
+esac

@@ -89,15 +89,18 @@ recommended to climb in order. Throughout, the homelab is the control node and a
 traffic is homelab → router, outbound-initiated — consistent with the
 unreachable-router model in the `oracle-vps` remote-access runbook.
 
-### Tier 1 — Drift detection (read-only, fold into the router-backup job)
+### Tier 1 — Drift detection (done: 2026-11)
 
-The nightly router-backup job already SSHes to each router for
-`sysupgrade -b`. Extend it to also fetch `/etc/config/*`, `/etc/sysupgrade.conf`, and
-`opkg list-installed`, and diff against a committed baseline in the homelab repo.
-Divergence → `homelab-notify` alert (same pattern as `expected-backups`).
-
-Value: git becomes the record of what the routers should look like, checked nightly.
-Catches forgotten hand-edits. ~30 lines added to a job that already exists.
+The nightly router-backup job already SSHes to each router and captures
+`sysupgrade -b`, the package list (`apk` — OpenWrt has moved off opkg — not
+`opkg list-installed` as this runbook used to say), and the firmware release.
+`router-drift` runs after it: it redacts secret-bearing options out of the
+snapshot, compares with the committed baseline in the private
+`network-topology` repo (fetched nightly through the GitHub API), and alerts
+via `homelab-notify` on divergence. Secrets are never committed anywhere; the
+unredacted record stays in the restic-encrypted snapshots. The baseline's
+home in a dedicated private repo, rather than this one, is because this repo's
+image is public and the configs hold real IPs and hostnames.
 
 ### Tier 2 — Declarative apply (push)
 
@@ -141,6 +144,5 @@ Middle option skipped deliberately: ASU (Attended Sysupgrade) builds custom
 
 ### Sequencing
 
-Tier 1 now: the router-backup job it builds on exists (highest value per line). Tier 2 when
-the watchdog is built. Tier 3 when router config churn justifies the flash-and-
-canary workflow.
+Tier 1 is done (2026-11). Tier 2 when the watchdog is built. Tier 3 when router
+config churn justifies the flash-and-canary workflow.
