@@ -13,6 +13,14 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+# Run as the photos user. When started with sudo, switch to it, so the lock and
+# manifest it touches stay owned by photos: a root-owned lock or manifest would
+# leave the next hourly ingest unable to open either, and it would fail every
+# run until they were removed. photos-ingest does the same.
+if os.geteuid() == 0:
+    os.execvp("runuser", ["runuser", "-u", "photos", "--", sys.executable,
+                          os.path.realpath(__file__), *sys.argv[1:]])
+
 ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
 SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
 MANIFEST = SCRATCH / "manifest"

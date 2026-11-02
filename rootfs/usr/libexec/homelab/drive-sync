@@ -8,7 +8,17 @@
 set -euo pipefail
 
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
+state="${STATE_DIRECTORY:?run through systemd, with the state directory set}"
 mode="${1:-sync}"
+
+# The GitHub export edits Documents/Projects on its own schedule, and a tree changing
+# under a running bisync aborts it and leaves the state dirty (see github-export, which
+# takes this same lock and waits). If the export is working when a sync starts, fail
+# here: drive-changes has only saved a pending position, commit never runs, and its
+# backoff spaces out the retries. The lock is held for the whole run, until the
+# script exits.
+exec 8>"$state/.tree.lock"
+flock -n 8 || { printf '%s github-export is working in Documents; exiting\n' "$(date -Is)" >&2; exit 1; }
 
 # rclone writes refreshed Google tokens back to its config file. The credentials directory is
 # read-only, so work on a private copy in the cache directory, which is writable and kept
@@ -21,22 +31,37 @@ if [ "$mode" = resync ]; then
     resync=(--resync)
 fi
 
+# github-export records the files it removed from Projects/ in the state directory. The
+# removals are deliberate, so the delete guard is raised by exactly their count for this
+# run: without the raise, the bisync aborts wanting a --resync and stays wedged until one
+# is run by hand. The marker is removed after a successful run, so a failed run keeps the
+# raise for its retries, and later removals are added to what is still unconsumed.
+max_delete=20
+if [ -r "$state/mass-delete" ]; then
+    extra="$(head -n1 "$state/mass-delete")"
+    case "$extra" in ''|*[!0-9]*) extra=0 ;; esac
+    max_delete=$((max_delete + extra))
+fi
+
 # Google Docs, Sheets and Slides are exported to Office formats, and no import formats are
 # set, so an edited Office file stays an Office file. --max-delete is a file count, not a
-# percentage: it stops the run if more than 20 files would be deleted, so a missing or
+# percentage: it stops the run if more files than it allows would be deleted, so a missing or
 # emptied folder can't wipe the other side. A big folder move also looks like deletes, and
-# aborts here, so raise this number deliberately before moving a large tree.
+# aborts here, so raise this number deliberately before moving a large tree; github-export's
+# bulk removals raise it by themselves.
 # --links stores each symlink in Drive as a small text file, with a .rclonelink
 # extension, and turns it back into a symlink on the server. Conflicting edits keep both copies,
 # with a .conflict suffix. --fast-list asks Drive for the whole tree in a few large requests,
 # instead of one per folder. A dry run on the server took 13 seconds with it, and 146 without,
 # and made the same decision.
-exec rclone bisync /var/srv/data/Documents personal: \
+# No exec: the marker is removed after a successful run, which needs the shell alive.
+rclone bisync /var/srv/data/Documents personal: \
     --config "$config" \
     --workdir "$CACHE_DIRECTORY" \
     --drive-export-formats docx,xlsx,pptx \
-    --max-delete 20 \
+    --max-delete "$max_delete" \
     --links \
     --fast-list \
     --log-level INFO \
     "${resync[@]}"
+rm -f -- "$state/mass-delete"

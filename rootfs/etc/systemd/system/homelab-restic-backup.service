@@ -1,8 +1,15 @@
 [Unit]
 Description=Back up the homelab to Google Drive with restic
 Requires=var-srv-data.mount
-After=var-srv-data.mount homelab-data-dirs.service network-online.target homelab-vaultwarden-dump.service
-Wants=network-online.target
+# The dump must have finished, so the backup takes a complete copy of it; the router
+# backups must have finished, so tonight's snapshot holds tonight's router config.
+# Wants= makes the ordering real even when the other unit's timer hasn't fired.
+After=var-srv-data.mount homelab-data-dirs.service network-online.target homelab-vaultwarden-dump.service homelab-router-backup.service
+Wants=network-online.target homelab-vaultwarden-dump.service homelab-router-backup.service
+# The encrypted credentials are created by the restic setup (see the README). Until
+# then the unit skips — cleanly, not as a failure — instead of failing every night,
+# the way the timers that ship disabled behave for the same reason.
+ConditionPathExists=/var/lib/homelab/secrets/restic_password.cred
 
 [Service]
 Type=oneshot

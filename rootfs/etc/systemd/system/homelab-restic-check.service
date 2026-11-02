@@ -3,6 +3,9 @@ Description=Check the restic repository on Google Drive
 Requires=var-srv-data.mount
 After=network-online.target
 Wants=network-online.target
+# Skips, cleanly, until the restic setup has created the credentials (see
+# homelab-restic-backup.service).
+ConditionPathExists=/var/lib/homelab/secrets/restic_password.cred
 
 [Service]
 Type=oneshot

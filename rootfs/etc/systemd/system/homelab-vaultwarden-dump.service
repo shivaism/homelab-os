@@ -2,6 +2,9 @@
 Description=Dump the Vaultwarden database for backup
 Requires=var-srv-data.mount
 After=var-srv-data.mount homelab-data-dirs.service
+# Vaultwarden creates the database on its first start (see the README). Until then
+# the dump skips — cleanly, not as a failure — instead of failing every night.
+ConditionPathExists=/var/srv/data/Apps/vaultwarden/db.sqlite3
 
 [Service]
 Type=oneshot

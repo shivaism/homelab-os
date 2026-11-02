@@ -24,6 +24,9 @@ umask 0002
 
 projects="${PROJECTS_ROOT:-/var/srv/data/Documents/Projects}"
 state="${STATE_DIRECTORY:-/var/lib/github-export}"
+# The Drive sync's state directory, where the tree lock and the mass-delete marker
+# live (see drive-sync). Overridable for tests.
+drive_state="${DRIVE_STATE_DIR:-/var/lib/drive-sync}"
 shared_exclude_file="/usr/share/homelab/github-export-exclude"
 exclude_file="${EXCLUDE_FILE:-/var/lib/homelab/config/github-export-exclude}"
 
@@ -121,6 +124,26 @@ export_repo() {
 # folder has no .export file of its own, but the repos inside it do. The group folder is
 # removed once it's empty — but only when it actually held such copies, so an empty folder
 # of your own in Projects is never touched.
+#
+# The tree lock first. The Drive bisync must not run while the tree changes under it, and
+# the sync holds the same lock for its whole run (see drive-sync), so this waits for it
+# rather than skipping: the export runs once a day and a sync is minutes. This is taken
+# after the repositories are listed, so a slow API call doesn't block syncs needlessly.
+exec 8>"$drive_state/.tree.lock"
+flock -w 900 8 || { log "a Drive sync held the tree lock for 15 minutes; exiting"; exit 1; }
+
+# Removing many files at once would trip the bisync --max-delete guard, leaving the next
+# syncs aborted wanting a --resync. The removals are deliberate, so each file that goes
+# is counted, and the total is left for the sync, which raises its guard by exactly that
+# amount once (see drive-sync).
+mass_delete=0
+removed() {
+    local n
+    n="$(find "$1" -type f 2>/dev/null | wc -l)"
+    mass_delete=$((mass_delete + n))
+    rm -rf -- "$1"
+}
+
 for g in "$projects"/*/; do
     [ -f "$g/.export" ] && continue
     legacy=false
@@ -128,7 +151,7 @@ for g in "$projects"/*/; do
         if [ -f "$r/.export" ]; then
             legacy=true
             log "removing the nested copy: $(basename "$g")/$(basename "$r")"
-            rm -rf -- "$r"
+            removed "$r"
         fi
     done
     $legacy && rmdir -- "$g" 2>/dev/null || true
@@ -142,7 +165,7 @@ while IFS=$'\t' read -r group name full pushed; do
         # Archive repos are never exported. A copy from before the group was archived is removed.
         if [ -f "$projects/$name/.export" ]; then
             log "removing the archived copy: $name"
-            rm -rf -- "${projects:?}/${name:?}"
+            removed "${projects:?}/${name:?}"
         fi
         continue
     fi
@@ -162,6 +185,24 @@ while IFS=$'\t' read -r group name full pushed; do
 done < <(jq -r 'select(any(.topics[]?; startswith("group-")))
                 | [([.topics[]? | select(startswith("group-"))] | sort | first | ltrimstr("group-")),
                    .name, .full_name, .pushed_at] | @tsv' "$repos")
+
+# More deletions than the sync's guard allows are left for it to raise by (see removed
+# above and drive-sync). This is written even when exports failed: the removals happened,
+# and the next sync wedges without the raise. Added to what a previous export left
+# unconsumed — the sync clears the marker only after a successful run. Temp file then
+# rename, so a reader never sees a torn write.
+if [ "$mass_delete" -gt 20 ]; then
+    prev=0
+    if [ -f "$drive_state/mass-delete" ]; then
+        read -r prev < "$drive_state/mass-delete" || true
+        case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+    fi
+    printf '%s\n' "$((prev + mass_delete))" > "$drive_state/mass-delete.tmp"
+    mv "$drive_state/mass-delete.tmp" "$drive_state/mass-delete"
+    log "recorded $mass_delete removal(s) for the next Drive sync"
+elif [ "$mass_delete" -gt 0 ]; then
+    log "removed $mass_delete file(s) from Projects"
+fi
 
 if [ "$failed" -ne 0 ]; then
     log "some repositories failed to export"

@@ -20,6 +20,11 @@ CacheDirectoryMode=0700
 StateDirectory=drive-sync
 StateDirectoryMode=0700
 Environment=HOME=/var/lib/drive-sync
+# A bisync that transfers more than a trivial amount — the first resync, or a night's
+# batch of phone photos — runs well past the default start timeout (about 90 seconds).
+# A killed bisync leaves rclone's state dirty: the next runs abort wanting a --resync,
+# and the minute timer would re-kill the unit until then.
+TimeoutStartSec=2h
 # The change position is saved before the listing, and kept once the run succeeds (see
 # drive-changes). Edits made during the run are then picked up by the next check.
 # Files saved from a Mac over Samba can come out without group write, which the sync account

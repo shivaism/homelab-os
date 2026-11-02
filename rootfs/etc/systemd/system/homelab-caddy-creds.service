@@ -2,6 +2,10 @@
 Description=Prepare the Caddy token and allow-list for the rootless caddy user
 After=systemd-sysusers.service
 Before=user@901.service
+# The encrypted token is created by the Caddy setup (see the README). Until then the
+# unit skips — cleanly, not as a failure — instead of failing at every boot and
+# raising an alert, the way the timers that ship disabled behave for the same reason.
+ConditionPathExists=/var/lib/homelab/secrets/cloudflare_token.cred
 
 [Service]
 Type=oneshot

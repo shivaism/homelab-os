@@ -67,6 +67,11 @@ flock -n 9 || { log "another ingest is running; exiting"; exit 0; }
 mkdir -p "$inbox" "$outbox" "$root"
 touch "$manifest" "$review"
 
+# Copies left over from an interrupted run: the lock means no other ingest was
+# running, so nothing here can be a copy in progress. Without this, a dotfile
+# from a crash would sit in the outbox for FolderSync to pick up.
+rm -f -- "$outbox"/.cp.* 2>/dev/null || true
+
 media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$'
 
 # Read the manifest once: original hash -> archived path, first entry wins. jq writes each
@@ -87,6 +92,19 @@ while IFS= read -r bad; do
     log "skipping bad manifest line: ${bad:0:100}"
 done < <(jq -Rr 'fromjson? // . | select(type == "string")' "$manifest" 2>/dev/null || true)
 
+# The review file, read once the same way: reviewed hash -> original hash, first
+# entry wins. photos-review takes the same lock when it writes, so the file can't
+# change under this run. Re-reading the whole file per inbox file made a backlog
+# of a few thousand cost minutes of jq alone.
+declare -A reviewed=()
+while IFS= read -r -d '' rev && IFS= read -r -d '' orig; do
+    [ -n "${reviewed[$rev]+x}" ] || reviewed["$rev"]="$orig"
+done < <(jq -jR 'fromjson? // empty | select(.reviewed? and .orig?) | .reviewed, "\u0000", .orig, "\u0000"' \
+    "$review" 2>/dev/null || true)
+while IFS= read -r bad; do
+    log "skipping bad review line: ${bad:0:100}"
+done < <(jq -Rr 'fromjson? // . | select(type == "string")' "$review" 2>/dev/null || true)
+
 # Print the archived path of the file with this original hash, if the copy is
 # still on disk. A manifest line alone isn't enough.
 existing_copy() {
@@ -94,29 +112,22 @@ existing_copy() {
     [ -n "$rel" ] && [ -f "$root/$rel" ] && printf '%s' "$rel"
 }
 
-# Print the original hash recorded for a reviewed file, if this exact content
-# was reviewed. Any change to the file gives a new hash, so it has no entry. Each
-# line is parsed on its own, as with the manifest, so one bad line can't hide the
-# reviews behind it.
-reviewed_original() {
-    jq -Rr --arg h "$1" 'fromjson? | select(.reviewed == $h) | .orig' \
-        "$review" 2>/dev/null | head -n1 || true
-}
-
-# Read the capture-date tags in one ExifTool call, as JSON. Dates come back
-# formatted as YYYY/MM.
+# Read the capture-date tags of one file in one ExifTool call, as JSON. Dates come
+# back formatted as YYYY/MM. Only the fallback below uses this; the main path reads
+# every file's tags in chunked calls.
 read_meta() {
     exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null || echo '[{}]'
 }
 
-# Print YYYY/MM from the first usable capture date. Prints nothing if there's
-# none. Zero dates (0000:00:00, which some messenger apps write) and years before
-# 1990 don't match, so the file is held rather than filed under a guessed month.
+# Print YYYY/MM from the first usable capture date, read from stdin. Prints
+# nothing if there's none. Zero dates (0000:00:00, which some messenger apps
+# write) and years before 1990 don't match, so the file is held rather than
+# filed under a guessed month.
 folder_from() {
     jq -r '.[0] | [.DateTimeOriginal, .CreateDate, .MediaCreateDate]
            | map(select(. != null) | tostring)
            | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$")))
-           | first // empty' <<<"$1" 2>/dev/null || true
+           | first // empty' 2>/dev/null || true
 }
 
 # True for WhatsApp and WeChat filenames. Their dates are the save or receive
@@ -131,7 +142,53 @@ dupes=0
 held=0
 skipped=0
 
+# The inbox listing, taken once: the loop below moves files out, and find works from
+# a snapshot either way.
+files=()
 while IFS= read -r -d '' f; do
+    files+=("$f")
+done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
+
+# ExifTool costs about 100 ms to start, and one call per file made a backlog of a
+# few thousand take many minutes of process starts alone. Read every media file's
+# tags in one call per chunk instead, and record the usable capture month per file. The key is the path
+# ExifTool echoes back (SourceFile) — the same string find printed, so a file name
+# with spaces or a newline round-trips whole. read_meta and folder_from remain for
+# the fallback below.
+declare -A metas=()
+chunk=()
+read_chunk() {
+    local out f src dir
+    if out="$(exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "${chunk[@]}" 2>/dev/null)" && [ -n "$out" ]; then
+        while IFS= read -r -d '' src && IFS= read -r -d '' dir; do
+            metas["$src"]="$dir"
+        done < <(printf '%s' "$out" | jq -j '.[]? | (.SourceFile // empty) as $s |
+                ([.DateTimeOriginal, .CreateDate, .MediaCreateDate]
+                 | map(select(. != null) | tostring)
+                 | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$"))))
+                | first // empty | $s, "\u0000", ., "\u0000"' 2>/dev/null || true)
+    else
+        # ExifTool failed for the whole chunk: fall back to one call per file, so a
+        # broken chunk costs the old speed, not every file in it being held.
+        for f in "${chunk[@]}"; do
+            metas["$f"]="$(read_meta "$f" | folder_from)"
+        done
+    fi
+    chunk=()
+}
+for f in "${files[@]}"; do
+    lower="${f##*/}"; lower="${lower,,}"
+    [[ "$lower" =~ $media_re ]] || continue
+    chunk+=("$f")
+    if [ "${#chunk[@]}" -ge 200 ]; then
+        read_chunk
+    fi
+done
+if [ "${#chunk[@]}" -gt 0 ]; then
+    read_chunk
+fi
+
+for f in "${files[@]}"; do
     name="$(basename "$f")"
     lower="${name,,}"
 
@@ -145,14 +202,14 @@ while IFS= read -r -d '' f; do
     # The file goes in by stdin: a file name with a newline or backslash makes
     # sha256sum escape its output, which would corrupt the hash.
     sha="$(sha256sum < "$f" | cut -d' ' -f1)"
-    meta="$(read_meta "$f")"
+    meta_dir="${metas[$f]-}"
 
     # The original hash is the content as it arrived, before any review edits.
     # Trusted: reviewed and unchanged, or a non-messenger file with a real
     # capture date. Everything else needs a date from photos-review.
-    if orig="$(reviewed_original "$sha")" && [ -n "$orig" ]; then
+    if orig="${reviewed[$sha]-}" && [ -n "$orig" ]; then
         :
-    elif ! is_messenger "$lower" && [ -n "$(folder_from "$meta")" ]; then
+    elif ! is_messenger "$lower" && [ -n "$meta_dir" ]; then
         orig="$sha"
     elif [ -n "${copies[$sha]+x}" ]; then
         # A messenger file forwarded again: the same bytes were reviewed and archived
@@ -180,7 +237,7 @@ while IFS= read -r -d '' f; do
         log "the archived copy at $rel no longer matches the manifest; keeping the inbox copy"
     fi
 
-    rel_dir="$(folder_from "$meta")"
+    rel_dir="$meta_dir"
     if [ -z "$rel_dir" ]; then
         log "no usable capture date, held: $name"
         held=$((held + 1))
@@ -192,9 +249,17 @@ while IFS= read -r -d '' f; do
     ext="${name##*.}"
     dest="$dest_dir/$name"
 
-    # Same name, different content: keep both, with a short hash in the name.
+    # Same name, different content: keep both, with a short hash in the name. If even
+    # that name is taken — the same content re-uploaded while its duplicate entry was
+    # broken — add a counter rather than leaving the file stuck in the inbox: mv -n
+    # would refuse, and every later run would log it without ever filing it.
     if [ -e "$dest" ]; then
         dest="$dest_dir/${stem}_${sha:0:8}.${ext}"
+        n=1
+        while [ -e "$dest" ]; do
+            dest="$dest_dir/${stem}_${sha:0:8}_$n.${ext}"
+            n=$((n + 1))
+        done
     fi
 
     run mkdir -p -- "$dest_dir"
@@ -216,21 +281,34 @@ while IFS= read -r -d '' f; do
 
     printf '%s\n' "$(jq -cn --arg orig "$orig" --arg sha "$sha" \
         --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"
-    [ -n "${copies[$orig]+x}" ] || copies["$orig"]="${dest#"$root"/}"
+    # Remember where this content lives, for later runs' duplicate checks. A stale
+    # entry — the archived file deleted over Samba, say — must not block a good one:
+    # if the recorded copy is gone, the fresh path replaces it.
+    if [ -z "${copies[$orig]+x}" ] || [ ! -f "$root/${copies[$orig]}" ]; then
+        copies["$orig"]="${dest#"$root"/}"
+    fi
 
     # The archive is the copy of record, so a failed outbox copy is logged, not
-    # fatal: the run goes on to the next file.
+    # fatal: the run goes on to the next file. The copy lands at a temporary name
+    # and is renamed into place: a cp killed mid-write (OOM, the unit's timeout,
+    # power loss) must not leave a truncated file that looks finished, since no
+    # later run revisits a file already recorded in the manifest, and FolderSync
+    # would push the truncated copy onward.
     out="$outbox/$(basename "$dest")"
     if [ -e "$out" ]; then
         out="$outbox/$(basename "${dest%.*}")_${sha:0:8}.${ext}"
     fi
-    if ! run cp -- "$dest" "$out"; then
+    tmp="$outbox/.cp.$$.${name}"
+    if run cp -- "$dest" "$tmp" && run mv -T -- "$tmp" "$out"; then
+        :
+    else
         log "could not copy into outbox: $name"
+        run rm -f -- "$tmp"
     fi
 
     log "added: $name -> ${dest#"$root"/}"
     added=$((added + 1))
-done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
+done
 
 # Drop review entries for files that are no longer in the inbox. Each line is
 # JSON, so any file name round-trips, including ones with spaces or quotes.

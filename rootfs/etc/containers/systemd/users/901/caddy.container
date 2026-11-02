@@ -1,12 +1,13 @@
 [Unit]
 # Keep retrying at boot, while the network comes up. Without this, a few early failures
-# stop systemd from trying again.
+# stop systemd from trying again. RestartSec spaces the retries, so a container that
+# can't start (the data disk missing, say) fails slowly instead of flooding the
+# journal. There is no ordering against the network here: user units can't depend on
+# the system manager's network-online.target at all.
 StartLimitIntervalSec=0
 Description=Caddy reverse proxy
 # homelab-caddy-creds.service runs before this user's manager starts (see its
 # Before=user@901.service). User units can't depend on system units directly.
-Wants=network-online.target
-After=network-online.target
 
 [Container]
 # Our own build, with the Cloudflare DNS plugin. Tracks latest, and Podman's daily
@@ -26,6 +27,7 @@ Volume=/var/srv/data/Apps/caddy/config:/config:Z
 
 [Service]
 Restart=always
+RestartSec=30s
 
 [Install]
 WantedBy=default.target

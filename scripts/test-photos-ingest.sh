@@ -49,6 +49,14 @@ grep -q "needs a date (open photos-review): nodate.jpg" "$work/log" \
     || fail "the undated file was not reported as needing a date"
 [ "$(wc -l < "$PHOTOS_SCRATCH/manifest" | tr -d ' ')" = 1 ] || fail "manifest should list one file"
 
+# The outbox holds a copy, not a link: editing the outbox file leaves the archive alone.
+[ -f "$PHOTOS_SCRATCH/Outbox/holiday.jpg" ] || fail "holiday.jpg was not copied into the outbox"
+[ "$(stat -c %i "$PHOTOS_SCRATCH/Outbox/holiday.jpg")" != "$(stat -c %i "$PHOTOS_ROOT/2021/07/holiday.jpg")" ] \
+    || fail "the outbox file is a hard link to the archive"
+cmp -s "$PHOTOS_SCRATCH/Outbox/holiday.jpg" "$PHOTOS_ROOT/2021/07/holiday.jpg" \
+    || fail "the outbox copy does not match the archive"
+
+
 # The same content again: it's a duplicate of the archived copy, so it leaves the inbox.
 add_photo holiday-copy.jpg "2021:07:04 10:00:00"
 run_ingest
@@ -65,9 +73,17 @@ grep -q "no longer matches the manifest" "$work/log" || fail "the changed archiv
 [ -f "$PHOTOS_ROOT/2021/07/holiday-again.jpg" ] || fail "the inbox copy was lost when the archived copy had changed"
 [ "$(cat "$PHOTOS_ROOT/2021/07/holiday.jpg")" = "edited in place" ] || fail "the changed archived copy was overwritten"
 
-# The outbox holds a copy, not a link: editing the outbox file leaves the archive alone.
-[ -f "$PHOTOS_SCRATCH/Outbox/holiday.jpg" ] || fail "holiday.jpg was not copied into the outbox"
-[ "$(stat -c %i "$PHOTOS_SCRATCH/Outbox/holiday.jpg")" != "$(stat -c %i "$PHOTOS_ROOT/2021/07/holiday.jpg")" ] \
-    || fail "the outbox file is a hard link to the archive"
+# A duplicate entry whose archived file has vanished must not disable duplicate
+# detection forever: the next upload of that content files a fresh copy and takes
+# over the entry, so a third upload is a duplicate again instead of piling up.
+add_photo holiday-vanish.jpg "2021:07:04 10:00:00"
+run_ingest
+rm -f "$PHOTOS_ROOT/2021/07/holiday-vanish.jpg"
+add_photo holiday-vanish-again.jpg "2021:07:04 10:00:00"
+run_ingest
+[ -f "$PHOTOS_ROOT/2021/07/holiday-vanish-again.jpg" ] || fail "the upload after a vanished archive copy was not filed"
+add_photo holiday-vanish-third.jpg "2021:07:04 10:00:00"
+run_ingest
+[ ! -e "$inbox/holiday-vanish-third.jpg" ] || fail "duplicates were not detected again after the entry was refreshed"
 
 echo "photos-ingest rules: PASS"
