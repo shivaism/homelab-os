@@ -107,7 +107,7 @@ export CALLS="$work/calls" ROUTER_BACKUPS="$work/backups" BASELINE_DIR="$work/st
     ROUTER_DEVICES=router CREDENTIALS_DIRECTORY="$work/creds" \
     README_TEMPLATE="$work/README-template.md" HOMELAB_NOTIFY="$work/bin/homelab-notify"
 
-run_mode() { local mode="$1"; shift; : > "$CALLS"; env "$@" bash "$drift" "$mode" >/dev/null 2>"$work/log"; }
+run_mode() { local mode="$1"; shift; : > "$CALLS"; env "$@" bash "$drift" "$mode" >/dev/null 2>"$work/log"; echo "== $mode rc=$?" >> /tmp/drift-all.log; cat "$work/log" >> /tmp/drift-all.log; }
 
 # 1. init: candidates are redacted, and the non-secret config survives.
 take_snapshot

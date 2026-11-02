@@ -20,9 +20,12 @@ Later, as the router IaC ladder climbs (see the homelab-os RUNBOOKS):
 ## The redaction rule
 
 Everything under `baseline/` passes through `router-drift`'s redaction before it is
-committed: values of secret-bearing options — private keys, pre-shared keys, wifi
-passphrases, passwords, tokens — are replaced with `_redacted_`, and are **never**
-tracked here, even though the repo is private. The unredacted record lives in the
+committed: the value of any option whose name carries a secret-shaped word — keys,
+pre-shared keys, wifi passphrases, passwords, tokens, anything with `auth` in it —
+is replaced with `_redacted_`, and a credential embedded in a value instead of the
+name (a `user:password@host` URL) is caught by its shape. A peer's `public_key` is
+the deliberate exception and stays visible. Secrets are **never** tracked here,
+even though the repo is private. The unredacted record lives in the
 nightly `sysupgrade -b` archive on the homelab, which restic encrypts at rest.
 Secrets are changed deliberately, so a rotated secret produces no drift alert; if
 you want the rotation on the record, note it in the commit message.

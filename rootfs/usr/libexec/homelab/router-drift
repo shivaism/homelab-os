@@ -26,15 +26,23 @@ log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
 # The devices, in the order the backup job uses.
 devices="${ROUTER_DEVICES:-router wifi}"
 
-# The options whose values are secrets. Deliberately explicit and narrow:
-# everything here is a credential or a value only a credential holder would set.
-# A peer's public_key is not secret and stays visible — a changed peer is exactly
-# the drift worth seeing.
-secret_re='(key|private_key|preshared_key|password|secret|token|passphrase)'
+# The options whose values are secrets: any option whose NAME carries a
+# secret-shaped word, not only names that are exactly that word. The narrow list
+# this replaces missed authkey, api_key, radius_secret and credentialed URLs,
+# which were committed verbatim into the "redacted" baseline. Over-matching is
+# the safe direction: a wrongly redacted option still shows in the diff by its
+# name, and a wrongly kept one is a secret in a public repo. A peer's public_key
+# is the deliberate exception — a changed peer is exactly the drift worth seeing.
+secret_re='(key|pass|secret|token|psk|auth)'
+public_re='(public_key|pubkey)'
 
-# redact <file>: secret-bearing option values become '_redacted_'.
+# redact <file>: secret-bearing option values become '_redacted_'. The second
+# expression catches a credential embedded in a value instead of the name, the
+# way a ddns update_url carries user:password@host.
 redact() {
-    sed -E "s/^([[:space:]]*(option|list)[[:space:]]+${secret_re}[[:space:]]+).*/\1'_redacted_'/"
+    sed -E \
+        -e "/^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]*${public_re}/! s/^([[:space:]]*(option|list)[[:space:]]+[^[:space:]]*${secret_re}[^[:space:]]*[[:space:]]+).*/\1'_redacted_'/" \
+        -e "s/^([[:space:]]*(option|list)[[:space:]]+[^[:space:]]+[[:space:]]+)'[^']*:\/\/[^'\/[:space:]]+:[^'@[:space:]]+@[^']*'/\1'_redacted_'/"
 }
 
 # extract_device <alias> <dest>: unpack the latest snapshot and write the
@@ -106,6 +114,13 @@ fetch_baseline() {
 # the two trees as text. Empty output means none.
 compare_device() {
     local alias="$1" want="$2" have="$3" rel
+    # A device added after the last seed has no baseline. Comparing against a
+    # missing directory used to print nothing on the baseline side and then report
+    # every device file as drift, hiding the real story.
+    if [ ! -d "$want" ]; then
+        printf '%s: no baseline for this device; run router-drift init and commit it\n' "$alias"
+        return 0
+    fi
     ( cd "$want" && find . -type f | sort ) | while IFS= read -r rel; do
         rel="${rel#./}"
         if [ ! -f "$have/$rel" ]; then
@@ -127,9 +142,13 @@ status_file() { printf '%s/drift-%s.diff' "$backups" "$1"; }
 
 # check: the nightly comparison.
 check() {
-    local alias drift have
+    local alias drift have stale=""
     if ! fetch_baseline; then
         log "using the cached baseline from the last good fetch"
+        # The cached copy may predate the newest committed baseline, so a drift
+        # found against it can be the baseline moving, not the device. The alert
+        # says which, so a diff against a stale cache isn't mistaken for a change.
+        stale=" (note: compared against the cached baseline; the fetch failed)"
     fi
     [ -d "$base/unpack/baseline" ] \
         || { log "no baseline available; run 'router-drift init' and seed the repo first"; exit 1; }
@@ -146,7 +165,7 @@ check() {
         if [ -n "$drift" ]; then
             printf '%s\n' "$drift" > "$(status_file "$alias")"
             "$notify" high "Router drift: $alias" \
-                "The $alias configuration diverged from the committed baseline. The diff is in $(status_file "$alias")." \
+                "The $alias configuration diverged from the committed baseline. The diff is in $(status_file "$alias").$stale" \
                 || log "could not send the drift alert"
             log "drift detected on $alias"
         elif [ -e "$(status_file "$alias")" ]; then
@@ -212,9 +231,20 @@ EOF
     cp -R "$base/candidates/." "$tmp/repo/baseline/"
     # Refuse to push anything that still holds a secret value. The redaction
     # above rewrites every secret option's value; a survivor means the redaction
-    # missed a shape, not that a secret is acceptable to commit.
-    if grep -RIE "^[[:space:]]*(option|list)[[:space:]]+${secret_re}[[:space:]]+" \
-            "$tmp/repo/baseline" 2>/dev/null | grep -v "_redacted_" | grep -q .; then
+    # missed a shape, not that a secret is acceptable to commit. The same broad
+    # name rule as redact(), minus its public_key exception, which is checked as
+    # its own line filter so a public key stays pushable. The second grep is the
+    # value-shape rule: a credential in a URL, whose option name carries no
+    # secret word.
+    #
+    # The output is captured and tested for emptiness, not piped into `grep -q`:
+    # with pipefail, grep -q's early exit SIGPIPEs the greps upstream, and the
+    # pipeline's non-zero status read as "no leak" — exactly backwards.
+    if [ -n "$( { grep -RIE "^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]*${secret_re}" \
+            "$tmp/repo/baseline" 2>/dev/null \
+            | grep -vE "${public_re}" | grep -v "_redacted_";
+         grep -RIE "'[^']*://[^'/[:space:]]+:[^'@[:space:]]+@[^']*'" \
+            "$tmp/repo/baseline" 2>/dev/null; } )" ]; then
         log "refusing to seed: a candidate still holds an unredacted secret value"
         exit 1
     fi
