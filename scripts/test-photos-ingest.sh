@@ -69,5 +69,7 @@ grep -q "no longer matches the manifest" "$work/log" || fail "the changed archiv
 [ -f "$PHOTOS_SCRATCH/Outbox/holiday.jpg" ] || fail "holiday.jpg was not copied into the outbox"
 [ "$(stat -c %i "$PHOTOS_SCRATCH/Outbox/holiday.jpg")" != "$(stat -c %i "$PHOTOS_ROOT/2021/07/holiday.jpg")" ] \
     || fail "the outbox file is a hard link to the archive"
+cmp -s "$PHOTOS_SCRATCH/Outbox/holiday.jpg" "$PHOTOS_ROOT/2021/07/holiday.jpg" \
+    || fail "the outbox copy does not match the archive"
 
 echo "photos-ingest rules: PASS"
