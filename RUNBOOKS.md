@@ -207,8 +207,6 @@ Drive, OCI) — a temporary return to the two-copy status quo, not data loss.
 
 - **Account concentration**: B now holds the documents mirror; C holds restic. The
   two offsite copies remain on separate accounts, as intended.
-- **README correction needed** (separate change, not yet made): the "Documents"
-  bullet says *"Account B holds the restic snapshots"* — that target is Account C.
 
 ---
 

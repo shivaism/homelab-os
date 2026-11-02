@@ -57,9 +57,9 @@ Never commit passwords, tokens, private keys, or real hostnames or IP addresses
 to this repo. Keep any local files that hold passwords or private keys outside
 the repo.
 
-**Users.** The admin account, `shiva`, is created in the Containerfile. Service
-accounts are defined in `rootfs/usr/lib/sysusers.d/homelab.conf` and created at
-boot. Add new service users there, not with `useradd`. On bootc, `/etc/passwd` and
+**Users.** Every account, including the admin `shiva`, is defined in
+`rootfs/usr/lib/sysusers.d/homelab.conf` and created at boot. Add new users
+there, not with `useradd` or in the Containerfile. On bootc, `/etc/passwd` and
 `/etc/shadow` keep local changes, so once you've set a password on the server, a
 user added to the image with `useradd` may never reach it.
 
@@ -186,7 +186,10 @@ bisync. The sync runs as the `docs-sync` user and has three parts:
 - `drive-sync` is the script that runs bisync. A failed run stops early rather than
   deleting anything: `--max-delete 20` aborts a run that would delete more than 20 files.
   It's a file count, not a percentage, so moving a large folder looks like deletions and
-  aborts too — raise the number deliberately before moving a big tree.
+  aborts too — raise the number deliberately before moving a big tree. The GitHub export
+  never trips the guard: it takes the same tree lock as the sync, so the two never run at
+  once, and the files it removes (an archived repo's copy, the legacy group layout) are
+  recorded, with the next sync raising its guard by exactly that count.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
 stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
@@ -223,7 +226,7 @@ It's separate from the restic one, so either can be revoked alone.
    files present on both sides. Read the log when it finishes:
 
    ```bash
-   sudo systemd-run --wait --pipe -p User=sync -p Group=sync -p UMask=0002 -p CacheDirectory=drive-sync -p StateDirectory=drive-sync -p Environment=HOME=/var/lib/drive-sync -p LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred /usr/libexec/homelab/drive-sync resync
+   sudo systemd-run --wait --pipe -p User=docs-sync -p Group=docs-sync -p UMask=0002 -p CacheDirectory=drive-sync -p StateDirectory=drive-sync -p Environment=HOME=/var/lib/drive-sync -p LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred /usr/libexec/homelab/drive-sync resync
    ```
 
    The first run copies the whole Drive, which is about 6 GB, so it takes a while. Check the
@@ -270,8 +273,10 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
-**Status.** The backup jobs are in the image. Restic isn't running until the repository is
-set up (see [Setting up restic](#setting-up-restic)), and the router backups need the
+**Status.** The backup jobs are in the image, and their timers are enabled, so each
+nightly restic run fails until the repository is set up (see
+[Setting up restic](#setting-up-restic)) and `homelab-health` reports it — set the
+repository up before upgrading if you can. The router backups need the
 router key on the devices (see [Router key](#router-key)).
 
 Restic runs nightly and backs up three paths:
@@ -398,8 +403,9 @@ room for the repository before the first backup.
    The first backup uploads everything, so it may take longer than the 90-minute cap. Restic
    keeps the data it has already uploaded, so later runs should pick up where it stopped.
 
-The timers are enabled in the image, so they run from the next upgrade on. Before that, run
-`sudo systemctl enable --now homelab-restic-backup.timer homelab-restic-check.timer`.
+The timers are enabled in the image, so they run from the next upgrade on. Until the
+repository is set up, each run fails and `homelab-health` reports it, which is the
+signal to do the setup above.
 
 Container images and the rclone bisync cache aren't backed up. The photo library
 isn't in restic either. It's protected by the Pixel XL's Google Photos backups and
@@ -444,8 +450,10 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
 
 **What the review page does.** When you save a date, it writes the date, time
 zone offset and any location into the file's EXIF with ExifTool, so Google Photos
-sees the right date after upload. Videos get their date in UTC, as the format
-requires. It also records the file in `Scratch/Photos/.review`, which lets
+sees the right date after upload. The date is written as local wall time for
+both kinds; photos also get the time-zone offset tags, which video formats
+don't have, so a video's absolute instant is only as good as the viewer's time
+zone. It also records the file in `Scratch/Photos/.review`, which lets
 `photos-ingest` know the file has been dated. If the file changes after review,
 it's listed again.
 
@@ -888,12 +896,15 @@ works, but it doesn't check what it queued, so use the helper unless you need to
 ### Scheduled tasks
 
 Everything that runs on a timer, in server time (Korea, UTC+9). Nothing else runs on a
-schedule. Times are chosen so that the heavy jobs don't overlap, and the weekly reboot
+schedule — `homelab-drive-watch.service` runs continuously instead, and starts the sync
+when `Documents/` goes quiet. Times are chosen so that the heavy jobs don't overlap, and the weekly reboot
 has nothing else running around it.
 
 | Time | Task | Notes |
 |---|---|---|
+| Every minute | `homelab-drive-changes.timer`: Drive change watch | Ships disabled; enabled by the Drive setup. Triggers `homelab-drive-sync`, whose hourly backstop `homelab-drive-sync.timer` ships disabled with it |
 | Every hour after boot | `homelab-health.timer`: health checks | First run 5 minutes after each boot |
+| Hourly | `homelab-photos-ingest.timer`: file dated photos from the inbox | Enabled; harmless until the photo workflow is in use |
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
@@ -947,7 +958,6 @@ Expect the output to look like this:
 [18:02:40] OK: the queued image is the target.
 [18:02:40] Step 4/4: finalise, check the default, and reboot
 [18:02:41] Finalising the staged image (ostree admin finalize-staged)
-[18:02:43] Default deployment: sha256:...
 [18:02:43] Recorded the expected digest for the boot-time check.
 ```
 
