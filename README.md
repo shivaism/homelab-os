@@ -11,10 +11,10 @@ updates.
 - Image: `ghcr.io/shivaism/homelab-os`
 - Tags: `:stable` (what the server tracks) and `:sha-<short>` (one per published
   build, for pinning or rolling back). A commit that doesn't change the image
-  isn't published, so it has no `:sha-` tag. The weekly rebuild publishes under
-  `:sha-<short>-<date>` instead: it rebuilds the same commit with newer Fedora
-  packages, so its bytes differ, and `:sha-<short>` keeps meaning what that commit
-  published.
+  isn't published, so it has no `:sha-` tag. The weekly rebuild and a forced
+  re-publish publish under `:sha-<short>-<date>` instead: they rebuild the same
+  commit with different bytes (newer Fedora packages, or a newer Caddy), and
+  `:sha-<short>` keeps meaning what that commit published.
 
 ## Repository layout
 
@@ -273,10 +273,10 @@ The symlinks are created at boot by a tmpfiles rule. The real files stay in
 
 ### Backups
 
-**Status.** The backup jobs are in the image, and their timers are enabled, so each
-nightly restic run fails until the repository is set up (see
-[Setting up restic](#setting-up-restic)) and `homelab-health` reports it — set the
-repository up before upgrading if you can. The router backups need the
+**Status.** The backup jobs are in the image, and their timers are enabled. Until
+the repository is set up (see [Setting up restic](#setting-up-restic)), the restic
+units skip cleanly instead of failing, and so does the Vaultwarden dump until
+Vaultwarden has created its database. The router backups need the
 router key on the devices (see [Router key](#router-key)).
 
 Restic runs nightly and backs up three paths:
@@ -404,8 +404,9 @@ room for the repository before the first backup.
    keeps the data it has already uploaded, so later runs should pick up where it stopped.
 
 The timers are enabled in the image, so they run from the next upgrade on. Until the
-repository is set up, each run fails and `homelab-health` reports it, which is the
-signal to do the setup above.
+repository is set up, each run skips — its unit checks for the credentials the setup
+creates, and does nothing while they're missing, so a not-yet-set-up server doesn't
+accumulate a failed unit and an alert every night.
 
 Container images and the rclone bisync cache aren't backed up. The photo library
 isn't in restic either. It's protected by the Pixel XL's Google Photos backups and
@@ -1418,8 +1419,18 @@ home network.
 
 **Setup, once.**
 
-1. **Set the allow-list.** Start the preparation service, which creates the allow-list if
-   it's missing, then add your networks:
+1. **Create the Cloudflare token credential.** In Cloudflare, make an API token scoped
+   to *Zone → DNS → Edit* for the `shiva.co` zone. Keep it separate from the router's
+   DDNS token, so each can be revoked alone (the router's is at
+   [DDNS](#ddns)). Then encrypt it onto the server and delete the plaintext:
+
+   ```bash
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
+     --name=cloudflare_token - /var/lib/homelab/secrets/cloudflare_token.cred && unset TOKEN
+   ```
+
+2. **Set the allow-list.** Start the preparation service, which creates the allow-list if
+   it's missing (it skips, and does nothing, until the token above exists), then add your networks:
 
    ```bash
    sudo systemctl start homelab-caddy-creds.service
@@ -1447,7 +1458,7 @@ home network.
 
    List the main client VLAN and the VPN client subnet, and nothing else. Your ranges live only
    in this host file, not in the repo.
-2. **Point the names at the server.** On the router, answer the `shiva.co` domain with the
+3. **Point the names at the server.** On the router, answer the `shiva.co` domain with the
    server's home-network address. Then forward the public names to the router's upstream
    resolver, so they still reach the VPN gateway's public address:
 
@@ -1464,7 +1475,7 @@ home network.
    `dig +short vpn.shiva.co @<router-address>` should print the home connection's public address.
    If it prints the server's address, dnsmasq is giving the whole-domain answer precedence over
    the `server` lines, and the public names need their own `address` lines instead.
-3. **No port forwarding is needed.** Internal names have no public records, so nothing on the
+4. **No port forwarding is needed.** Internal names have no public records, so nothing on the
    internet reaches the server through the router. VPN clients reach it through the tunnel.
 
 **Checking it.**
