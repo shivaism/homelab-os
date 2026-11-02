@@ -27,17 +27,18 @@ echo "curl ${url##*/}" >> "$CALLS"
 case "$url" in
     *startPageToken*) printf '{"startPageToken":"%s"}\n' "$FAKE_START" ;;
     *)
-        # A Google answer the script should treat as a rejected position, or a
-        # network failure it should not.
+        # A Google answer the script should treat as a rejected position, a server
+        # error it should ride out, or a network failure it should not. The code is
+        # appended after a newline, the way curl's -w '\n%{http_code}' prints it.
         if [ -n "${FAKE_CHANGES_CODE:-}" ]; then
-            echo "curl: (22) The requested URL returned error: $FAKE_CHANGES_CODE" >&2
-            exit 22
+            printf '{"error":{"code":%s,"message":"stub"}}\n%s' "$FAKE_CHANGES_CODE" "$FAKE_CHANGES_CODE"
+            exit 0
         fi
         if [ -n "${FAKE_CHANGES_NETFAIL:-}" ]; then
             echo "curl: (7) Failed to connect" >&2
             exit 7
         fi
-        if [ "${FAKE_CHANGES:-no}" = yes ]; then echo '{"changes":[{"fileId":"x"}]}'; else echo '{"changes":[]}'; fi ;;
+        if [ "${FAKE_CHANGES:-no}" = yes ]; then printf '{"changes":[{"fileId":"x"}]}\n200'; else printf '{"changes":[]}\n200'; fi ;;
 esac
 STUB
 cat > "$work/bin/rclone" <<'STUB'
@@ -149,5 +150,22 @@ if run check FAKE_CHANGES_NETFAIL=yes; then
 fi
 [ "$(cat "$state/changes-position")" = 300 ] || fail "a network failure changed the position"
 [ ! -e "$state/trigger" ] || fail "a network failure asked for a sync"
+
+# 11. A 5xx is Drive trouble, not an expired position: the check fails, asks for
+#     nothing, and re-reads nothing, so an outage doesn't trigger a full bisync
+#     per retry window.
+if run check FAKE_CHANGES_CODE=500; then
+    fail "a 5xx did not fail the check"
+fi
+[ "$(cat "$state/changes-position")" = 300 ] || fail "a 5xx changed the position"
+[ ! -e "$state/trigger" ] || fail "a 5xx asked for a sync"
+[ "$(calls_to 'startPageToken')" = 0 ] || fail "a 5xx re-read the position"
+
+# 12. A rate limit behaves like any other non-410 error: fail and wait.
+if run check FAKE_CHANGES_CODE=429; then
+    fail "a rate limit did not fail the check"
+fi
+[ "$(cat "$state/changes-position")" = 300 ] || fail "a rate limit changed the position"
+[ ! -e "$state/trigger" ] || fail "a rate limit asked for a sync"
 
 echo "drive-changes decisions: PASS"
