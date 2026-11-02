@@ -39,18 +39,28 @@ check_disks() {
             continue
         fi
         pct="$(df --output=pcent "$mount" | tail -n 1 | tr -dc '0-9')"
-        note "disk $mount: ${pct}% used"
-        if [ "$pct" -gt 80 ]; then
+        note "disk $mount: ${pct:-?}% used"
+        # An empty pct (df failed, or printed nothing usable) must not error the
+        # arithmetic and silently skip the check for this mount.
+        if [ -n "$pct" ] && [ "$pct" -gt 80 ]; then
             raise "disk-$mount" high "$mount is ${pct}% full"
         fi
     done
 }
 
-# Units in the failed state. A failed backup or ingest job shows up here too.
+# Units in the failed state. A failed backup or ingest job shows up here too. A .mount
+# unit is excepted: the data disk is optional (nofail), a failed mount is reported at
+# high by the disk check below, and an urgent "unit failed" on top of it contradicts
+# the intent that a missing disk is not a boot failure.
 check_units() {
     local unit count=0
     while read -r unit _; do
         [ -n "$unit" ] || continue
+        case "$unit" in *.mount)
+            note "failed unit (reported by the disk check): $unit"
+            continue
+            ;;
+        esac
         count=$((count + 1))
         raise "unit-$unit" urgent "systemd unit failed: $unit"
     done < <(systemctl --failed --plain --no-legend)
@@ -210,7 +220,9 @@ check_photos() {
     local inbox=/var/srv/data/Scratch/Photos/Inbox old
     mountpoint -q /var/srv/data || return
     [ -d "$inbox" ] || return
-    old="$(find "$inbox" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -ctime +7 | wc -l | tr -d ' ')"
+    # mtime, not ctime: any metadata change resets ctime, so a file that keeps being
+    # touched — an edit over Samba, a permission fix — never aged out of the alert.
+    old="$(find "$inbox" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -mtime +7 | wc -l | tr -d ' ')"
     note "photos in inbox over a week: $old"
     if [ "$old" -gt 0 ]; then
         raise photos-inbox-stale high "$old photo file(s) have been in the inbox for over a week"

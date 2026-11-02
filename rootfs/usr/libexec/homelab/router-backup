@@ -48,13 +48,24 @@ backup_device() {
 
 # prune_snapshots <dir> <keep>: remove all but the <keep> newest snapshot folders. Only folders
 # named like a stamp count, so the latest link and any in-progress .tmp- folder are left alone.
+# Sorted by name, not by mtime: a stamp sorts like the time it names, and a clock jump or a
+# restored directory can't make a newer stamp look older than it is.
 prune_snapshots() {
-    find "$1" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' -printf '%T@ %p\n' \
-        | sort -rn | tail -n +$(($2 + 1)) | cut -d' ' -f2- | xargs -r rm -rf --
+    find "$1" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' \
+        | sort -r | tail -n +$(($2 + 1)) | xargs -r rm -rf --
+}
+
+# Sweep the scratch folders a killed run left behind: a timeout or a power loss skips the
+# per-step cleanup, and nothing else ever looks at a .tmp- name. A day is far beyond any
+# live run (the unit's own timeout is 30 minutes).
+sweep_tmp() {
+    find "$base" -mindepth 2 -maxdepth 2 -type d -name '.tmp-*' -mtime +1 \
+        -exec rm -rf {} + 2>/dev/null || true
 }
 
 main() {
     local alias
+    sweep_tmp
     for alias in router wifi; do
         if ! backup_device "$alias"; then
             echo "backup failed: $alias" >&2

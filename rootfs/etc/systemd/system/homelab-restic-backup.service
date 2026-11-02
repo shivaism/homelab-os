@@ -22,7 +22,9 @@ CacheDirectoryMode=0700
 ExecStart=/usr/libexec/homelab/restic-backup backup
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
 ExecStartPost=+/usr/libexec/homelab/backup-succeeded restic
-# The backup must end before the upgrade at 04:00. A run that's cut off is retried the next night.
+# The backup must end before the upgrade at 04:00. A run that's cut off is retried the
+# next night. The 90 minutes stays: a longer budget would let a slow prune run into the
+# Wednesday 04:00 upgrade and be killed by the reboot mid-run.
 TimeoutStartSec=90min
 Nice=10
 IOSchedulingClass=idle

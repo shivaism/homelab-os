@@ -12,6 +12,10 @@ tmp="$dir/db.sqlite3.tmp"
 
 mkdir -p "$dir"
 rm -f "$tmp"
+# A run killed while the copy is being written — power loss, the unit's start timeout —
+# must not leave a torn dump behind: restic snapshots it that night, and only the next
+# night's rm would ever remove it.
+trap 'rm -f "$tmp"' EXIT
 sqlite3 "$db" ".backup '$tmp'"
 
 if [ "$(sqlite3 "$tmp" 'PRAGMA integrity_check;')" != "ok" ]; then
