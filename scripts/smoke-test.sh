@@ -15,14 +15,14 @@ trap 'rm -f "$results"' EXIT
 # built, so the signature policy can be checked against it.
 if ! docker run --rm -i -e HOMELAB_SCOPE="${HOMELAB_SCOPE:-ghcr.io/shivaism/homelab-os}" \
     --entrypoint /bin/sh "$image" -s > "$results" 2>&1 <<'CHECKS'
-# A function's result is only its last command's status, so without set -e a
-# failing grep or test in the middle of a check is swallowed and the check
-# passes vacuously. With it, the first failing command aborts the check's
-# subshell, which check() reports as FAIL.
+# A function's result is only its last command's status, so a failing grep or test in
+# the middle of a check is swallowed and the check passes vacuously. The check runs in
+# a subshell with set -e set explicitly: a set -e inherited into $(...) is not reliable
+# under /bin/sh, so this one is.
 set -eu
 check() {
     name="$1"; shift
-    if out="$("$@" 2>&1)"; then
+    if out="$( (set -e; "$@") 2>&1)"; then
         echo "PASS $name"
     else
         echo "FAIL $name: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
