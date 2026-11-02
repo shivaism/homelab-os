@@ -50,9 +50,11 @@ jobs:
             echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-os"
             echo "SHORT_SHA=${GITHUB_SHA::7}"
             # A weekly rebuild of the same commit picks up new Fedora packages, so it
-            # produces different bytes under the same SHORT_SHA. Its tag carries the
-            # date, so :sha-<short> keeps meaning the image that commit published.
-            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # produces different bytes under the same SHORT_SHA. The same is true of
+            # a forced dispatch re-publish, so both carry the date and :sha-<short>
+            # keeps meaning the image that commit published — which the documented
+            # rollback (bootc switch ...:sha-<GOOD_COMMIT>) depends on.
+            if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
               echo "VERSION_TAG=sha-${GITHUB_SHA::7}-$(date -u +%Y%m%d)"
             else
               echo "VERSION_TAG=sha-${GITHUB_SHA::7}"
@@ -65,8 +67,12 @@ jobs:
       - name: Build image locally
         # Build into the local Docker daemon only. Nothing is pushed until the
         # contents are compared with the published image below. The layer cache
-        # saves reinstalling unchanged packages; dnf still resolves the latest
-        # versions, so what lands in the image, and the fingerprint, is unaffected.
+        # saves reinstalling unchanged packages on push and pull-request builds;
+        # dnf resolves the latest versions whenever the cache misses, so what
+        # lands in the image can be newer than the repo. The weekly scheduled
+        # build bypasses the cache: if Fedora's base tag is quiet for a week, a
+        # cached dnf layer would resolve nothing new and publish nothing,
+        # defeating the rebuild's purpose of picking up package fixes.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -74,6 +80,7 @@ jobs:
           load: true
           push: false
           tags: homelab-os:candidate
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

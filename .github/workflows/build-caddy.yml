@@ -44,9 +44,10 @@ jobs:
             echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/caddy-cloudflare"
             echo "SHORT_SHA=${GITHUB_SHA::7}"
             # As with the OS image: a weekly rebuild of the same commit can produce
-            # different bytes (a new Caddy or plugin release), so its tag carries
-            # the date and :sha-<short> keeps meaning what that commit published.
-            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # different bytes (a new Caddy or plugin release), and so can a forced
+            # dispatch re-publish. Both carry the date, so :sha-<short> keeps meaning
+            # what that commit published.
+            if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
               echo "VERSION_TAG=sha-${GITHUB_SHA::7}-$(date -u +%Y%m%d)"
             else
               echo "VERSION_TAG=sha-${GITHUB_SHA::7}"
