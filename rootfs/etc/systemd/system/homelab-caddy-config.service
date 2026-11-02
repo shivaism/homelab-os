@@ -1,0 +1,16 @@
+[Unit]
+Description=Create the Caddy allow-list and address file
+After=systemd-sysusers.service
+Before=user@901.service
+# Separate from homelab-caddy-creds, which is skipped until the encrypted token exists:
+# the allow-list and the address file are mounted into the caddy container, so they have
+# to exist even before the Caddy setup. Without this, a fresh install restart-looped
+# the container on a missing EnvironmentFile.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/homelab/caddy-prepare config
+
+[Install]
+WantedBy=multi-user.target

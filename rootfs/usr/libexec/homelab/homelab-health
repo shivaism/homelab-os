@@ -91,9 +91,16 @@ check_smart() {
 }
 
 # Backups listed in expected-backups. A backup calls backup-succeeded on success, so a
-# backup that stops running is caught even when its unit never fails.
+# backup that stops running is caught even when its unit never fails. Only checked while
+# the restic timer is enabled, the same way the GitHub export is: on a fresh server the
+# timer runs but the restic setup hasn't happened yet, and there is no way to silence a
+# repeating urgent alert when the expectation lives in the read-only image.
 check_backups() {
     local name stamp age_h
+    if ! systemctl is-active --quiet homelab-restic-backup.timer; then
+        note "backups: restic timer not enabled"
+        return
+    fi
     while read -r name _; do
         case "$name" in ''|'#'*) continue ;; esac
         stamp="$STATE/backups/$name"

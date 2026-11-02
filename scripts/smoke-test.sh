@@ -61,6 +61,7 @@ check_units() {
         /etc/systemd/system/homelab-digest.timer \
         /etc/systemd/system/homelab-boot-report.service \
         /etc/systemd/system/homelab-upgrade-verify.service \
+        /etc/systemd/system/homelab-caddy-config.service \
         /etc/systemd/system/homelab-caddy-creds.service \
         /etc/systemd/system/homelab-restic-backup.service \
         /etc/systemd/system/homelab-restic-backup.timer \
