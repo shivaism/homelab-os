@@ -468,8 +468,9 @@ codec. Otherwise they show a placeholder.
 
 To date a batch, tick several files and save once: the date, time, offset and
 location apply to all of them. The page keeps the date, time and offset between
-files, and remembers the last offset. If you leave the time blank, it asks before
-saving midnight.
+files, and remembers the last offset. The location is cleared once a batch has
+saved, so the next batch isn't stamped with it by accident. If you leave the time
+blank, it asks before saving midnight.
 
 **What `photos-ingest` does.** For each file at the top level of `Scratch/Photos/Inbox/`:
 

@@ -216,6 +216,10 @@
     if (errors.length) setStatus(`Saved ${done} of ${names.length}. ${errors.join(' ')}`, 'error');
     else if (warnings.length) setStatus(`Saved ${done}. ${warnings.join(' ')}`, 'warn');
     else setStatus(`Saved ${done}. They'll be filed on the next ingest.`, 'ok');
+    // The location belongs to the batch that just saved. It's cleared once every
+    // file saved, so a failed one can be retried with the same coordinates; a
+    // leftover location would otherwise stamp the next, unrelated batch.
+    if (!errors.length) clearLocation();
     $('save').disabled = false;
     lastListJson = '';
     await loadPending();
