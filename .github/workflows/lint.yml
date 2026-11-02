@@ -73,6 +73,11 @@ jobs:
         # Checks that router-backup keeps only the newest snapshots.
         run: scripts/test-router-backup.sh
 
+      - name: Router drift detection
+        # Checks the compare and redaction decisions in router-drift, with the
+        # devices, the baseline repo and the alerts stubbed out.
+        run: scripts/test-router-drift.sh
+
       - name: actionlint
         run: |
           "$RUNNER_TEMP/actionlint"

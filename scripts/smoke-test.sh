@@ -71,6 +71,8 @@ check_units() {
         /etc/systemd/system/homelab-vaultwarden-dump.timer \
         /etc/systemd/system/homelab-router-backup.service \
         /etc/systemd/system/homelab-router-backup.timer \
+        /etc/systemd/system/homelab-router-drift.service \
+        /etc/systemd/system/homelab-router-drift.timer \
         /etc/systemd/system/bootc-fetch-apply-updates.timer \
         /etc/systemd/system/homelab-drive-sync.service \
         /etc/systemd/system/homelab-drive-sync.timer \
@@ -263,6 +265,7 @@ check "vaultwarden units" check_vaultwarden
 check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
 check "restic backup" bash -n /usr/libexec/homelab/restic-backup
 check "router backup" bash -n /usr/libexec/homelab/router-backup
+check "router drift" bash -n /usr/libexec/homelab/router-drift
 check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
 check "drive changes" bash -n /usr/libexec/homelab/drive-changes
