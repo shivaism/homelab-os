@@ -134,9 +134,11 @@
     preview.onerror = () => { preview.hidden = true; };
     preview.src = item.thumb;
     $('file').textContent = item.name;
-    // Keep the date, time and offset from the last file: batches usually share them.
+    // Keep the date, time and offset from the last file in this session: batches
+    // usually share them. The offset alone comes back across sessions, since a time
+    // zone rarely changes; a saved date from a previous sitting would silently
+    // stamp a new batch with a week-old date.
     if (!$('offset').value) $('offset').value = defaultOffset();
-    if (!$('date').value && store.get('date')) $('date').value = store.get('date');
     setStatus('');
     $('save').disabled = false;
     render();
@@ -144,10 +146,17 @@
 
   async function loadPending() {
     const res = await fetch('/api/pending');
+    if (!res.ok) return;  // a transient error keeps the last good list on screen
     const text = await res.text();
+    let list;
+    try {
+      list = JSON.parse(text);
+    } catch {
+      return;  // a body that isn't the list must not evict the good one
+    }
     if (text === lastListJson) return;  // unchanged: keep the list, and its thumbnails, as is
     lastListJson = text;
-    items = JSON.parse(text);
+    items = list;
     const names = new Set(items.map((i) => i.name));
     for (const n of [...checked]) if (!names.has(n)) checked.delete(n);
     if (current && !names.has(current.name)) {
