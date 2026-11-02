@@ -193,7 +193,8 @@ bisync. The sync runs as the `docs-sync` user and has three parts:
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
 stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
-sides, bisync keeps both copies, with a `.conflict` suffix.
+sides, bisync keeps both copies, renamed `name.conflict1` and `name.conflict2` — it never
+picks a winner or deletes either.
 
 The sync token has full access to the account, because a two-way sync has to write to Drive.
 It's separate from the restic one, so either can be revoked alone.
@@ -263,6 +264,8 @@ disk. The three subdirectories split it by sensitivity. The tmpfiles rule in
 │   ├── healthchecks-url
 │   ├── alert-email
 │   └── msmtprc
+├── backups/                     # 0755: router snapshots, for restic
+│   └── routers/<alias>/<stamp>
 └── config/                      # 0755: host settings the services read
     ├── caddy-allowed.caddyfile
     └── photos-review.env        # optional
@@ -305,6 +308,13 @@ the newest 7 are kept locally, and restic covers the rest. The archives hold the
 the keys and the Wi-Fi and VPN secrets, so they stay encrypted in the restic repository.
 The image rebuild script, which turns a snapshot into a flashable image, is not written yet.
 
+Setup, once: root needs an SSH config alias per device and the key the devices accept.
+Put the private key in `/var/lib/homelab/secrets/router_ed25519`, link it into
+`/root/.ssh/`, and give `/root/.ssh/config` an alias for each device (`router`, `wifi`)
+naming its address, user and `IdentityFile`, with `BatchMode yes` and
+`StrictHostKeyChecking accept-new` for the first connection. Until that's done, the
+01:45 job fails every night — that's the alert telling you the setup is missing.
+
 - **Restore** is one step on a reflashed router: copy the archive back, then run
   `sysupgrade -r`. The archive holds the config and the secrets, so nothing needs
   decrypting or editing.
@@ -326,7 +336,7 @@ restic should back up; the dump is.
 | Target | Method |
 |---|---|
 | Backup Account (`<backup-account-email>`), `Backups` folder | Restic, nightly |
-| External drive | `restic copy`, run only when the drive is mounted |
+| Oracle VM, over SFTP | A copy of the restic repository, run by hand (see below) |
 
 Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
 weekly.
@@ -337,8 +347,7 @@ restored from an earlier snapshot, even after Drive's trash is emptied.
 #### Offsite copy to the Oracle VM
 
 The homelab copies its restic repository to the Oracle VM over SFTP. That makes a
-third copy of the repository, alongside the Backup Account's Drive copy and the
-external-drive copy. The copy is run by hand: there is no unit or timer for it in
+third copy of the repository, alongside the Backup Account's Drive copy. The copy is run by hand: there is no unit or timer for it in
 the image, and it has no entry in `/usr/share/homelab/health/expected-backups`, so
 `homelab-health` doesn't monitor it yet.
 
@@ -362,10 +371,15 @@ room for the repository before the first backup.
    Leave the other options at their defaults, and sign in as the Backup Account (<backup-account-email>) in the
    browser.
 
-2. Copy the config to the server and encrypt it there, then delete the plaintext:
+2. Copy the config to the server and encrypt it there, then delete the plaintext.
+   Copy only the `gdrive` remote, not the whole file: the Mac's `rclone.conf` holds
+   every remote's token, including the personal one with full Drive access, and the
+   encrypted credential would carry all of it.
 
    ```bash
-   scp ~/.config/rclone/rclone.conf homelab:rclone.conf
+   awk 'BEGIN { s = 0 } /^\[/ { s = ($0 == "[gdrive]") } s { print }' \
+       ~/.config/rclone/rclone.conf > ~/rclone.conf
+   scp ~/rclone.conf homelab:rclone.conf
    ```
 
    On the server:
@@ -500,8 +514,9 @@ blank, it asks before saving midnight.
   running.
 
 The script and the review page share a lock, so a save and an ingest run can't
-overlap. Each ingest run also drops `.review` entries for files that have left the
-inbox.
+overlap. A save refuses with a message while the lock is held — an archive index
+(`photos-index`) can hold it for hours — instead of hanging. Each ingest run also
+drops `.review` entries for files that have left the inbox.
 
 **The review tool.**
 
@@ -594,11 +609,11 @@ notification levels.
 | Alert | Priority | Source |
 |---|---|---|
 | Backup failed, or no success in 26 hours | urgent | `homelab-health`, via `backup-succeeded` |
-| SMART health check failed | urgent | `homelab-health`, and `smartd` |
+| SMART health check failed | urgent | `homelab-health`'s own check |
 | systemd unit failed | urgent | `homelab-health` (`systemctl --failed`) |
 | Service not responding for 3 hours | urgent | `homelab-health` probes |
 | Boot failed greenboot checks | urgent | `/etc/greenboot/red.d`, reported on the next boot |
-| SMART warning | high | `smartd` |
+| SMART warning, or a failure `smartd` noticed | high | `smartd`, which always sends at high |
 | Filesystem over 80% | high | `homelab-health` |
 | Data disk not mounted | high | `homelab-health` |
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
@@ -797,8 +812,8 @@ sudo podman pull docker.io/library/alpine:latest
 ```
 
 The first should succeed. The second should fail with a policy error, because
-`docker.io/library/alpine` isn't in the policy. Then remove the test image:
-`sudo podman rmi docker.io/library/alpine:latest`. If the first pull fails, don't
+`docker.io/library/alpine` isn't in the policy — and a rejected pull stores nothing,
+so there is no test image to remove. If the first pull fails, don't
 go on: the policy or the key is wrong, so fix it before upgrading. See
 [Image signing](#image-signing).
 
@@ -908,6 +923,7 @@ has nothing else running around it.
 | Every hour after boot | `homelab-health.timer`: health checks | First run 5 minutes after each boot |
 | Hourly | `homelab-photos-ingest.timer`: file dated photos from the inbox | Enabled; harmless until the photo workflow is in use |
 | Daily, about 00:30 | `logrotate` | System default |
+| Daily | `podman-auto-update.timer`: container image auto-update | Global for every user manager; this is how new Caddy and Vaultwarden images reach the server |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
@@ -1431,12 +1447,17 @@ home network.
    ```
 
 2. **Set the allow-list.** Start the preparation service, which creates the allow-list if
-   it's missing (it skips, and does nothing, until the token above exists), then add your networks:
+   it's missing, then add your networks:
 
    ```bash
-   sudo systemctl start homelab-caddy-creds.service
+   sudo systemctl start homelab-caddy-config.service
    sudo vi /var/lib/homelab/config/caddy-allowed.caddyfile
    ```
+
+   This step doesn't need the token, and neither does the container: without a token,
+   Caddy still starts, and the allow-list fails closed to loopback only. The token is
+   decrypted at every boot by `homelab-caddy-creds.service`, which skips until the
+   credential above exists.
 
    Then set the router and access point addresses, which the Caddyfile reads:
 
@@ -1507,7 +1528,9 @@ repo it clones shallowly, and copies the default branch's working tree in with r
 carries a small `.export` file naming the repo and the commit it came from.
 
 - **Which repos.** Every owned repo with a `group-*` topic is exported, except the
-  `archive` group. The repos held back by name are listed in
+  `archive` group. A copy whose repo later leaves the listing — deleted, renamed, or
+  added to an exclude file — stays in `Projects/` until you remove it by hand; the
+  export only removes archived repos' copies and the legacy group layout itself. The repos held back by name are listed in
   `rootfs/usr/share/homelab/github-export-exclude` in this repo, which the laptop clone
   also reads, so the server and the laptop agree. A host can add more names in
   `/var/lib/homelab/config/github-export-exclude`. Either file takes one repo per line, as
