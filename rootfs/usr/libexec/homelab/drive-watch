@@ -46,5 +46,9 @@ while read -r _; do
         continue
     fi
     # If a sync is already running, this does nothing, and the timer covers the change.
-    systemctl start homelab-drive-sync.service || true
+    # --no-block matters: without it this waits for the sync's start job, which for a
+    # oneshot is the whole run — and while it waits, nothing here drains inotifywait's
+    # output, so its pipe fills, inotifywait blocks, and the kernel's event queue
+    # overflows, silently dropping the local edits made during the sync.
+    systemctl start --no-block homelab-drive-sync.service || true
 done

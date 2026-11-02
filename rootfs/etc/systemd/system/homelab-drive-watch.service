@@ -6,7 +6,11 @@ After=var-srv-data.mount homelab-data-dirs.service
 [Service]
 Type=simple
 ExecStart=/usr/libexec/homelab/drive-watch
-Restart=on-failure
+# always, not on-failure: the watcher exits cleanly when inotifywait dies on a stray
+# signal, and a clean exit under on-failure would leave the syncs to the hourly backstop
+# with nothing failed to alert on. A restart after an explicit stop (the data mount going
+# away) doesn't happen either way — that is a setup choice, not a crash.
+Restart=always
 RestartSec=30
 Nice=10
 # Runs as root, so it can start the sync unit. It only reads the tree, and it can't write to it.

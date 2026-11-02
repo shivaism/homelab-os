@@ -81,57 +81,16 @@ save_position() {
     mv "$1.tmp" "$1"
 }
 
-check() {
-    if [ ! -f "$position" ]; then
-        # No position yet: the first run, or the first run after a resync. Count changes from now.
-        save_position "$position"
-        log "saved the first change position"
-        return 0
-    fi
-
-    # One change is enough to know there's something to sync. Its details don't matter
-    # here. The call reads the HTTP status instead of failing on it, because the status
-    # is what decides the handling: 410 means the position expired; anything else is
-    # trouble a resync can't fix.
-    local raw changes code rc=0 active result now last
-    raw="$(printf 'header = "Authorization: Bearer %s"\n' "$(access_token)" \
-        | curl -sS --max-time 30 --config - -w '\n%{http_code}' \
-            "$api/changes?pageToken=$(cat "$position")&spaces=drive&pageSize=1&fields=changes(fileId)")" || rc=$?
-    code="${raw##*$'\n'}"
-    changes="${raw%$'\n'*}"
-    if [ "$rc" -eq 0 ] && [ "$code" = 410 ]; then
-        # 410 is what Google sends when a saved position has expired (after long
-        # enough without runs, or a resync). Left alone, every check fails until
-        # the hourly backstop sync happens to commit a fresh position. Re-read the
-        # position now and ask for a sync: bisync reconciles whatever changed in
-        # the gap, and later checks count from the new position.
-        log "Drive rejected the change position; re-reading it and asking for a sync"
-        save_position "$position" || return 1
-        printf '%s\n' "$(date +%s)" > "$last_trigger"
-        printf '%s\n' "$(date +%s)" > "$trigger"
-        log "saved a new change position; asked for a sync"
-        return 0
-    fi
-    if [ "$rc" -ne 0 ] || [ "$code" != 200 ]; then
-        # Any other failure — network trouble, a dead token, or Drive returning
-        # 5xx or a rate limit — is not an expired position: a resync can't fix it,
-        # and asking for a full bisync per retry window would churn the API while
-        # it is degraded. Fail the unit and let the backoff space out the retries.
-        log "the changes check failed (HTTP ${code:-none})"
-        exit 1
-    fi
-    if [ "$(jq '.changes | length' <<<"$changes")" = 0 ]; then
-        return 0
-    fi
-
-    # A sync that is running has its own position, saved when it started. Changes that arrive
-    # during the run stay pending, and the next check after the run picks them up.
+# ask_for_sync <why>: the guards both trigger paths share, then the trigger write.
+# A sync that is running has its own position, saved when it started. Changes that arrive
+# during the run stay pending, and the next check after the run picks them up. And after
+# a failed sync, don't ask again for a while, so a broken sync doesn't run every minute.
+ask_for_sync() {
+    local active result now last
     active="$(systemctl show -p ActiveState --value homelab-drive-sync.service)"
     case "$active" in
         active|activating|deactivating|reloading) return 0 ;;
     esac
-
-    # After a failed sync, don't ask again for a while, so a broken sync doesn't run every minute.
     result="$(systemctl show -p Result --value homelab-drive-sync.service)"
     now="$(date +%s)"
     last=0
@@ -148,7 +107,54 @@ check() {
     mv "$last_trigger.tmp" "$last_trigger"
     printf '%s\n' "$now" > "$trigger.tmp"
     mv "$trigger.tmp" "$trigger"
-    log "changes in Drive; asked for a sync"
+    log "$1"
+}
+
+check() {
+    if [ ! -f "$position" ]; then
+        # No position yet: the first run, or the first run after a resync. Count changes from now.
+        save_position "$position"
+        log "saved the first change position"
+        return 0
+    fi
+
+    # One change is enough to know there's something to sync. Its details don't matter
+    # here. The call reads the HTTP status instead of failing on it, because the status
+    # is what decides the handling: 410 means the position expired; anything else is
+    # trouble a resync can't fix.
+    local raw changes code rc=0
+    raw="$(printf 'header = "Authorization: Bearer %s"\n' "$(access_token)" \
+        | curl -sS --max-time 30 --config - -w '\n%{http_code}' \
+            "$api/changes?pageToken=$(cat "$position")&spaces=drive&pageSize=1&fields=changes(fileId)")" || rc=$?
+    code="${raw##*$'\n'}"
+    changes="${raw%$'\n'*}"
+    if [ "$rc" -ne 0 ] || { [ "$code" != 200 ] && [ "$code" != 410 ]; }; then
+        # Any failure but an expired position — network trouble, a dead token, or Drive
+        # returning 5xx or a rate limit — is not something a resync can fix, and asking
+        # for a full bisync per retry window would churn the API while it is degraded.
+        # Fail the unit and let the backoff space out the retries.
+        log "the changes check failed (HTTP ${code:-none})"
+        exit 1
+    fi
+    if [ "$code" = 410 ]; then
+        # 410 is what Google sends when a saved position has expired (after long
+        # enough without runs, or a resync). Left alone, every check fails until
+        # the hourly backstop sync happens to commit a fresh position. Re-read the
+        # position now and ask for a sync: bisync reconciles whatever changed in
+        # the gap, and later checks count from the new position. The same guards as
+        # an ordinary change apply: while a sync runs, its commit brings the position
+        # from its own start, and overwriting it from here would undo that; after a
+        # failed sync, the backoff spaces the retries.
+        log "Drive rejected the change position; re-reading it"
+        save_position "$position" || return 1
+        ask_for_sync "saved a new change position; asked for a sync"
+        return 0
+    fi
+    if [ "$(jq '.changes | length' <<<"$changes")" = 0 ]; then
+        return 0
+    fi
+
+    ask_for_sync "changes in Drive; asked for a sync"
 }
 
 case "${1:-check}" in
