@@ -15,6 +15,11 @@ trap 'rm -f "$results"' EXIT
 # built, so the signature policy can be checked against it.
 if ! docker run --rm -i -e HOMELAB_SCOPE="${HOMELAB_SCOPE:-ghcr.io/shivaism/homelab-os}" \
     --entrypoint /bin/sh "$image" -s > "$results" 2>&1 <<'CHECKS'
+# A function's result is only its last command's status, so without set -e a
+# failing grep or test in the middle of a check is swallowed and the check
+# passes vacuously. With it, the first failing command aborts the check's
+# subshell, which check() reports as FAIL.
+set -eu
 check() {
     name="$1"; shift
     if out="$("$@" 2>&1)"; then
@@ -51,6 +56,7 @@ check_units() {
         /etc/systemd/system/homelab-digest.service \
         /etc/systemd/system/homelab-digest.timer \
         /etc/systemd/system/homelab-boot-report.service \
+        /etc/systemd/system/homelab-upgrade-verify.service \
         /etc/systemd/system/homelab-caddy-creds.service \
         /etc/systemd/system/homelab-restic-backup.service \
         /etc/systemd/system/homelab-restic-backup.timer \
@@ -101,8 +107,12 @@ check_quadlet() {
     [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
     [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
     cp /etc/containers/systemd/users/901/caddy.container /etc/containers/systemd/caddy-smoke.container
-    "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'
-    rc=$?
+    # if, not "$?" after the fact: set -e would abort before rc was captured.
+    if "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'; then
+        rc=0
+    else
+        rc=1
+    fi
     rm -f /etc/containers/systemd/caddy-smoke.container
     return "$rc"
 }
@@ -148,7 +158,7 @@ check "greenboot checks" test -x /etc/greenboot/check/required.d/50-homelab-serv
 # smartd monitors every drive with our schedule, and its alert script is installed.
 # No drives exist in CI, so this checks the config text, not a live run.
 check_smart() {
-    grep -q '^DEVICESCAN .*-s (S/../\[1-6\]/04|L/../../7/04)' /etc/smartd.conf
+    grep -q '^DEVICESCAN .*-s (S/../../1/04|S/../../2/04|S/../../3/04|S/../../4/04|S/../../5/04|S/../../6/04|L/../../7/04)' /etc/smartd.conf
     grep -q '^/dev/' /usr/share/homelab/health/expected-drives
     test -x /usr/libexec/homelab/smart-notify
     bash -n /usr/libexec/homelab/smart-notify
@@ -252,9 +262,9 @@ check "boot automount masked" check_boot_mask
 # exists and is in the photos group. Samba's own check can't run here: its config includes a
 # host file that the image doesn't have.
 check_samba() {
-    grep -q '^\[documents\]' /etc/samba/smb.conf
-    grep -q '^\[photos\]' /etc/samba/smb.conf
-    grep -q '^\[scratch\]' /etc/samba/smb.conf
+    grep -q '^\[Documents\]' /etc/samba/smb.conf
+    grep -q '^\[Photos\]' /etc/samba/smb.conf
+    grep -q '^\[Scratch\]' /etc/samba/smb.conf
     grep -q '^u foldersync - ' /usr/lib/sysusers.d/homelab.conf
     grep -q '^m foldersync photos' /usr/lib/sysusers.d/homelab.conf
     test -f /etc/systemd/system/smb.service.d/homelab.conf
