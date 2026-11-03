@@ -8,8 +8,10 @@ ConditionPathExists=/var/lib/homelab/secrets/beszel_token.cred
 
 [Service]
 Type=simple
-# Runs as root: the SMART and systemd metrics need it. The agent makes outgoing connections
-# only, to the hub's URL, so it listens on nothing.
+# Runs as root: the SMART and systemd metrics need it. The agent connects out to the hub, so it
+# needs no listening port. Its SSH server, which the agent starts by default on 45876, is bound
+# to loopback here instead of every interface, since the server has no host firewall.
+Environment=LISTEN=127.0.0.1:45876
 ExecStart=/usr/bin/beszel-agent
 # The public key comes from the hub, so it is host configuration, not a secret.
 EnvironmentFile=/var/lib/homelab/config/beszel-agent.env
