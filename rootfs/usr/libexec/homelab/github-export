@@ -23,7 +23,28 @@ set -euo pipefail
 umask 0002
 
 projects="${PROJECTS_ROOT:-/var/srv/data/Documents/Projects}"
-state="${STATE_DIRECTORY:-/var/lib/github-export}"
+
+# The unit lists two StateDirectory entries (its own, and the Drive sync's, which it
+# must be able to write the tree lock into). With more than one entry systemd sets
+# $STATE_DIRECTORY to all of them as one colon-separated list — sorted by name, not
+# in the order the unit lists them, so on this host it starts with drive-sync. Taking
+# that whole list as one path once made the run open "$state/.lock" literally and die
+# with "No such file or directory" before anything was exported. Pick this service's
+# own entry out of the list; a single entry (tests, or a unit listing only this
+# directory) is used as-is.
+state=""
+case ${STATE_DIRECTORY:-} in
+    *:*)
+        # shellcheck disable=SC2086 # splitting the list on ":" is the point
+        for d in ${STATE_DIRECTORY//:/ }; do
+            case "$d" in */github-export) state="$d" ;; esac
+        done
+        ;;
+    "") state="/var/lib/github-export" ;;
+    *) state="$STATE_DIRECTORY" ;;
+esac
+state="${state:-/var/lib/github-export}"
+
 # The Drive sync's state directory, where the tree lock and the mass-delete marker
 # live (see drive-sync). Overridable for tests.
 drive_state="${DRIVE_STATE_DIR:-/var/lib/drive-sync}"

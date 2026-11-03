@@ -24,7 +24,8 @@ UMask=0002
 # The sync's state directory too: the export takes the tree lock there before it touches
 # Projects/, and records bulk removals for the sync to raise its delete guard by (see
 # both scripts). Listing it here creates it and makes it writable even on a server
-# where the Drive sync has never run.
+# where the Drive sync has never run. Two entries also change $STATE_DIRECTORY: it
+# becomes one colon-separated list of both paths, which the script takes apart.
 StateDirectory=github-export drive-sync
 Environment=HOME=/var/lib/github-export
 
