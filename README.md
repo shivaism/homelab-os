@@ -1453,14 +1453,14 @@ network, SMART, systemd services, and history. It runs next to `homelab-health`,
 source of the alerts the image raises. Beszel's own alerts go to the channels you set in its UI.
 
 **What runs where.** The hub is a rootless container, `beszel` (UID 903), listening on
-127.0.0.1:8090, and Caddy serves it at `beszel.shiva.co` to the home networks. The server's agent is
+127.0.0.1:8090, and Caddy serves it at `dashboard.shiva.co` to the home networks. The server's agent is
 `beszel-agent.service`, a system service, so it can read SMART and systemd state. The routers run the
-same agent binary, installed by hand. The hub's image is pinned to 0.21.1, and the agent in the image
-is pinned to the same release.
+same agent binary, installed by hand. The hub's image tracks `latest`, and Podman's daily auto-update
+pulls new builds. The agents are pinned to 0.21.1, so check that they still match the hub after an update.
 
 **Setup, once.**
 
-1. The hub starts at boot. From the home network, open `https://beszel.shiva.co` and create the admin
+1. The hub starts at boot. From the home network, open `https://dashboard.shiva.co` and create the admin
    account straight away, before anything else can reach the page. The first account on a new hub
    is the one that sets it up.
 2. In the hub, add the server as a system. It shows a public key (`KEY`), and a token is under
@@ -1487,7 +1487,7 @@ is pinned to the same release.
    mv beszel-agent /usr/bin/beszel-agent
    ```
 
-   Then write `/etc/beszel-agent.env` with `KEY`, `TOKEN` and `HUB_URL="https://beszel.shiva.co"`,
+   Then write `/etc/beszel-agent.env` with `KEY`, `TOKEN` and `HUB_URL="https://dashboard.shiva.co"`,
    and make it readable by root only (`chmod 0600`). Add a procd init script at
    `/etc/init.d/beszel-agent`:
 
@@ -1512,12 +1512,12 @@ is pinned to the same release.
    `/etc/init.d/beszel-agent enable` and `/etc/init.d/beszel-agent start`. Add the binary, the env file
    and the init script to `/etc/sysupgrade.conf`, or a firmware upgrade removes them.
 5. The routers reach the hub through Caddy, so their addresses must be on the allow-listed networks in
-   `/var/lib/homelab/config/caddy-allowed.caddyfile`. From a router, `wget -qO- https://beszel.shiva.co`
+   `/var/lib/homelab/config/caddy-allowed.caddyfile`. From a router, `wget -qO- https://dashboard.shiva.co`
    should print the page, not a 403. The routers only make outgoing connections, so no port forwarding is needed.
 
-**Upgrading.** Change the version in three places together: `BESZEL_VERSION` and
-`BESZEL_AGENT_SHA256` in the Containerfile, and the image tag in `users/903/beszel.container`. Then
-update the agent on each router by hand, with the new release's archive and checksum.
+**Upgrading.** The hub updates itself. To move the agents, change `BESZEL_VERSION` and
+`BESZEL_AGENT_SHA256` in the Containerfile, then update the agent on each router by hand, with the
+new release's archive and checksum. Do this after the hub updates, so the two match.
 
 ### Caddy
 

@@ -59,7 +59,7 @@ RUN dnf install -y \
 
 # The Beszel agent, the host metrics collector for the Beszel hub. Pinned to a release, and the
 # archive is checked against the release's checksum before it is installed. To upgrade, change
-# both values, and the hub's image tag in rootfs/etc/containers/systemd/users/903/beszel.container.
+# both values. The hub tracks latest, so it isn't changed here.
 ARG BESZEL_VERSION=0.21.1
 ARG BESZEL_AGENT_SHA256=3b6ee592632ec03b9a43312e99a40203a7b3d83fe40dd0c25acda1eb915ea7c0
 RUN curl -fsSL -o /tmp/beszel-agent.tar.gz \

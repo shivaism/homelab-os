@@ -13,7 +13,7 @@ Type=simple
 ExecStart=/usr/bin/beszel-agent
 # The public key comes from the hub, so it is host configuration, not a secret.
 EnvironmentFile=/var/lib/homelab/config/beszel-agent.env
-Environment=HUB_URL=https://beszel.shiva.co
+Environment=HUB_URL=https://dashboard.shiva.co
 # The token is a secret, so it is loaded encrypted, as the other services' tokens are.
 LoadCredentialEncrypted=beszel_token:/var/lib/homelab/secrets/beszel_token.cred
 Environment=TOKEN_FILE=%d/beszel_token

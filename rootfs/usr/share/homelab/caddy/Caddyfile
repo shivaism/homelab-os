@@ -33,7 +33,7 @@ import /etc/caddy/allowed.caddyfile
 	@cockpit host cockpit.shiva.co
 	@wifi host wifi.shiva.co
 	@photos host photos.shiva.co
-	@beszel host beszel.shiva.co
+	@beszel host dashboard.shiva.co
 
 	# Only from the allow-listed networks (home and VPN): Vaultwarden at 127.0.0.1:8000.
 	handle @vault {
