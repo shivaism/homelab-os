@@ -1,0 +1,27 @@
+[Unit]
+Description=Beszel agent: host metrics for the Beszel hub
+After=network-online.target
+Wants=network-online.target
+# The token is created by the Beszel setup (see the README). Until then the agent skips,
+# cleanly, instead of failing at every boot and raising an alert.
+ConditionPathExists=/var/lib/homelab/secrets/beszel_token.cred
+
+[Service]
+Type=simple
+# Runs as root: the SMART and systemd metrics need it. The agent makes outgoing connections
+# only, to the hub's URL, so it listens on nothing.
+ExecStart=/usr/bin/beszel-agent
+# The public key comes from the hub, so it is host configuration, not a secret.
+EnvironmentFile=/var/lib/homelab/config/beszel-agent.env
+Environment=HUB_URL=https://dashboard.shiva.co
+# The token is a secret, so it is loaded encrypted, as the other services' tokens are.
+LoadCredentialEncrypted=beszel_token:/var/lib/homelab/secrets/beszel_token.cred
+Environment=TOKEN_FILE=%d/beszel_token
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

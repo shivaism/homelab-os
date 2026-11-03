@@ -33,6 +33,7 @@ import /etc/caddy/allowed.caddyfile
 	@cockpit host cockpit.shiva.co
 	@wifi host wifi.shiva.co
 	@photos host photos.shiva.co
+	@beszel host dashboard.shiva.co
 
 	# Only from the allow-listed networks (home and VPN): Vaultwarden at 127.0.0.1:8000.
 	handle @vault {
@@ -90,6 +91,16 @@ import /etc/caddy/allowed.caddyfile
 	handle @photos {
 		handle @home {
 			reverse_proxy 127.0.0.1:8765
+		}
+		respond 403
+	}
+
+	# Only from the allow-listed networks (home and VPN): the Beszel hub at 127.0.0.1:8090. The
+	# agents on the server and the routers connect to it through this route, so the routers'
+	# addresses must be on an allow-listed network too (see the README, "Beszel").
+	handle @beszel {
+		handle @home {
+			reverse_proxy 127.0.0.1:8090
 		}
 		respond 403
 	}

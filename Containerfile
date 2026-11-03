@@ -57,6 +57,23 @@ RUN dnf install -y \
         greenboot-default-health-checks \
     && dnf clean all
 
+# The Beszel agent, the host metrics collector for the Beszel hub. Tracks the latest release:
+# the build resolves its tag, then checks the archive against that release's checksum file.
+# The checksum guards against a corrupt or partial download, not a compromised release: the
+# release has no signature to check. The weekly build picks up new releases.
+RUN set -eux; \
+    tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
+    tag="${tag##*/}"; \
+    ver="${tag#v}"; \
+    base="https://github.com/henrygd/beszel/releases/download/${tag}"; \
+    curl -fsSL -o /tmp/beszel-checksums.txt "${base}/beszel_${ver}_checksums.txt"; \
+    curl -fsSL -o /tmp/beszel-agent.tar.gz "${base}/beszel-agent_linux_amd64.tar.gz"; \
+    grep 'beszel-agent_linux_amd64.tar.gz$' /tmp/beszel-checksums.txt \
+        | sed 's#beszel-agent_linux_amd64.tar.gz$#/tmp/beszel-agent.tar.gz#' | sha256sum -c -; \
+    tar -xzf /tmp/beszel-agent.tar.gz -C /usr/bin beszel-agent; \
+    rm -f /tmp/beszel-checksums.txt /tmp/beszel-agent.tar.gz; \
+    echo "beszel-agent ${ver}"
+
 # No host firewall. Filtering happens on the router in front of the VLAN.
 # Masking (not just disabling) stops firewalld from starting even if a package pulls it in.
 RUN systemctl mask firewalld.service
@@ -104,7 +121,8 @@ RUN systemctl enable \
         homelab-restic-backup.timer \
         homelab-restic-check.timer \
         homelab-router-backup.timer \
-        homelab-router-drift.timer
+        homelab-router-drift.timer \
+        beszel-agent.service
 
 # Rootless containers need a range of subordinate user IDs. useradd normally sets
 # these, but the caddy user is created at boot by sysusers, so its range is listed
@@ -112,7 +130,9 @@ RUN systemctl enable \
 RUN printf 'caddy:2000000:65536\n' >> /etc/subuid \
     && printf 'caddy:2000000:65536\n' >> /etc/subgid \
     && printf 'vaultwarden:2065536:65536\n' >> /etc/subuid \
-    && printf 'vaultwarden:2065536:65536\n' >> /etc/subgid
+    && printf 'vaultwarden:2065536:65536\n' >> /etc/subgid \
+    && printf 'beszel:2131072:65536\n' >> /etc/subuid \
+    && printf 'beszel:2131072:65536\n' >> /etc/subgid
 
 # Podman's auto-update also runs for rootless containers. Enabling the user timer
 # globally turns it on for every user, including caddy.

@@ -1446,6 +1446,117 @@ in [docs/network.md](docs/network.md).
 - **Caddy needs no changes** when the IP changes. Its allow-list matches the
   client's address, not the server's public one.
 
+### Beszel
+
+Beszel shows host metrics for the server and both routers: CPU, memory, disks, temperatures,
+network, SMART, systemd services, and history. It runs next to `homelab-health`, which stays the
+source of the alerts the image raises. Beszel's own alerts go to the channels you set in its UI.
+
+**What runs where.** The hub is a rootless container, `beszel` (UID 903), listening on
+127.0.0.1:8090, and Caddy serves it at `dashboard.shiva.co` to the home networks. The server's agent is
+`beszel-agent.service`, a system service, so it can read SMART and systemd state. The routers run the
+same agent binary, installed by hand. The hub and the server's agent track the latest release: the hub
+updates through Podman's daily auto-update, and the server's agent updates with the weekly image build.
+The routers' agents don't update by themselves, so check them after a hub update.
+
+**Setup, once.**
+
+1. The hub starts at boot. From the home network, open `https://dashboard.shiva.co` and create the admin
+   account straight away, before anything else can reach the page. The first account on a new hub
+   is the one that sets it up.
+2. In the hub, add the server as a system. It shows a public key (`KEY`), and a token is under
+   Settings → Tokens.
+3. On the server, store the public key in the host config, then encrypt the token onto the server and
+   delete the plaintext:
+
+   ```bash
+   echo 'KEY="<public key from the hub>"' | sudo tee /var/lib/homelab/config/beszel-agent.env
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
+     --name=beszel_token - /var/lib/homelab/secrets/beszel_token.cred && unset TOKEN
+   sudo systemctl start beszel-agent.service
+   ```
+
+   The agent skips, cleanly, until the token exists. After it starts, the server shows as online in the hub.
+4. On each router, install the agent. Check the architecture first (`uname -m`, which is `aarch64` on
+   both routers). Fetch the latest release, and check the archive against that release's checksum file
+   before installing it:
+
+   ```bash
+   cd /tmp
+   tag="$(wget -qO- https://api.github.com/repos/henrygd/beszel/releases/latest | jsonfilter -e '@.tag_name')"
+   base="https://github.com/henrygd/beszel/releases/download/${tag}"
+   wget -qO sums.txt "${base}/beszel_${tag#v}_checksums.txt"
+   wget -qO agent.tar.gz "${base}/beszel-agent_linux_arm64.tar.gz"
+   grep 'beszel-agent_linux_arm64.tar.gz$' sums.txt | sed 's#beszel-agent_linux_arm64.tar.gz$#agent.tar.gz#' | sha256sum -c -
+   tar -xzf agent.tar.gz beszel-agent
+   mv beszel-agent /usr/bin/beszel-agent
+   ```
+
+   If the router's `wget` can't fetch HTTPS, install `ca-bundle` with `apk add ca-bundle`. The routers run
+   OpenWrt 25.12, which uses `apk`, not `opkg`.
+
+   Then write `/etc/beszel-agent.env` with `KEY`, `TOKEN` and `HUB_URL="https://dashboard.shiva.co"`,
+   and make it readable by root only (`chmod 0600`). Add a procd init script at
+   `/etc/init.d/beszel-agent`:
+
+   ```sh
+   #!/bin/sh /etc/rc.common
+   START=99
+   USE_PROCD=1
+
+   start_service() {
+   	. /etc/beszel-agent.env
+   	procd_open_instance
+   	procd_set_param command /usr/bin/beszel-agent
+   	procd_set_param env KEY="$KEY" TOKEN="$TOKEN" HUB_URL="$HUB_URL"
+   	procd_set_param respawn
+   	procd_set_param stdout 1
+   	procd_set_param stderr 1
+   	procd_close_instance
+   }
+   ```
+
+   Make the init script executable with `chmod 0755 /etc/init.d/beszel-agent`.
+
+   **Keep it through sysupgrades.** A sysupgrade, whether attended sysupgrade or owut, rebuilds the
+   system from the new release and keeps only the files listed in `/etc/sysupgrade.conf`. Add these
+   lines to that file:
+
+   ```
+   /usr/bin/beszel-agent
+   /etc/beszel-agent.env
+   /etc/init.d/beszel-agent
+   /etc/crontabs/root
+   ```
+
+   **Start it at boot.** Don't rely on the init script's enable links, since they may not survive a
+   sysupgrade. Add this line to `/etc/rc.local`, above the final `exit 0` if there is one. `/etc/rc.local`
+   is kept by sysupgrade, and the line is safe to run on every boot:
+
+   ```sh
+   [ -x /usr/bin/beszel-agent ] && /etc/init.d/beszel-agent enable && /etc/init.d/beszel-agent start
+   ```
+
+   Then start it now with `/etc/init.d/beszel-agent start`.
+
+   **Keep it updated.** Add this weekly cron job to `/etc/crontabs/root`, then restart cron with
+   `/etc/init.d/cron restart`. It runs the agent's own `update` command, which the agent's docs list,
+   and restarts the agent. If the update fails, the old binary keeps running.
+
+   ```
+   0 4 * * 0 /usr/bin/beszel-agent update && /etc/init.d/beszel-agent restart
+   ```
+
+   **Notice if it goes missing.** In the Beszel UI, turn on the "system down" alert for both routers.
+   A router whose agent is lost during an upgrade then shows as offline there.
+5. The routers reach the hub through Caddy, so their addresses must be on the allow-listed networks in
+   `/var/lib/homelab/config/caddy-allowed.caddyfile`. From a router, `wget -qO- https://dashboard.shiva.co`
+   should print the page, not a 403. The routers only make outgoing connections, so no port forwarding is needed.
+
+**Upgrading.** The hub and the server's agent update themselves. The routers' agents update through
+their weekly cron job. After a hub update, check that the routers' agents are online in the hub, and
+run the install steps again on a router that isn't.
+
 ### Caddy
 
 Caddy is the reverse proxy for the home services. It runs as a rootless container, as the
