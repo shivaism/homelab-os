@@ -61,6 +61,7 @@ check_units() {
         /etc/systemd/system/homelab-digest.timer \
         /etc/systemd/system/homelab-boot-report.service \
         /etc/systemd/system/homelab-upgrade-verify.service \
+        /etc/systemd/system/beszel-agent.service \
         /etc/systemd/system/homelab-caddy-config.service \
         /etc/systemd/system/homelab-caddy-creds.service \
         /etc/systemd/system/homelab-restic-backup.service \
@@ -100,6 +101,7 @@ check_sysusers() {
     grep -q '^docs-sync:.*shiva' /tmp/smoke_root/etc/group
     grep -q '^caddy:[^:]*:901:' /tmp/smoke_root/etc/passwd
     grep -q '^vaultwarden:[^:]*:902:' /tmp/smoke_root/etc/passwd
+    grep -q '^beszel:[^:]*:903:' /tmp/smoke_root/etc/passwd
 }
 check "service users" check_sysusers
 
@@ -261,6 +263,26 @@ check_vaultwarden() {
     return "$rc"
 }
 check "vaultwarden units" check_vaultwarden
+
+# Beszel: the hub's quadlet parses as a unit, and the agent binary is installed where its unit
+# runs it. The agent is checked against the release checksum at build time, so a file here is enough.
+check_beszel() {
+    grep -q '^u beszel 903 ' /usr/lib/sysusers.d/homelab.conf
+    test -s /etc/containers/systemd/users/903/beszel.container
+    test -x /usr/bin/beszel-agent
+    quadlet="$(command -v quadlet 2>/dev/null || true)"
+    [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
+    [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
+    cp /etc/containers/systemd/users/903/beszel.container /etc/containers/systemd/beszel-smoke.container
+    if "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'; then
+        rc=0
+    else
+        rc=1
+    fi
+    rm -f /etc/containers/systemd/beszel-smoke.container
+    return "$rc"
+}
+check "beszel units" check_beszel
 
 check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
 check "restic backup" bash -n /usr/libexec/homelab/restic-backup

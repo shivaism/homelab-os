@@ -57,6 +57,17 @@ RUN dnf install -y \
         greenboot-default-health-checks \
     && dnf clean all
 
+# The Beszel agent, the host metrics collector for the Beszel hub. Pinned to a release, and the
+# archive is checked against the release's checksum before it is installed. To upgrade, change
+# both values, and the hub's image tag in rootfs/etc/containers/systemd/users/903/beszel.container.
+ARG BESZEL_VERSION=0.21.1
+ARG BESZEL_AGENT_SHA256=3b6ee592632ec03b9a43312e99a40203a7b3d83fe40dd0c25acda1eb915ea7c0
+RUN curl -fsSL -o /tmp/beszel-agent.tar.gz \
+        "https://github.com/henrygd/beszel/releases/download/v${BESZEL_VERSION}/beszel-agent_linux_amd64.tar.gz" \
+    && echo "${BESZEL_AGENT_SHA256}  /tmp/beszel-agent.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/beszel-agent.tar.gz -C /usr/bin beszel-agent \
+    && rm -f /tmp/beszel-agent.tar.gz
+
 # No host firewall. Filtering happens on the router in front of the VLAN.
 # Masking (not just disabling) stops firewalld from starting even if a package pulls it in.
 RUN systemctl mask firewalld.service
@@ -104,7 +115,8 @@ RUN systemctl enable \
         homelab-restic-backup.timer \
         homelab-restic-check.timer \
         homelab-router-backup.timer \
-        homelab-router-drift.timer
+        homelab-router-drift.timer \
+        beszel-agent.service
 
 # Rootless containers need a range of subordinate user IDs. useradd normally sets
 # these, but the caddy user is created at boot by sysusers, so its range is listed
@@ -112,7 +124,9 @@ RUN systemctl enable \
 RUN printf 'caddy:2000000:65536\n' >> /etc/subuid \
     && printf 'caddy:2000000:65536\n' >> /etc/subgid \
     && printf 'vaultwarden:2065536:65536\n' >> /etc/subuid \
-    && printf 'vaultwarden:2065536:65536\n' >> /etc/subgid
+    && printf 'vaultwarden:2065536:65536\n' >> /etc/subgid \
+    && printf 'beszel:2131072:65536\n' >> /etc/subuid \
+    && printf 'beszel:2131072:65536\n' >> /etc/subgid
 
 # Podman's auto-update also runs for rootless containers. Enabling the user timer
 # globally turns it on for every user, including caddy.

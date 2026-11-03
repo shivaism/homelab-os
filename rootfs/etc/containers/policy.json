@@ -28,6 +28,11 @@
                 {
                     "type": "insecureAcceptAnything"
                 }
+            ],
+            "docker.io/henrygd/beszel": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
             ]
         }
     }

@@ -1,0 +1,23 @@
+[Unit]
+# Keep retrying at boot. RestartSec spaces the retries, so a hub that can't start fails
+# slowly instead of flooding the journal. User units can't depend on the system manager's
+# network-online.target, so there is no network ordering here.
+StartLimitIntervalSec=0
+Description=Beszel monitoring hub
+
+[Container]
+# Pinned, not latest: the hub and the agents must match, so upgrade both together. The
+# agent version is pinned in the Containerfile.
+Image=docker.io/henrygd/beszel:0.21.1
+# Published on loopback only. Caddy is the only route in. The agents on the server and on the
+# routers connect out to the hub through Caddy, so nothing listens on the LAN.
+PublishPort=127.0.0.1:8090:8090
+Environment=APP_URL=https://beszel.shiva.co
+Volume=/var/srv/data/Apps/beszel:/beszel_data:Z
+
+[Service]
+Restart=always
+RestartSec=30s
+
+[Install]
+WantedBy=default.target
