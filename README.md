@@ -1455,8 +1455,9 @@ source of the alerts the image raises. Beszel's own alerts go to the channels yo
 **What runs where.** The hub is a rootless container, `beszel` (UID 903), listening on
 127.0.0.1:8090, and Caddy serves it at `dashboard.shiva.co` to the home networks. The server's agent is
 `beszel-agent.service`, a system service, so it can read SMART and systemd state. The routers run the
-same agent binary, installed by hand. The hub's image tracks `latest`, and Podman's daily auto-update
-pulls new builds. The agents are pinned to 0.21.1, so check that they still match the hub after an update.
+same agent binary, installed by hand. The hub and the server's agent track the latest release: the hub
+updates through Podman's daily auto-update, and the server's agent updates with the weekly image build.
+The routers' agents don't update by themselves, so check them after a hub update.
 
 **Setup, once.**
 
@@ -1477,15 +1478,21 @@ pulls new builds. The agents are pinned to 0.21.1, so check that they still matc
 
    The agent skips, cleanly, until the token exists. After it starts, the server shows as online in the hub.
 4. On each router, install the agent. Check the architecture first (`uname -m`, which is `aarch64` on
-   both routers). Verify the release archive against its checksum before installing it:
+   both routers). Fetch the latest release, and check the archive against that release's checksum file
+   before installing it:
 
    ```bash
    cd /tmp
-   wget -q https://github.com/henrygd/beszel/releases/download/v0.21.1/beszel-agent_linux_arm64.tar.gz
-   echo 'a6ea544976b9a74398ac88d5da5bb96813d9a2e353a37bbfdb6a903fa8ba1838  beszel-agent_linux_arm64.tar.gz' | sha256sum -c -
-   tar -xzf beszel-agent_linux_arm64.tar.gz beszel-agent
+   tag="$(wget -qO- https://api.github.com/repos/henrygd/beszel/releases/latest | jsonfilter -e '@.tag_name')"
+   base="https://github.com/henrygd/beszel/releases/download/${tag}"
+   wget -qO sums.txt "${base}/beszel_${tag#v}_checksums.txt"
+   wget -qO agent.tar.gz "${base}/beszel-agent_linux_arm64.tar.gz"
+   grep 'beszel-agent_linux_arm64.tar.gz$' sums.txt | sed 's#beszel-agent_linux_arm64.tar.gz$#agent.tar.gz#' | sha256sum -c -
+   tar -xzf agent.tar.gz beszel-agent
    mv beszel-agent /usr/bin/beszel-agent
    ```
+
+   If the router's `wget` can't fetch HTTPS, install `curl` and `ca-bundle` with `opkg`, then use `curl -fsSLo`.
 
    Then write `/etc/beszel-agent.env` with `KEY`, `TOKEN` and `HUB_URL="https://dashboard.shiva.co"`,
    and make it readable by root only (`chmod 0600`). Add a procd init script at
@@ -1515,9 +1522,8 @@ pulls new builds. The agents are pinned to 0.21.1, so check that they still matc
    `/var/lib/homelab/config/caddy-allowed.caddyfile`. From a router, `wget -qO- https://dashboard.shiva.co`
    should print the page, not a 403. The routers only make outgoing connections, so no port forwarding is needed.
 
-**Upgrading.** The hub updates itself. To move the agents, change `BESZEL_VERSION` and
-`BESZEL_AGENT_SHA256` in the Containerfile, then update the agent on each router by hand, with the
-new release's archive and checksum. Do this after the hub updates, so the two match.
+**Upgrading.** The hub and the server's agent update themselves. To update a router's agent, run the
+install steps again, after the hub has updated, so the versions match.
 
 ### Caddy
 

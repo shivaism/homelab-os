@@ -57,16 +57,22 @@ RUN dnf install -y \
         greenboot-default-health-checks \
     && dnf clean all
 
-# The Beszel agent, the host metrics collector for the Beszel hub. Pinned to a release, and the
-# archive is checked against the release's checksum before it is installed. To upgrade, change
-# both values. The hub tracks latest, so it isn't changed here.
-ARG BESZEL_VERSION=0.21.1
-ARG BESZEL_AGENT_SHA256=3b6ee592632ec03b9a43312e99a40203a7b3d83fe40dd0c25acda1eb915ea7c0
-RUN curl -fsSL -o /tmp/beszel-agent.tar.gz \
-        "https://github.com/henrygd/beszel/releases/download/v${BESZEL_VERSION}/beszel-agent_linux_amd64.tar.gz" \
-    && echo "${BESZEL_AGENT_SHA256}  /tmp/beszel-agent.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/beszel-agent.tar.gz -C /usr/bin beszel-agent \
-    && rm -f /tmp/beszel-agent.tar.gz
+# The Beszel agent, the host metrics collector for the Beszel hub. Tracks the latest release:
+# the build resolves its tag, then checks the archive against that release's checksum file.
+# The checksum guards against a corrupt or partial download, not a compromised release: the
+# release has no signature to check. The weekly build picks up new releases.
+RUN set -eux; \
+    tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
+    tag="${tag##*/}"; \
+    ver="${tag#v}"; \
+    base="https://github.com/henrygd/beszel/releases/download/${tag}"; \
+    curl -fsSL -o /tmp/beszel-checksums.txt "${base}/beszel_${ver}_checksums.txt"; \
+    curl -fsSL -o /tmp/beszel-agent.tar.gz "${base}/beszel-agent_linux_amd64.tar.gz"; \
+    grep 'beszel-agent_linux_amd64.tar.gz$' /tmp/beszel-checksums.txt \
+        | sed 's#beszel-agent_linux_amd64.tar.gz$#/tmp/beszel-agent.tar.gz#' | sha256sum -c -; \
+    tar -xzf /tmp/beszel-agent.tar.gz -C /usr/bin beszel-agent; \
+    rm -f /tmp/beszel-checksums.txt /tmp/beszel-agent.tar.gz; \
+    echo "beszel-agent ${ver}"
 
 # No host firewall. Filtering happens on the router in front of the VLAN.
 # Masking (not just disabling) stops firewalld from starting even if a package pulls it in.

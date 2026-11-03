@@ -7,8 +7,8 @@ Description=Beszel monitoring hub
 
 [Container]
 # Tracks latest, and Podman's daily auto-update pulls new builds, as with Vaultwarden. The
-# server's agent is pinned in the Containerfile, so after a hub update, check that the hub
-# and the agents still match (see the README, "Beszel").
+# agents track latest too, but the routers' copies are installed by hand, so after a hub
+# update, check that they still match (see the README, "Beszel").
 Image=docker.io/henrygd/beszel:latest
 AutoUpdate=registry
 # Published on loopback only. Caddy is the only route in. The agents on the server and on the
