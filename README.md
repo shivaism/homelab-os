@@ -1464,8 +1464,10 @@ The routers' agents don't update by themselves, so check them after a hub update
 1. The hub starts at boot. From the home network, open `https://dashboard.shiva.co` and create the admin
    account straight away, before anything else can reach the page. The first account on a new hub
    is the one that sets it up.
-2. In the hub, add the server as a system. It shows a public key (`KEY`), and a token is under
-   Settings → Tokens.
+2. In the hub, add the server as a system with **Add System**. The Create System dialog shows the
+   public key (`KEY`) and the token (`TOKEN`) for that system. Copy both: the token is used once, in
+   step 3, and it's a secret, so don't paste it into chat or commit it. Don't run the install command the
+   dialog shows: the server already has the agent, so only these two values are needed.
 3. On the server, store the public key in the host config, then encrypt the token onto the server and
    delete the plaintext:
 
