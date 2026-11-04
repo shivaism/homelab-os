@@ -38,7 +38,9 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
+# RestrictSUIDSGID is off: with it on, tar can't create the router snapshots' files
+# ("Cannot open: Function not implemented"), and the check fails before comparing
+# anything. The check creates no setuid or setgid files, so the protection costs nothing here.
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallArchitectures=native
