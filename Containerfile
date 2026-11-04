@@ -1,8 +1,8 @@
-# Pinned to Fedora 45. The weekly build doesn't move to a new release, so this line
-# changes only by hand, in a commit. The smoke test (scripts/smoke-test.sh) gates each
-# publish, and greenboot rolls the server back if a boot or a required service fails.
-# See the README, "Fedora release tracking", before changing this.
-FROM quay.io/fedora/fedora-bootc:45
+# Tracks the latest Fedora release, so the weekly build moves to a new release when Fedora
+# publishes one. The smoke test (scripts/smoke-test.sh) gates each publish, and greenboot
+# rolls the server back if a boot or a required service fails. See the README, "Fedora
+# release tracking", before changing this.
+FROM quay.io/fedora/fedora-bootc:latest
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
 # Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.

@@ -1111,16 +1111,16 @@ Check these by hand:
 
 | What | When | How |
 |---|---|---|
-| Fedora release | By hand | The image is pinned to Fedora 45. Moving to a new release is a manual change to the `FROM` line. See [Fedora release tracking](#fedora-release-tracking) |
+| Fedora release | Automatic | The image tracks `fedora-bootc:latest`, so each weekly build picks up a new release when Fedora publishes one. See [Fedora release tracking](#fedora-release-tracking) |
 | GitHub Actions pins | Every few months | See below |
 | Fedora packages | Automatic | Weekly rebuild, plus a merge when you change something |
 
 ### Fedora release tracking
 
-The image is pinned to Fedora 45, with `fedora-bootc:45` in the `FROM` line. The
-weekly build doesn't move to a new release, so the image changes only when you change
-the pin. Each publish is still gated, and a server that fails after an upgrade rolls
-back:
+The image tracks `fedora-bootc:latest` in the `FROM` line. Each weekly build starts from
+the current Fedora release, so a new major release reaches the server in the next weekly
+upgrade, without a commit. Each publish is gated, and a server that fails after an upgrade
+rolls back:
 
 1. **The smoke test** runs against the built image before anything is published.
    It checks that the tools exist, `sshd` accepts its config, the units, the
@@ -1136,16 +1136,12 @@ back:
 4. **Greenboot** rolls the server back if the services it requires don't start
    after an upgrade. See [Automatic upgrades](#automatic-upgrades).
 
-**Moving to a new Fedora release.** To move from 45 to 46, for example:
-
-1. Build and test the new release on a spare machine or VM first. The server has
-   no test copy.
-2. Change the `FROM` line to the new release, and update the release numbers in
-   this README. Open a PR, or commit to `main` as usual, and let the build run.
-3. Check the smoke test result, and the package changes in the job summary, for
-   major version jumps.
-4. The server picks up the new image in its next weekly upgrade. Greenboot rolls it
-   back if the required services don't start.
+**When Fedora releases a new version.** Nothing needs changing in the repo. Watch for the
+next weekly build's job summary, and check its package changes for major version jumps. The
+server takes the new image in its next weekly upgrade, and greenboot rolls it back if the
+required services don't start. The server has no test copy, so a new release is the riskiest
+kind of change, and this policy accepts that risk. To pin a release again, change the `FROM`
+line to the release number, such as `fedora-bootc:46`, and commit it.
 
 **Notifications.** To get a phone notification for each publish, install the ntfy
 app, subscribe to a topic with a long, random name, and add that name as the
