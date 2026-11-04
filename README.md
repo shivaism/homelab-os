@@ -1493,9 +1493,12 @@ The routers' agents don't update by themselves, so check them after a hub update
    If the router's `wget` can't fetch HTTPS, install `ca-bundle` with `apk add ca-bundle`. The routers run
    OpenWrt 25.12, which uses `apk`, not `opkg`.
 
-   Then write `/etc/beszel-agent.env` with `KEY`, `TOKEN` and `HUB_URL="https://dashboard.shiva.co"`,
-   and make it readable by root only (`chmod 0600`). Add a procd init script at
-   `/etc/init.d/beszel-agent`:
+   Add the router as its own system in the hub, since each system has its own key and token. Then write
+   `/etc/beszel-agent.env` with `KEY`, `TOKEN` and `HUB_URL="https://dashboard.shiva.co"`, and
+   `FILESYSTEM="ubiblock0_2"`. The last one names the device the agent reports disk I/O for. Without it,
+   the agent logs a warning and picks a device itself. On OpenWrt, `ubiblock0_2` is the read-only system
+   image, because the agent can't see the writable `/overlay` volume. Make the file readable by root only
+   (`chmod 0600`). Add a procd init script at `/etc/init.d/beszel-agent`:
 
    ```sh
    #!/bin/sh /etc/rc.common
@@ -1506,7 +1509,7 @@ The routers' agents don't update by themselves, so check them after a hub update
    	. /etc/beszel-agent.env
    	procd_open_instance
    	procd_set_param command /usr/bin/beszel-agent
-   	procd_set_param env KEY="$KEY" TOKEN="$TOKEN" HUB_URL="$HUB_URL"
+   	procd_set_param env KEY="$KEY" TOKEN="$TOKEN" HUB_URL="$HUB_URL" LISTEN=127.0.0.1:45876 FILESYSTEM="$FILESYSTEM"
    	procd_set_param respawn
    	procd_set_param stdout 1
    	procd_set_param stderr 1
