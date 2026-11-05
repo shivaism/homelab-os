@@ -11,11 +11,11 @@ must still hold no secrets (see the redaction rule below).
 |---|---|
 | `baseline/<device>/` | The drift-detection baseline for each OpenWrt device: the redacted `/etc/config/*`, `/etc/sysupgrade.conf`, the package list, and the firmware release. Checked nightly by the homelab's `router-drift` job against the device's live state |
 
-Later, as the router IaC ladder climbs (see the homelab-os RUNBOOKS):
+Later, as the router IaC ladder climbs:
 
 - `apply/` — Tier 2: the declarative state `router-apply` converges the routers to.
 - `images/` — Tier 3: OpenWrt Image Builder recipes, one profile per device.
-- `watchdog/` — the remote-access failover script, when the OCI VPN runbook happens.
+- `watchdog/` — the remote-access failover script, when the remote-access work happens.
 
 ## The redaction rule
 
