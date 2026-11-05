@@ -361,24 +361,24 @@ creates, not the rest of the Drive. Don't use the full `drive` scope.
 Google Photos on that account counts against the same storage quota, so check that there's
 room for the repository before the first backup.
 
-1. On the Mac, create the rclone remote. The remote must be named `gdrive`:
+1. On the Mac, create the rclone remote. The remote must be named `homelab`:
 
    ```bash
    brew install rclone
    rclone config
    ```
 
-   Choose a new remote named `gdrive`, type `drive`, and scope `drive.file` (option 3).
+   Choose a new remote named `homelab`, type `drive`, and scope `drive.file` (option 3).
    Leave the other options at their defaults, and sign in as the Backup Account (<backup-account-email>) in the
    browser.
 
 2. Copy the config to the server and encrypt it there, then delete the plaintext.
-   Copy only the `gdrive` remote, not the whole file: the Mac's `rclone.conf` holds
+   Copy only the `homelab` remote, not the whole file: the Mac's `rclone.conf` holds
    every remote's token, including the personal one with full Drive access, and the
    encrypted credential would carry all of it.
 
    ```bash
-   awk 'BEGIN { s = 0 } /^\[/ { s = ($0 == "[gdrive]") } s { print }' \
+   awk 'BEGIN { s = 0 } /^\[/ { s = ($0 == "[homelab]") } s { print }' \
        ~/.config/rclone/rclone.conf > ~/rclone.conf
    scp ~/rclone.conf homelab:rclone.conf
    ```

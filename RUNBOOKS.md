@@ -4,7 +4,7 @@ Two planned changes: the documents mirror (runbook 1) and a ladder for bringing 
 routers into IaC (runbook 2). The file is tracked in git. Some of what it describes
 is now in the image; each runbook says which parts are still planned.
 Account naming: **A** = personal Drive (documents bisync), **B** = secondary account
-(documents mirror), **C** = restic target (`gdrive:Backups`).
+(documents mirror), **C** = restic target (`homelab:Backups`).
 
 > The Oracle VM runbooks — the append-only rest-server offsite target, other uses of
 > the VM, and remote access through it — live in the `oracle-vps` repo's RUNBOOKS.md:
