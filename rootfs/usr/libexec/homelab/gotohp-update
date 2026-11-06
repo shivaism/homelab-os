@@ -1,0 +1,72 @@
+#!/bin/bash
+# Installs the latest gotohp-cli release (the Google Photos uploader) when it's newer than
+# the one installed. Run as root.
+#
+# Two places hold the binary. The image ships one in /usr/bin, pinned at build time (the
+# Containerfile runs this script with GOTOHP_BIN_DIR, GOTOHP_VERSION_FILE and GOTOHP_NOTIFY=0
+# set). This job installs newer releases
+# into /var/lib/gotohp/bin, which the upload job prefers. The download is checked against
+# the release's SHA256SUMS.txt. The release has no signature, so the check guards against
+# a corrupt or partial download, not a compromised release.
+#
+# Test overrides (see scripts/test-gotohp-update.sh): GOTOHP_TAG skips the latest-release
+# lookup, GOTOHP_BASE sets the download base, GOTOHP_BIN_DIR and GOTOHP_VERSION_FILE set
+# where to install, and GOTOHP_NOTIFY=0 silences the alerts.
+set -euo pipefail
+
+repo="${GOTOHP_REPO:-xob0t/gotohp}"
+base="${GOTOHP_BASE:-https://github.com/${repo}/releases/download}"
+bin_dir="${GOTOHP_BIN_DIR:-/var/lib/gotohp/bin}"
+version_file="${GOTOHP_VERSION_FILE:-/var/lib/gotohp/bin/version}"
+notify="${GOTOHP_NOTIFY:-1}"
+
+die() {
+    echo "gotohp-update: $*" >&2
+    if [ "$notify" != 0 ]; then
+        /usr/libexec/homelab/homelab-notify low "gotohp update failed" "$*" || true
+    fi
+    exit 1
+}
+
+# The latest release, from the redirect of its page, the same way the Beszel agent is
+# resolved. That avoids the API, which is rate-limited without a token.
+if [ -n "${GOTOHP_TAG:-}" ]; then
+    tag="$GOTOHP_TAG"
+else
+    url="$(curl -fsSLI -m 30 -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
+        || die "could not look up the latest release"
+    tag="${url##*/}"
+fi
+[[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || die "unexpected release tag: '$tag'"
+
+current=""
+[ -r "$version_file" ] && current="$(tr -d '[:space:]' < "$version_file")"
+if [ "$current" = "$tag" ] && [ -x "$bin_dir/gotohp-cli" ]; then
+    echo "gotohp-update: $tag is installed; nothing to do"
+    exit 0
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+curl -fsSL -m 600 -o "$work/gotohp-cli" "$base/$tag/gotohp-cli_amd64" \
+    || die "could not download gotohp-cli $tag"
+curl -fsSL -m 60 -o "$work/SHA256SUMS.txt" "$base/$tag/SHA256SUMS.txt" \
+    || die "could not download the checksums for $tag"
+
+expected="$(awk '$2 == "gotohp-cli_amd64" || $2 == "*gotohp-cli_amd64" { print $1; exit }' "$work/SHA256SUMS.txt")"
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "no checksum for gotohp-cli_amd64 in $tag"
+actual="$(sha256sum "$work/gotohp-cli" | awk '{ print $1 }')"
+[ "$actual" = "$expected" ] || die "checksum mismatch for gotohp-cli $tag; kept ${current:-no install}"
+
+# Stage in the same directory and rename, so a run that's interrupted never leaves a
+# half-written binary, and the upload job never sees one.
+mkdir -p "$bin_dir"
+install -m 0755 "$work/gotohp-cli" "$bin_dir/.gotohp-cli.new"
+mv -f "$bin_dir/.gotohp-cli.new" "$bin_dir/gotohp-cli"
+printf '%s\n' "$tag" > "$version_file.new"
+mv -f "$version_file.new" "$version_file"
+
+echo "gotohp-update: installed gotohp-cli $tag (was ${current:-none})"
+if [ "$notify" != 0 ] && [ -n "$current" ]; then
+    /usr/libexec/homelab/homelab-notify low "gotohp updated" "gotohp-cli $current -> $tag" || true
+fi

@@ -98,6 +98,16 @@ RUN chmod 0440 /etc/sudoers.d/agent && visudo -cf /etc/sudoers.d/agent
 # time. A tmpfiles rule can't create it at boot.
 RUN ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade
 
+# gotohp-cli, the Google Photos uploader. Installed from the latest release at build time, with
+# the same updater the server runs weekly (homelab-gotohp-update), which checks the download against
+# the release's checksums. The weekly job installs newer releases into /var/lib/gotohp/bin, which
+# the upload job prefers, so this copy is the fallback.
+RUN GOTOHP_BIN_DIR=/usr/bin \
+    GOTOHP_VERSION_FILE=/usr/share/homelab/gotohp-version \
+    GOTOHP_NOTIFY=0 \
+    /usr/libexec/homelab/gotohp-update \
+    && gotohp-cli help >/dev/null
+
 # Enabled after the COPY, because some of these unit files come from rootfs/.
 RUN systemctl enable \
         cockpit.socket \
@@ -113,6 +123,8 @@ RUN systemctl enable \
         homelab-caddy-creds.service \
         photos-review.service \
         homelab-photos-ingest.timer \
+        homelab-gotohp-update.timer \
+        homelab-gotohp-upload.timer \
         homelab-health.timer \
         homelab-digest.timer \
         homelab-boot-report.service \

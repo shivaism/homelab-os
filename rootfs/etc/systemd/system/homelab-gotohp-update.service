@@ -1,0 +1,34 @@
+[Unit]
+Description=Install the latest gotohp-cli release, when it's newer than the installed one
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Runs as root, since it writes the binary the upload job runs. The upload job runs as its own
+# user, which can't change the binary.
+ExecStart=/usr/libexec/homelab/gotohp-update
+TimeoutStartSec=15min
+
+# Sandboxing. The only writable path is the install directory. Nothing here runs the
+# downloaded binary; the upload job does that, as an unprivileged user.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gotohp
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

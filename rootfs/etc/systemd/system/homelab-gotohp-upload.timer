@@ -1,0 +1,11 @@
+[Unit]
+Description=Upload the photo archive to Google Photos every week
+
+[Timer]
+# Tuesday 05:30. Clear of the nightly jobs (they end by 03:40), the 04:00 SMART self-tests, and the
+# Thursday upgrade. Runs half an hour after the update check.
+OnCalendar=Tue *-*-* 05:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

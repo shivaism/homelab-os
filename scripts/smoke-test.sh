@@ -35,7 +35,7 @@ check() {
 
 # Every tool the server or the photo workflow runs.
 for tool in sshd chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
-            sqlite3 podman sudo python3 jq git curl tar bootc msmtp; do
+            sqlite3 podman sudo python3 jq git curl tar bootc msmtp gotohp-cli; do
     check "tool $tool" command -v "$tool"
 done
 
@@ -82,7 +82,11 @@ check_units() {
         /etc/systemd/system/homelab-drive-changes.timer \
         /etc/systemd/system/homelab-drive-sync.path \
         /etc/systemd/system/github-export.service \
-        /etc/systemd/system/github-export.timer
+        /etc/systemd/system/github-export.timer \
+        /etc/systemd/system/homelab-gotohp-update.service \
+        /etc/systemd/system/homelab-gotohp-update.timer \
+        /etc/systemd/system/homelab-gotohp-upload.service \
+        /etc/systemd/system/homelab-gotohp-upload.timer
 }
 check "unit files" check_units
 

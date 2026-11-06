@@ -1,0 +1,49 @@
+[Unit]
+Description=Upload the photo archive to Google Photos with gotohp-cli
+RequiresMountsFor=/var/srv/data
+Wants=network-online.target
+After=network-online.target var-srv-data.mount homelab-data-dirs.service
+# Until the credentials are added (see the README), the job skips cleanly instead of failing
+# every week, the way the restic backup does.
+ConditionPathExists=/var/lib/homelab/secrets/gotohp.config.cred
+
+[Service]
+Type=oneshot
+User=gotohp
+Group=gotohp
+Environment=HOME=/var/lib/gotohp/state
+# The gotohp-cli config (it holds the Google token), encrypted with the host key. systemd decrypts it
+# into a RAM directory for this run only, so it never lands on disk in plaintext.
+LoadCredentialEncrypted=gotohp.config:/var/lib/homelab/secrets/gotohp.config.cred
+# A writable RAM copy of the config for this run, cleared when the run ends. The wrapper makes it.
+RuntimeDirectory=gotohp
+RuntimeDirectoryMode=0700
+ExecStart=/usr/libexec/homelab/gotohp-upload
+# A first upload of the whole archive takes a long time. Later runs only check and add the new files.
+TimeoutStartSec=12h
+Nice=10
+IOSchedulingClass=idle
+
+# Sandboxing. The archive is read-only to this job, and the state directory is the only writable
+# path. Network is needed for Google Photos.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gotohp/state
+ReadOnlyPaths=/var/srv/data/Photos
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

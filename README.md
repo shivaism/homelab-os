@@ -43,6 +43,8 @@ updates.
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/` |
 | `rootfs/etc/systemd/system/github-export.service` | The export job, run as the `docs-sync` user |
 | `rootfs/etc/systemd/system/github-export.timer` | Runs the export every day at 03:40 |
+| `rootfs/usr/libexec/homelab/gotohp-update` | Installs a newer gotohp-cli release, checked against its checksums |
+| `rootfs/usr/libexec/homelab/gotohp-upload` | Uploads the photo archive to Google Photos, as the `gotohp` user |
 
 ## Image contents
 
@@ -962,6 +964,8 @@ has nothing else running around it.
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
 | Daily 02:30 | `homelab-router-drift.timer`: router drift check | Alerts when a router's config diverges from the committed baseline (see [Router drift detection](#router-drift-detection)) |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
+| Tuesday 05:00 | `homelab-gotohp-update.timer`: gotohp-cli update check | Weekly. Installs a newer release if there is one, before the upload (see [Google Photos upload](#google-photos-upload-gotohp)) |
+| Tuesday 05:30 | `homelab-gotohp-upload.timer`: photo archive upload to Google Photos | Weekly. Skips until the credentials are added (see [Google Photos upload](#google-photos-upload-gotohp)) |
 | Sunday 01:00 | RAID check | No RAID here, so it does nothing |
 | Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
 | Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
@@ -1733,6 +1737,60 @@ carries a small `.export` file naming the repo and the commit it came from.
    journalctl -u github-export.service
    ls /var/srv/data/Documents/Projects/*
    ```
+
+### Google Photos upload (gotohp)
+
+[gotohp-cli](https://github.com/xob0t/gotohp), an unofficial Google Photos client, uploads the
+photo archive (`/var/srv/data/Photos`, recursively) once a week. It skips files the account
+already has, so each run only adds what's new. The first run uploads everything, which can
+take a long time.
+
+- **Image.** The image ships gotohp-cli at `/usr/bin/gotohp-cli`, downloaded from the latest
+  release at build time and checked against the release's `SHA256SUMS.txt`.
+- **Updates.** `homelab-gotohp-update.timer` checks weekly, on Tuesday at 05:00, half an hour
+  before the upload. A newer release is installed into `/var/lib/gotohp/bin/`, which the upload job prefers. The check is against the release's
+  checksums only. The release has no signature, so a compromised release would pass. Each
+  update sends a low-priority ntfy alert.
+- **Uploads.** `homelab-gotohp-upload.timer` runs `gotohp-upload` as the `gotohp` user, which
+  can read the archive through the `photos` group. A failed run sends a high-priority alert.
+- **Credentials.** They're encrypted with the host key, in
+  `/var/lib/homelab/secrets/gotohp.config.cred`, the same way as the restic and rclone secrets.
+  systemd decrypts them into RAM for each run. The CLI runs from a RAM copy, which is removed
+  when the run ends. Restic backs the encrypted file up.
+
+**Set up the credentials (once).** The image holds no credentials, so the upload job skips
+until they exist. Do this on the server, with a sign-in done on another machine.
+
+1. Get the `oauth_token` cookie from Google's Embedded Setup sign-in page, as described in the
+   [gotohp README](https://github.com/xob0t/gotohp#sign-in). Do this on a machine with a browser.
+2. Save only the cookie value in a file on the server, readable by you alone. Then build the
+   CLI config in RAM (`/dev/shm`), encrypt it, and remove the plaintext:
+
+   ```bash
+   chmod 600 ~/gotohp-token.txt
+   sudo /usr/bin/gotohp-cli --config /dev/shm/gotohp.config creds add - < ~/gotohp-token.txt
+   sudo /usr/bin/gotohp-cli --config /dev/shm/gotohp.config creds set you@example.com
+   sudo systemd-creds encrypt --with-key=host --name=gotohp.config \
+       /dev/shm/gotohp.config /var/lib/homelab/secrets/gotohp.config.cred
+   sudo shred -u /dev/shm/gotohp.config ~/gotohp-token.txt
+   ```
+
+   Replace `you@example.com` with the account's address.
+3. Start one upload to check it, and follow the log:
+
+   ```bash
+   sudo systemctl start homelab-gotohp-upload.service
+   journalctl -u homelab-gotohp-upload.service -f
+   ```
+
+**Notes.**
+
+- To change the credentials, repeat step 2 and then run the upload to check them.
+- If the archive isn't readable by the `photos` group, the upload fails with a permission error.
+  Check with `ls -ld /var/srv/data/Photos`.
+- To upload a different folder, change `source_dir` in `rootfs/usr/libexec/homelab/gotohp-upload`
+  and rebuild the image.
+- To check for an update now: `sudo systemctl start homelab-gotohp-update.service`.
 
 ## Known gaps
 

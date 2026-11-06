@@ -1,0 +1,30 @@
+#!/bin/bash
+# Uploads the photo archive to Google Photos with gotohp-cli. homelab-gotohp-upload.service runs
+# it weekly, as the gotohp user. It needs the systemd unit's environment (CREDENTIALS_DIRECTORY,
+# RUNTIME_DIRECTORY), so for a manual run, start the unit: sudo systemctl start homelab-gotohp-upload.service
+#
+# The credentials come from $CREDENTIALS_DIRECTORY, decrypted by systemd for this run only. The
+# CLI may write its config, so it runs from a writable copy in $RUNTIME_DIRECTORY, which is RAM
+# and is removed when the run ends. Nothing here is written to disk in plaintext.
+# gotohp-cli skips files the account already has, so each run only uploads what's new.
+set -uo pipefail
+
+source_dir=/var/srv/data/Photos
+config="$RUNTIME_DIRECTORY/gotohp.config"
+
+install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
+
+# The updater's copy wins once it has downloaded one. The image's copy is the fallback.
+bin=/var/lib/gotohp/bin/gotohp-cli
+[ -x "$bin" ] || bin=/usr/bin/gotohp-cli
+
+# --no-tui: this runs without a terminal, so the progress UI is off. The summary (JSON) goes
+# to the journal. A non-zero exit means at least one file failed.
+"$bin" --config "$config" upload "$source_dir" --recursive --threads 5 --no-tui
+rc=$?
+
+if [ "$rc" -ne 0 ]; then
+    /usr/libexec/homelab/homelab-notify high "Photo upload failed" \
+        "gotohp-cli exited $rc. See: journalctl -u homelab-gotohp-upload" || true
+fi
+exit "$rc"

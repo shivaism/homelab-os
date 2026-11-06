@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for a new gotohp-cli release every week, ahead of the upload
+
+[Timer]
+# Tuesday 05:00, half an hour before the upload, so the upload uses the release installed here.
+# The job's TimeoutStartSec (15 minutes) keeps it finished before the upload starts.
+OnCalendar=Tue *-*-* 05:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

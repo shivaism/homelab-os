@@ -78,6 +78,11 @@ jobs:
         # devices, the baseline repo and the alerts stubbed out.
         run: scripts/test-router-drift.sh
 
+      - name: gotohp update decisions
+        # Checks the install, skip, upgrade and refusal decisions in gotohp-update, with the
+        # releases as local files.
+        run: scripts/test-gotohp-update.sh
+
       - name: actionlint
         run: |
           "$RUNNER_TEMP/actionlint"
