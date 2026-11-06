@@ -8,7 +8,7 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 ingest="$repo/rootfs/usr/bin/photos-ingest"
-fixture="$repo/scripts/testdata/tiny.jpg"
+fixture="$repo/scripts/tiny.jpg"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
