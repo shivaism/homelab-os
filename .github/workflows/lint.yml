@@ -28,14 +28,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install shellcheck and actionlint
-        # shellcheck comes from the Ubuntu archive. actionlint has no package,
-        # so a pinned release tarball is used, the way actions here are pinned.
+        # shellcheck comes from the Ubuntu archive. actionlint has no package, so the newest
+        # release tarball is fetched on each run and checked against that release's checksums,
+        # which guards against a corrupt download, not a compromised release.
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q shellcheck libimage-exiftool-perl
-          curl -fsSL \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz \
-            | tar -xzf - -C "$RUNNER_TEMP" actionlint
+          tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/rhysd/actionlint/releases/latest)"
+          tag="${tag##*/}"
+          ver="${tag#v}"
+          base="https://github.com/rhysd/actionlint/releases/download/${tag}"
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "$base/actionlint_${ver}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/actionlint_checksums.txt" "$base/actionlint_${ver}_checksums.txt"
+          (cd "$RUNNER_TEMP" && grep "actionlint_${ver}_linux_amd64.tar.gz\$" actionlint_checksums.txt \
+            | sed "s#actionlint_${ver}_linux_amd64.tar.gz\$#actionlint.tar.gz#" | sha256sum -c -)
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -version
 
       - name: shellcheck
         # Every shell script in the repo. The .sh files come from git's file list,
@@ -89,7 +97,8 @@ jobs:
 
       - name: ruff
         # Pinned, so a new ruff release with new rules can't fail main without a
-        # repo change. Findings do fail the job: this is a gate.
+        # repo change. Findings do fail the job: this is a gate. The flags replace the
+        # old ruff.toml: 110 columns to match the scripts, and the E, F, W and B rule groups.
         run: |
-          pip install ruff==0.17.1
-          ruff check rootfs/usr/bin/photos-review rootfs/usr/bin/photos-index
+          pip install -r .github/lint/requirements.txt
+          ruff check --line-length 110 --select E,F,W,B rootfs/usr/bin/photos-review rootfs/usr/bin/photos-index

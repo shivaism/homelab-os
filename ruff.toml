@@ -1,7 +1,0 @@
-# Config for `ruff check`, run by the lint workflow on the photo review page.
-# The codebase wraps at about 100 columns, like the shell scripts, so the
-# default 88 would flag most lines.
-line-length = 110
-
-[lint]
-select = ["E", "F", "W", "B"]
