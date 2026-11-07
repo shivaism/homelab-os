@@ -191,8 +191,8 @@ bisync. The sync runs as the `docs-sync` user and has three parts:
   It's a file count, not a percentage, so moving a large folder looks like deletions and
   aborts too — raise the number deliberately before moving a big tree. The GitHub export
   never trips the guard: it takes the same tree lock as the sync, so the two never run at
-  once, and the files it removes (an archived repo's copy, the legacy group layout) are
-  recorded, with the next sync raising its guard by exactly that count.
+  once, and the files it removes (an archived repo's copy, the legacy group layout, and files
+  a repo has dropped) are recorded, with the next sync raising its guard by exactly that count.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
 stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
@@ -1681,11 +1681,18 @@ carries a small `.export` file naming the repo and the commit it came from.
 - **Which repos.** Every owned repo with a `group-*` topic is exported, except the
   `archive` group. A copy whose repo later leaves the listing — deleted, renamed, or
   added to an exclude file — stays in `Projects/` until you remove it by hand; the
-  export only removes archived repos' copies and the legacy group layout itself. The repos held back by name are listed in
+  export only removes archived repos' copies, the legacy group layout, and files a repo has dropped (see Removals below). The repos held back by name are listed in
   `rootfs/usr/share/homelab/github-export-exclude` in this repo, which the laptop clone
   also reads, so the server and the laptop agree. A host can add more names in
   `/var/lib/homelab/config/github-export-exclude`. Either file takes one repo per line, as
   `name` or `owner/name`.
+- **Removals.** The export never deletes a file just because the folder doesn't
+  have it in the repo. For each repo it keeps a list of the files it wrote, in
+  `/var/lib/github-export/<repo>.files`, and removes a file only when it's on that
+  list and the repo no longer has it. Any other file in the folder is kept, whatever
+  its name. A repo's list starts on its first export after this change, so removals
+  for it begin then. The removals count toward the Drive sync's delete guard, with the
+  same ceiling of 1,000 files per run as the other removals.
 - **What it costs.** Each repo records the `pushed_at` stamp from its last
   export, so an unchanged repo isn't cloned again. The stamps and the
   last-success time live in `/var/lib/github-export/`.

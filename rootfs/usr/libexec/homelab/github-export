@@ -127,6 +127,28 @@ excluded() {
 }
 
 # export_repo <name> <full_name> <pushed_at>
+# drop_stale <name> <folder> <list>: removes the files this export wrote on an earlier run that the
+# repo no longer has. Anything else in the folder is kept, whatever its name. <list> is the
+# repo's files now, sorted. Returns 1 when the removal is refused, and the old list is kept for
+# the next run.
+drop_stale() {
+    local name="$1" dest="$2" now="$3" old="$state/$1.files" stale n f d
+    [ -f "$old" ] || return 0
+    stale="$(LC_ALL=C comm -23 "$old" "$now")"
+    n="$(printf '%s' "$stale" | grep -c . || true)"
+    [ "$n" -eq 0 ] && return 0
+    if ! reserve "$n"; then
+        log "refusing to remove $n file(s) from $name: this run would remove more than $max_removals files"
+        return 1
+    fi
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        rm -f -- "$dest/$f" || return 1
+        d="$(dirname -- "$dest/$f")"
+        while [ "$d" != "$dest" ] && rmdir -- "$d" 2>/dev/null; do d="$(dirname -- "$d")"; done
+    done <<< "$stale"
+}
+
 export_repo() {
     local name="$1" full="$2" pushed="$3" sha dest
     local src="$work/$name.src"
@@ -134,14 +156,19 @@ export_repo() {
     # Each step ends in "|| return 1". This function runs inside an if, where bash ignores set -e,
     # so without these a failed step would still record the repo as exported.
     #
-    # The working tree from the shallow clone is copied in, with rsync -c, which writes only the
-    # files whose contents changed and removes files the repo no longer has. The export doesn't
-    # use git archive and tar: tar's writes failed with ENOSYS inside this unit, while git's
-    # writes in the same clone worked. The .git directory is left out.
+    # The working tree from the shallow clone is copied in with rsync -c, which writes only the
+    # files whose contents changed. There is no --delete: files the folder has that the repo
+    # doesn't are left alone (see drop_stale for the files the repo has dropped). The export
+    # doesn't use git archive and tar: tar's writes failed with ENOSYS inside this unit, while
+    # git's writes in the same clone worked. The .git directory is left out.
     git clone --quiet --depth 1 "https://github.com/$full.git" "$src" || return 1
     sha="$(git -C "$src" rev-parse HEAD)" || return 1
     mkdir -p "$dest" || return 1
-    rsync -rlc --delete --exclude=.git "$src/" "$dest/" || return 1
+    rsync -rlc --exclude=.git "$src/" "$dest/" || return 1
+    (cd "$src" && find . -type f -not -path './.git/*' | sed 's#^\./##' | LC_ALL=C sort) \
+        > "$work/$name.files" || return 1
+    drop_stale "$name" "$dest" "$work/$name.files" || return 1
+    mv -f "$work/$name.files" "$state/$name.files" || return 1
     printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$dest/.export" || return 1
     rm -rf "$src"
     printf '%s\n' "$pushed" > "$state/$name.pushed_at" || return 1
@@ -177,13 +204,12 @@ failed=0
 # the whole tree on Drive. Past the ceiling the copy stays, the run fails, and the removal
 # is done by hand if it is really intended.
 max_removals=1000
-removed() {
-    local n prev=0 total
-    n="$(find "$1" -type f 2>/dev/null | wc -l)"
+# reserve <count>: books <count> removals for this run and records the total for the Drive sync.
+# Returns 1, and books nothing, past the ceiling.
+reserve() {
+    local n="$1" prev=0 total
     if [ $((mass_delete + n)) -gt "$max_removals" ]; then
-        log "refusing to remove $1: this run would remove more than $max_removals files"
-        failed=1
-        return 0
+        return 1
     fi
     mass_delete=$((mass_delete + n))
     if [ -f "$drive_state/mass-delete" ]; then
@@ -197,6 +223,16 @@ removed() {
     if [ "$total" -gt 20 ]; then
         printf '%s\n' "$total" > "$drive_state/mass-delete.tmp"
         mv "$drive_state/mass-delete.tmp" "$drive_state/mass-delete"
+    fi
+}
+
+removed() {
+    local n
+    n="$(find "$1" -type f 2>/dev/null | wc -l)"
+    if ! reserve "$n"; then
+        log "refusing to remove $1: this run would remove more than $max_removals files"
+        failed=1
+        return 0
     fi
     rm -rf -- "$1"
 }

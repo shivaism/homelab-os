@@ -86,6 +86,11 @@ jobs:
         # devices, the baseline repo and the alerts stubbed out.
         run: scripts/test-router-drift.sh
 
+      - name: GitHub export removals
+        # Checks that the export removes only the files it wrote and the repo has dropped, with
+        # GitHub, git and the data disk stubbed out.
+        run: scripts/test-github-export.sh
+
       - name: gotohp update decisions
         # Checks the install, skip, upgrade and refusal decisions in gotohp-update, with the
         # releases as local files.
