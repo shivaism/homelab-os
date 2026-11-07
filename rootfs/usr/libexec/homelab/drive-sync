@@ -26,6 +26,24 @@ flock -n 8 || { printf '%s github-export is working in Documents; exiting\n' "$(
 config="$CACHE_DIRECTORY/rclone-personal.conf"
 install -m 600 "$creds/rclone-personal.conf" "$config"
 
+# rclone's lock file is left behind when a run is killed hard (the OOM killer, a reboot, the unit's
+# stop timeout). It names the PID that took it, and rclone then refuses every run until the file is
+# deleted by hand. The tree lock above means no other sync is running here, so a lock whose PID is
+# gone is stale and is removed. A lock whose PID is alive is left alone.
+clear_stale_lock() {
+    local lck pid
+    for lck in "$CACHE_DIRECTORY"/*.lck; do
+        [ -e "$lck" ] || continue
+        pid="$(sed -n 's/.*"PID": *"*\([0-9][0-9]*\).*/\1/p' "$lck" | head -n1)"
+        if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+            continue
+        fi
+        printf '%s removed a stale rclone lock, left by PID %s: %s\n' "$(date -Is)" "${pid:-unknown}" "$lck" >&2
+        rm -f -- "$lck"
+    done
+}
+clear_stale_lock
+
 resync=()
 if [ "$mode" = resync ]; then
     resync=(--resync)

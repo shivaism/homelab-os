@@ -193,6 +193,8 @@ bisync. The sync runs as the `docs-sync` user and has three parts:
   never trips the guard: it takes the same tree lock as the sync, so the two never run at
   once, and the files it removes (an archived repo's copy, the legacy group layout, and files
   a repo has dropped) are recorded, with the next sync raising its guard by exactly that count.
+  A lock file left by a run that was killed is cleared by the next run, once the process that
+  took it is gone. A lock held by a live process is never removed.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
 stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
