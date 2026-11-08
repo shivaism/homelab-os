@@ -24,9 +24,12 @@ trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-mkdir -p "$work/Scratch/Inbox"
-PHOTOS_SCRATCH="$work/Scratch" PHOTOS_REVIEW_STATIC="$static" PHOTOS_REVIEW_CACHE="$work/cache" \
-    PHOTOS_REVIEW_PORT="$port" PHOTOS_REVIEW_HOSTS="$host" \
+mkdir -p "$work/Scratch/Inbox" "$work/Scratch/Outbox"
+echo "not a photo" > "$work/Scratch/Inbox/held.jpg"
+echo "not a photo" > "$work/Scratch/Outbox/copy.jpg"
+# PHOTOS_ROOT keeps the ingest the page starts away from the real archive.
+PHOTOS_ROOT="$work/Photos" PHOTOS_SCRATCH="$work/Scratch" PHOTOS_REVIEW_STATIC="$static" \
+    PHOTOS_REVIEW_CACHE="$work/cache" PHOTOS_REVIEW_PORT="$port" PHOTOS_REVIEW_HOSTS="$host" \
     python3 "$repo/rootfs/usr/bin/photos-review" 2> "$work/log" &
 pid=$!
 for _ in $(seq 1 50); do
@@ -35,6 +38,7 @@ for _ in $(seq 1 50); do
 done
 
 get() { curl -s -H "Host: $host" -o "$work/body" -w "%{http_code} %{content_type}" "http://127.0.0.1:$port$1"; }
+post() { curl -s -H "Host: $host" -H "Content-Type: $2" -d '{}' -o "$work/body" -w "%{http_code}" -X POST "http://127.0.0.1:$port$1"; }
 
 status="$(get /)"
 [ "${status%% *}" = 200 ] || fail "the page did not load ($status)"
@@ -51,5 +55,25 @@ for path in /photos-review /app.py /%2e%2e/photos-review; do
     status="$(get "$path")"
     [ "${status%% *}" = 404 ] || fail "$path was served ($status)"
 done
+
+# The folder listing shows both folders.
+status="$(get /api/listing)"
+[ "${status%% *}" = 200 ] || fail "/api/listing returned '$status'"
+grep -q '"name": "held.jpg"' "$work/body" || fail "the listing misses the Inbox file"
+grep -q '"name": "copy.jpg"' "$work/body" || fail "the listing misses the Outbox file"
+
+# Ingest: only a JSON POST starts it, and a second start is refused while it runs.
+status="$(get /api/ingest)"
+grep -q '"running": false' "$work/body" || fail "/api/ingest was not idle at start ($status)"
+status="$(post /api/ingest text/plain)"
+[ "$status" = 415 ] || fail "a non-JSON ingest request was accepted ($status)"
+status="$(post /api/ingest application/json)"
+[ "$status" = 202 ] || fail "the ingest did not start ($status)"
+for _ in $(seq 1 150); do
+    get /api/ingest > /dev/null
+    grep -q '"running": false' "$work/body" && break
+    sleep 0.2
+done
+grep -q '"ok": true' "$work/body" || fail "the ingest did not finish OK: $(cat "$work/body")"
 
 echo "photos-review serving: PASS"

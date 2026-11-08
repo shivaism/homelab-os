@@ -3,7 +3,8 @@
 #
 # Lists the files in Scratch/Photos/Inbox/ that need a date, shows thumbnails, and writes
 # the date, time zone and optional location into each file with ExifTool. Every
-# save is recorded in Scratch/Photos/.review, which photos-ingest reads.
+# save is recorded in Scratch/Photos/.review, which photos-ingest reads. The page also
+# lists the Inbox and Outbox folders, and its Ingest button runs photos-ingest once.
 #
 # Served on the homelab network only, with no login. To limit cross-site abuse
 # without a login, it only answers requests addressed to this server (its IP
@@ -27,8 +28,13 @@ from urllib.parse import quote, unquote, urlsplit
 
 SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
 INBOX = SCRATCH / "Inbox"
+OUTBOX = SCRATCH / "Outbox"
 REVIEW = SCRATCH / ".review"
 LOCK = SCRATCH / ".ingest.lock"
+# photos-ingest is installed next to this script, so the button runs the same file
+# the timer does. It is never taken from a request.
+INGEST = Path(__file__).with_name("photos-ingest")
+LIST_LIMIT = 1000
 STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review"))
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit.
 CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE")
@@ -267,6 +273,57 @@ def pending():
     if CACHE.is_dir():
         prune_thumbnails(current_tags)
     return items
+
+
+def listing(folder):
+    """Top-level files in a staging folder: name, size and modified time, by name."""
+    if not folder.is_dir():
+        return {"files": [], "total": 0}
+    files = []
+    for path in sorted(folder.iterdir()):
+        if path.name.startswith(".") or not path.is_file():
+            continue
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            continue  # ingest moved it between the listing and the stat
+        files.append({"name": path.name, "size": st.st_size,
+                      "modified": dt.datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds")})
+    return {"files": files[:LIST_LIMIT], "total": len(files)}
+
+
+# One ingest run at a time, started from the page and run in a thread, so the request
+# returns at once and the page polls for the result. The command takes no arguments.
+_ingest_lock = threading.Lock()
+_ingest = {"running": False, "started": None, "finished": None, "ok": None, "output": ""}
+
+
+def ingest_state():
+    with _ingest_lock:
+        return dict(_ingest)
+
+
+def _run_ingest():
+    try:
+        proc = subprocess.run([str(INGEST)], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=7200)
+        output, ok = proc.stdout + proc.stderr, proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        output, ok = str(exc), False
+    with _ingest_lock:
+        _ingest.update(running=False, finished=dt.datetime.now().isoformat(timespec="seconds"),
+                       ok=ok, output=output[-4000:])
+
+
+def start_ingest():
+    """Start photos-ingest unless one is running. Returns False if one already is."""
+    with _ingest_lock:
+        if _ingest["running"]:
+            return False
+        _ingest.update(running=True, started=dt.datetime.now().isoformat(timespec="seconds"),
+                       finished=None, ok=None, output="")
+    threading.Thread(target=_run_ingest, daemon=True).start()
+    return True
 
 
 def thumbnail(name):
@@ -514,6 +571,14 @@ class Handler(BaseHTTPRequestHandler):
                 # again in half a minute.
                 return self._json(HTTPStatus.SERVICE_UNAVAILABLE,
                                   {"error": "the inbox is changing; try again"})
+        if path == "/api/listing":
+            try:
+                return self._json(HTTPStatus.OK, {"inbox": listing(INBOX), "outbox": listing(OUTBOX)})
+            except OSError:
+                return self._json(HTTPStatus.SERVICE_UNAVAILABLE,
+                                  {"error": "the folders are changing; try again"})
+        if path == "/api/ingest":
+            return self._json(HTTPStatus.OK, ingest_state())
         if path.startswith("/thumb/"):
             try:
                 data = thumbnail(path[len("/thumb/"):])
@@ -532,7 +597,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._host_ok():
             return
-        if urlsplit(self.path).path != "/api/save":
+        path = urlsplit(self.path).path
+        if path not in ("/api/save", "/api/ingest"):
             return self.send_error(HTTPStatus.NOT_FOUND)
 
         # Requiring JSON forces browsers to preflight cross-site requests, which
@@ -545,6 +611,12 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and urlsplit(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
             return self._json(HTTPStatus.FORBIDDEN, {"error": "cross-site request refused"})
+
+        if path == "/api/ingest":
+            # The body is never read: the request can't pass arguments to photos-ingest.
+            if not start_ingest():
+                return self._json(HTTPStatus.CONFLICT, {"error": "an ingest is already running"})
+            return self._json(HTTPStatus.ACCEPTED, ingest_state())
 
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)

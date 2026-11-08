@@ -252,7 +252,92 @@
     }
   }
 
+  // Folder listings: Inbox and Outbox, as the server sees them.
+  async function loadListings() {
+    const res = await fetch('/api/listing');
+    if (!res.ok) return;  // keep the last listing on screen
+    const data = await res.json().catch(() => null);
+    if (!data) return;
+    for (const key of ['inbox', 'outbox']) {
+      const { files, total } = data[key];
+      $(`${key}-count`).textContent = `(${total})`;
+      $(`${key}-files`).replaceChildren(...files.map((f) => {
+        const li = document.createElement('li');
+        li.textContent = `${f.name} · ${formatSize(f.size)} · ${f.modified.replace('T', ' ')}`;
+        return li;
+      }));
+      $(`${key}-more`).hidden = total <= files.length;
+      $(`${key}-more`).textContent = `Showing ${files.length} of ${total}.`;
+    }
+  }
+
+  // The ingest run: started by the button, polled until it finishes. ingestRunning
+  // remembers the last state seen, so the lists refresh once a run ends.
+  let ingestRunning = false;
+  function showIngest(state) {
+    if (!state.started) return;  // never run since the server started
+    $('ingest-panel').hidden = false;
+    $('ingest').disabled = state.running;
+    const msg = $('ingest-msg');
+    if (state.running) {
+      msg.textContent = `Ingest running, started ${state.started.replace('T', ' ')}…`;
+      msg.className = '';
+    } else {
+      msg.textContent = state.ok
+        ? `Ingest succeeded at ${state.finished.replace('T', ' ')}.`
+        : `Ingest failed at ${state.finished.replace('T', ' ')}. See the output below.`;
+      msg.className = state.ok ? 'ok' : 'error';
+    }
+    $('ingest-out').textContent = state.output || '';
+    $('ingest-out').hidden = !state.output;
+  }
+
+  async function pollIngest() {
+    const res = await fetch('/api/ingest').catch(() => null);
+    if (!res || !res.ok) return;
+    const state = await res.json().catch(() => null);
+    if (!state) return;
+    const wasRunning = ingestRunning;
+    ingestRunning = state.running;
+    showIngest(state);
+    if (state.running) setTimeout(pollIngest, 2000);
+    if (wasRunning && !state.running) {
+      loadPending();
+      loadListings();
+    }
+  }
+
+  $('ingest').addEventListener('click', async () => {
+    $('ingest').disabled = true;
+    try {
+      const res = await fetch('/api/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (res.status === 409) return pollIngest();  // a run is already going: show it
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        $('ingest-panel').hidden = false;
+        $('ingest-msg').textContent = data.error || 'Could not start the ingest.';
+        $('ingest-msg').className = 'error';
+        $('ingest').disabled = false;
+        return;
+      }
+    } catch {
+      $('ingest-panel').hidden = false;
+      $('ingest-msg').textContent = 'Could not reach the server to start the ingest.';
+      $('ingest-msg').className = 'error';
+      $('ingest').disabled = false;
+      return;
+    }
+    ingestRunning = true;
+    pollIngest();
+  });
+
   $('offset').value = defaultOffset();
   loadPending();
-  setInterval(loadPending, 30000);
+  loadListings();
+  pollIngest();
+  setInterval(() => { loadPending(); loadListings(); }, 30000);
 })();

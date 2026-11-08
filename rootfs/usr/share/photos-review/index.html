@@ -36,14 +36,39 @@
   #status.warn { color: #b45309; }
   #status.ok { color: #15803d; }
   .empty { color: #888; padding: 20px 0; }
+  .dirs { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); padding: 0 var(--gap); }
+  @media (max-width: 760px) { .dirs { grid-template-columns: 1fr; } }
+  .dirs h2 { font-size: 15px; margin: 0 0 6px; }
+  .dirs ul { margin: 0; padding-left: 18px; font-size: 13px; max-height: 200px; overflow: auto; }
+  #ingest-panel { padding: var(--gap) var(--gap) 0; }
+  #ingest-msg.ok { color: #15803d; }
+  #ingest-msg.error { color: #dc2626; }
+  #ingest-out { margin: 8px 0 0; padding: 8px; border-radius: 6px; background: #8881; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; max-height: 240px; overflow: auto; }
 </style>
 </head>
 <body>
 <header>
   <h1>Photo dates</h1>
+  <button type="button" id="ingest" title="Run photos-ingest now, as the hourly timer does">Ingest photos</button>
   <button type="button" id="select-all">Select all</button>
   <button type="button" id="select-none">Select none</button>
 </header>
+<section id="ingest-panel" hidden>
+  <div id="ingest-msg"></div>
+  <pre id="ingest-out" hidden></pre>
+</section>
+<section class="dirs" aria-label="Folders">
+  <div>
+    <h2>Inbox <span id="inbox-count" class="meta"></span></h2>
+    <ul id="inbox-files"></ul>
+    <div class="meta" id="inbox-more" hidden></div>
+  </div>
+  <div>
+    <h2>Outbox <span id="outbox-count" class="meta"></span></h2>
+    <ul id="outbox-files"></ul>
+    <div class="meta" id="outbox-more" hidden></div>
+  </div>
+</section>
 <main>
   <section>
     <div id="list"></div>
