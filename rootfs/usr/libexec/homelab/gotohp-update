@@ -33,7 +33,7 @@ die() {
 if [ -n "${GOTOHP_TAG:-}" ]; then
     tag="$GOTOHP_TAG"
 else
-    url="$(curl -fsSLI -m 30 -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
+    url="$(curl --retry 5 --retry-delay 10 -fsSLI -m 30 -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
         || die "could not look up the latest release"
     tag="${url##*/}"
 fi
@@ -48,9 +48,9 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-curl -fsSL -m 600 -o "$work/gotohp-cli" "$base/$tag/gotohp-cli_amd64" \
+curl --retry 5 --retry-delay 10 -fsSL -m 600 -o "$work/gotohp-cli" "$base/$tag/gotohp-cli_amd64" \
     || die "could not download gotohp-cli $tag"
-curl -fsSL -m 60 -o "$work/SHA256SUMS.txt" "$base/$tag/SHA256SUMS.txt" \
+curl --retry 5 --retry-delay 10 -fsSL -m 60 -o "$work/SHA256SUMS.txt" "$base/$tag/SHA256SUMS.txt" \
     || die "could not download the checksums for $tag"
 
 expected="$(awk '$2 == "gotohp-cli_amd64" || $2 == "*gotohp-cli_amd64" { print $1; exit }' "$work/SHA256SUMS.txt")"
