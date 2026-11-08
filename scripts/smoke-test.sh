@@ -53,6 +53,7 @@ check_units() {
         /etc/systemd/system/photos-review.service \
         /etc/systemd/system/homelab-photos-ingest.service \
         /etc/systemd/system/homelab-photos-ingest.timer \
+        /etc/systemd/system/homelab-photos-ingest.path \
         /etc/systemd/system/homelab-data-dirs.service \
         /etc/systemd/system/var-srv-data.mount \
         /etc/systemd/system/homelab-health.service \

@@ -271,21 +271,28 @@
     }
   }
 
-  // The ingest run: started by the button, polled until it finishes. ingestRunning
-  // remembers the last state seen, so the lists refresh once a run ends.
-  let ingestRunning = false;
+  // The page asks the server for a run, and a systemd unit does the work. The page then
+  // polls the state until the run is over. busyIngest remembers the last state seen, so
+  // the lists refresh once a run ends.
+  let busyIngest = false;
+  const when = (iso) => (iso || '').replace('T', ' ');
   function showIngest(state) {
-    if (!state.started) return;  // never run since the server started
+    const running = state.state === 'running';
+    const queued = Boolean(state.queued);
+    if (!running && !queued && !state.state) return;  // no run has happened yet
     $('ingest-panel').hidden = false;
-    $('ingest').disabled = state.running;
+    $('ingest').disabled = running || queued;
     const msg = $('ingest-msg');
-    if (state.running) {
-      msg.textContent = `Ingest running, started ${state.started.replace('T', ' ')}…`;
+    if (running) {
+      msg.textContent = `Ingest running, started ${when(state.started)}…`;
+      msg.className = '';
+    } else if (queued) {
+      msg.textContent = 'Ingest requested; it starts in a moment.';
       msg.className = '';
     } else {
       msg.textContent = state.ok
-        ? `Ingest succeeded at ${state.finished.replace('T', ' ')}.`
-        : `Ingest failed at ${state.finished.replace('T', ' ')}. See the output below.`;
+        ? `Ingest succeeded at ${when(state.finished)}.`
+        : `Ingest failed at ${when(state.finished)}. See the output below.`;
       msg.className = state.ok ? 'ok' : 'error';
     }
     $('ingest-out').textContent = state.output || '';
@@ -297,11 +304,11 @@
     if (!res || !res.ok) return;
     const state = await res.json().catch(() => null);
     if (!state) return;
-    const wasRunning = ingestRunning;
-    ingestRunning = state.running;
+    const wasBusy = busyIngest;
+    busyIngest = Boolean(state.queued) || state.state === 'running';
     showIngest(state);
-    if (state.running) setTimeout(pollIngest, 2000);
-    if (wasRunning && !state.running) {
+    if (busyIngest) setTimeout(pollIngest, 2000);
+    if (wasBusy && !busyIngest) {
       loadPending();
       loadListings();
     }
@@ -331,7 +338,7 @@
       $('ingest').disabled = false;
       return;
     }
-    ingestRunning = true;
+    busyIngest = true;
     pollIngest();
   });
 

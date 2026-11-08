@@ -31,9 +31,12 @@ INBOX = SCRATCH / "Inbox"
 OUTBOX = SCRATCH / "Outbox"
 REVIEW = SCRATCH / ".review"
 LOCK = SCRATCH / ".ingest.lock"
-# photos-ingest is installed next to this script, so the button runs the same file
-# the timer does. It is never taken from a request.
-INGEST = Path(__file__).with_name("photos-ingest")
+# The Ingest button asks for a run by creating INGEST_REQUEST. homelab-photos-ingest.path
+# starts the ingest service, which removes the file and writes INGEST_STATUS and INGEST_LOG.
+# This service only creates and reads them, so it never runs photos-ingest itself.
+INGEST_REQUEST = SCRATCH / ".ingest-request"
+INGEST_STATUS = SCRATCH / ".ingest-status"
+INGEST_LOG = SCRATCH / ".ingest-log"
 LIST_LIMIT = 1000
 STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review"))
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit.
@@ -292,37 +295,34 @@ def listing(folder):
     return {"files": files[:LIST_LIMIT], "total": len(files)}
 
 
-# One ingest run at a time, started from the page and run in a thread, so the request
-# returns at once and the page polls for the result. The command takes no arguments.
-_ingest_lock = threading.Lock()
-_ingest = {"running": False, "started": None, "finished": None, "ok": None, "output": ""}
+def read_tail(path, limit=4000):
+    """The last `limit` bytes of a file, or "" if it can't be read."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - limit))
+            return fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 def ingest_state():
-    with _ingest_lock:
-        return dict(_ingest)
-
-
-def _run_ingest():
+    """Whether a run is queued, the last run's status, and its output."""
     try:
-        proc = subprocess.run([str(INGEST)], stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=7200)
-        output, ok = proc.stdout + proc.stderr, proc.returncode == 0
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        output, ok = str(exc), False
-    with _ingest_lock:
-        _ingest.update(running=False, finished=dt.datetime.now().isoformat(timespec="seconds"),
-                       ok=ok, output=output[-4000:])
+        status = json.loads(INGEST_STATUS.read_text())
+    except (OSError, ValueError):
+        status = {}
+    if not isinstance(status, dict):
+        status = {}
+    return {"queued": INGEST_REQUEST.exists(), **status, "output": read_tail(INGEST_LOG)}
 
 
-def start_ingest():
-    """Start photos-ingest unless one is running. Returns False if one already is."""
-    with _ingest_lock:
-        if _ingest["running"]:
-            return False
-        _ingest.update(running=True, started=dt.datetime.now().isoformat(timespec="seconds"),
-                       finished=None, ok=None, output="")
-    threading.Thread(target=_run_ingest, daemon=True).start()
+def request_ingest():
+    """Ask for a run. Returns False if one is queued or running already."""
+    state = ingest_state()
+    if state["queued"] or state.get("state") == "running":
+        return False
+    INGEST_REQUEST.touch()
     return True
 
 
@@ -614,8 +614,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ingest":
             # The body is never read: the request can't pass arguments to photos-ingest.
-            if not start_ingest():
-                return self._json(HTTPStatus.CONFLICT, {"error": "an ingest is already running"})
+            try:
+                started = request_ingest()
+            except OSError:
+                return self._json(HTTPStatus.SERVICE_UNAVAILABLE,
+                                  {"error": "could not ask for an ingest; is the data disk mounted?"})
+            if not started:
+                return self._json(HTTPStatus.CONFLICT, {"error": "an ingest is already queued or running"})
             return self._json(HTTPStatus.ACCEPTED, ingest_state())
 
         try:

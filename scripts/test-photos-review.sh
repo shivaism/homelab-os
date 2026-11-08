@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the review page's serving rules: the page has no inline script, /app.js is served
+# Checks the review page's serving rules and its ingest requests: the page has no inline script, /app.js is served
 # with the script's exact contents, and other paths aren't served from the static folder.
 # Starts photos-review on a temporary folder. Needs python3 and curl.
 #
@@ -27,8 +27,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$work/Scratch/Inbox" "$work/Scratch/Outbox"
 echo "not a photo" > "$work/Scratch/Inbox/held.jpg"
 echo "not a photo" > "$work/Scratch/Outbox/copy.jpg"
-# PHOTOS_ROOT keeps the ingest the page starts away from the real archive.
-PHOTOS_ROOT="$work/Photos" PHOTOS_SCRATCH="$work/Scratch" PHOTOS_REVIEW_STATIC="$static" \
+PHOTOS_SCRATCH="$work/Scratch" PHOTOS_REVIEW_STATIC="$static" \
     PHOTOS_REVIEW_CACHE="$work/cache" PHOTOS_REVIEW_PORT="$port" PHOTOS_REVIEW_HOSTS="$host" \
     python3 "$repo/rootfs/usr/bin/photos-review" 2> "$work/log" &
 pid=$!
@@ -62,18 +61,28 @@ status="$(get /api/listing)"
 grep -q '"name": "held.jpg"' "$work/body" || fail "the listing misses the Inbox file"
 grep -q '"name": "copy.jpg"' "$work/body" || fail "the listing misses the Outbox file"
 
-# Ingest: only a JSON POST starts it, and a second start is refused while it runs.
+# Ingest: only a JSON POST asks for a run, a second request waits for the first, and the
+# run's state comes back from the status file that the ingest unit writes.
 status="$(get /api/ingest)"
-grep -q '"running": false' "$work/body" || fail "/api/ingest was not idle at start ($status)"
+grep -q '"queued": false' "$work/body" || fail "an ingest was queued at start ($status)"
 status="$(post /api/ingest text/plain)"
 [ "$status" = 415 ] || fail "a non-JSON ingest request was accepted ($status)"
 status="$(post /api/ingest application/json)"
-[ "$status" = 202 ] || fail "the ingest did not start ($status)"
-for _ in $(seq 1 150); do
-    get /api/ingest > /dev/null
-    grep -q '"running": false' "$work/body" && break
-    sleep 0.2
-done
-grep -q '"ok": true' "$work/body" || fail "the ingest did not finish OK: $(cat "$work/body")"
+[ "$status" = 202 ] || fail "the ingest was not requested ($status)"
+[ -f "$work/Scratch/.ingest-request" ] || fail "the request file was not written"
+status="$(post /api/ingest application/json)"
+[ "$status" = 409 ] || fail "a second request while one is queued was accepted ($status)"
+
+# The ingest unit's status script, run as systemd would run it. Its state shows on the page.
+status_script="$repo/rootfs/usr/libexec/homelab/photos-ingest-status"
+PHOTOS_SCRATCH="$work/Scratch" sh "$status_script" running
+get /api/ingest > /dev/null
+grep -q '"state": "running"' "$work/body" || fail "a running ingest was not shown"
+PHOTOS_SCRATCH="$work/Scratch" SERVICE_RESULT=success sh "$status_script"
+get /api/ingest > /dev/null
+grep -q '"ok": true' "$work/body" || fail "a successful ingest was not shown as OK"
+PHOTOS_SCRATCH="$work/Scratch" SERVICE_RESULT=exit-code sh "$status_script"
+get /api/ingest > /dev/null
+grep -q '"ok": false' "$work/body" || fail "a failed ingest was not shown as failed"
 
 echo "photos-review serving: PASS"

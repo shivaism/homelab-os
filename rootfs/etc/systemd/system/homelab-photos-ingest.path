@@ -1,0 +1,12 @@
+[Unit]
+Description=Start photo ingest when the review page asks for it
+RequiresMountsFor=/var/srv/data
+
+[Path]
+# The review page's Ingest button creates this file. The service removes it when it starts,
+# so one request starts one run.
+PathExists=/var/srv/data/Scratch/Photos/.ingest-request
+Unit=homelab-photos-ingest.service
+
+[Install]
+WantedBy=multi-user.target
