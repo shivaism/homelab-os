@@ -62,12 +62,12 @@ RUN dnf install -y \
 # The checksum guards against a corrupt or partial download, not a compromised release: the
 # release has no signature to check. The weekly build picks up new releases.
 RUN set -eux; \
-    tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
+    tag="$(curl --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
     tag="${tag##*/}"; \
     ver="${tag#v}"; \
     base="https://github.com/henrygd/beszel/releases/download/${tag}"; \
-    curl -fsSL -o /tmp/beszel-checksums.txt "${base}/beszel_${ver}_checksums.txt"; \
-    curl -fsSL -o /tmp/beszel-agent.tar.gz "${base}/beszel-agent_linux_amd64.tar.gz"; \
+    curl --retry 5 --retry-delay 10 -fsSL -o /tmp/beszel-checksums.txt "${base}/beszel_${ver}_checksums.txt"; \
+    curl --retry 5 --retry-delay 10 -fsSL -o /tmp/beszel-agent.tar.gz "${base}/beszel-agent_linux_amd64.tar.gz"; \
     grep 'beszel-agent_linux_amd64.tar.gz$' /tmp/beszel-checksums.txt \
         | sed 's#beszel-agent_linux_amd64.tar.gz$#/tmp/beszel-agent.tar.gz#' | sha256sum -c -; \
     tar -xzf /tmp/beszel-agent.tar.gz -C /usr/bin beszel-agent; \
