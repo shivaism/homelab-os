@@ -19,7 +19,9 @@ you run a command, and never copy them into this repo.
   forwards only what the firewall rules allow.
 - VLANs: main client, homelab (the server), IoT, guest, and the access point's management
   network. The VLAN IDs and subnets are in the private values file.
-- Remote access is WireGuard, terminated on the Oracle VM, not on the router. Clients connect to
+- Remote access is WireGuard, terminated on the Oracle VM, not on the router. The router's peer
+  for the VM has `route_allowed_ips` set, so the router creates the route back to the client subnet.
+  Without it, replies to clients are lost. Clients connect to
   the VM, which forwards their traffic over a WireGuard tunnel to the router. The router's `vpn`
   interface is that tunnel. Clients keep their own source address, so the server's allow-list
   sees the client subnet `<vpn-client-subnet>`. The router accepts only HTTPS to the server and DNS
@@ -36,7 +38,7 @@ you run a command, and never copy them into this repo.
 |---|---|---|
 | `*.shiva.co` | The router, for every client | The server (`<server-address>`) |
 | `gateway.shiva.co` | The router, forwarded upstream | `<home-wan-address>`, kept current by DDNS |
-| `vpn.shiva.co` | The router, forwarded upstream (CNAME to `gateway`) | `<home-wan-address>` |
+| `vpn.shiva.co` | Cloudflare: CNAME to `oracle.shiva.co`, which is an A record for the Oracle VM. The router forwards it upstream | `<oracle-address>` |
 | Any other public name | Cloudflare, through the router's upstream | Whatever the Cloudflare zone says |
 
 Internal names get no public records. Cloudflare has no `*.shiva.co` wildcard, so a name
@@ -97,7 +99,7 @@ dig +short vault.shiva.co
 dig +short vpn.shiva.co
 ```
 
-Expected: the server's address, then the home connection's public address.
+Expected: the server's address, then the Oracle VM's address.
 
 On the router (OpenWrt has `nslookup`, not `dig`):
 
