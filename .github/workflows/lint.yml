@@ -34,12 +34,12 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q shellcheck libimage-exiftool-perl
-          tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/rhysd/actionlint/releases/latest)"
+          tag="$(curl --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/rhysd/actionlint/releases/latest)"
           tag="${tag##*/}"
           ver="${tag#v}"
           base="https://github.com/rhysd/actionlint/releases/download/${tag}"
-          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "$base/actionlint_${ver}_linux_amd64.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/actionlint_checksums.txt" "$base/actionlint_${ver}_checksums.txt"
+          curl --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "$base/actionlint_${ver}_linux_amd64.tar.gz"
+          curl --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint_checksums.txt" "$base/actionlint_${ver}_checksums.txt"
           (cd "$RUNNER_TEMP" && grep "actionlint_${ver}_linux_amd64.tar.gz\$" actionlint_checksums.txt \
             | sed "s#actionlint_${ver}_linux_amd64.tar.gz\$#actionlint.tar.gz#" | sha256sum -c -)
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
