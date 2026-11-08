@@ -252,7 +252,99 @@
     }
   }
 
+  // Folder listings: Inbox and Outbox, as the server sees them.
+  async function loadListings() {
+    const res = await fetch('/api/listing');
+    if (!res.ok) return;  // keep the last listing on screen
+    const data = await res.json().catch(() => null);
+    if (!data) return;
+    for (const key of ['inbox', 'outbox']) {
+      const { files, total } = data[key];
+      $(`${key}-count`).textContent = `(${total})`;
+      $(`${key}-files`).replaceChildren(...files.map((f) => {
+        const li = document.createElement('li');
+        li.textContent = `${f.name} · ${formatSize(f.size)} · ${f.modified.replace('T', ' ')}`;
+        return li;
+      }));
+      $(`${key}-more`).hidden = total <= files.length;
+      $(`${key}-more`).textContent = `Showing ${files.length} of ${total}.`;
+    }
+  }
+
+  // The page asks the server for a run, and a systemd unit does the work. The page then
+  // polls the state until the run is over. busyIngest remembers the last state seen, so
+  // the lists refresh once a run ends.
+  let busyIngest = false;
+  const when = (iso) => (iso || '').replace('T', ' ');
+  function showIngest(state) {
+    const running = state.state === 'running';
+    const queued = Boolean(state.queued);
+    if (!running && !queued && !state.state) return;  // no run has happened yet
+    $('ingest-panel').hidden = false;
+    $('ingest').disabled = running || queued;
+    const msg = $('ingest-msg');
+    if (running) {
+      msg.textContent = `Ingest running, started ${when(state.started)}…`;
+      msg.className = '';
+    } else if (queued) {
+      msg.textContent = 'Ingest requested; it starts in a moment.';
+      msg.className = '';
+    } else {
+      msg.textContent = state.ok
+        ? `Ingest succeeded at ${when(state.finished)}.`
+        : `Ingest failed at ${when(state.finished)}. See the output below.`;
+      msg.className = state.ok ? 'ok' : 'error';
+    }
+    $('ingest-out').textContent = state.output || '';
+    $('ingest-out').hidden = !state.output;
+  }
+
+  async function pollIngest() {
+    const res = await fetch('/api/ingest').catch(() => null);
+    if (!res || !res.ok) return;
+    const state = await res.json().catch(() => null);
+    if (!state) return;
+    const wasBusy = busyIngest;
+    busyIngest = Boolean(state.queued) || state.state === 'running';
+    showIngest(state);
+    if (busyIngest) setTimeout(pollIngest, 2000);
+    if (wasBusy && !busyIngest) {
+      loadPending();
+      loadListings();
+    }
+  }
+
+  $('ingest').addEventListener('click', async () => {
+    $('ingest').disabled = true;
+    try {
+      const res = await fetch('/api/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (res.status === 409) return pollIngest();  // a run is already going: show it
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        $('ingest-panel').hidden = false;
+        $('ingest-msg').textContent = data.error || 'Could not start the ingest.';
+        $('ingest-msg').className = 'error';
+        $('ingest').disabled = false;
+        return;
+      }
+    } catch {
+      $('ingest-panel').hidden = false;
+      $('ingest-msg').textContent = 'Could not reach the server to start the ingest.';
+      $('ingest-msg').className = 'error';
+      $('ingest').disabled = false;
+      return;
+    }
+    busyIngest = true;
+    pollIngest();
+  });
+
   $('offset').value = defaultOffset();
   loadPending();
-  setInterval(loadPending, 30000);
+  loadListings();
+  pollIngest();
+  setInterval(() => { loadPending(); loadListings(); }, 30000);
 })();

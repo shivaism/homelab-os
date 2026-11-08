@@ -456,6 +456,9 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
    and any other file without a camera date. For each one, set the date, time and
    time zone offset, and optionally pin a location on the map. Save it. Camera
    originals aren't listed, since they already have their dates.
+   The page also lists the files in `Inbox` and `Outbox`. Its **Ingest photos** button starts
+   the same `photos-ingest` run as the timer, through `homelab-photos-ingest.path`, and shows
+   whether it succeeded and its output.
 3. **Ingest on the server.** `homelab-photos-ingest.timer` runs it every hour. To run it by hand, use `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do. Before the first run, index the existing archive: `sudo photos-index --dry-run`, then `sudo photos-index`. Without the index, a phone upload of a photo already in the archive is filed a second time.
    It switches to the `photos` user straight away, so it never parses files as root.
 4. **Pull the batch onto the Pixel XL.** Turn it on and charge it. Run its

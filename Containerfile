@@ -123,6 +123,7 @@ RUN systemctl enable \
         homelab-caddy-creds.service \
         photos-review.service \
         homelab-photos-ingest.timer \
+        homelab-photos-ingest.path \
         homelab-gotohp-update.timer \
         homelab-gotohp-upload.timer \
         homelab-health.timer \
