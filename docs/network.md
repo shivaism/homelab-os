@@ -19,9 +19,13 @@ you run a command, and never copy them into this repo.
   forwards only what the firewall rules allow.
 - VLANs: main client, homelab (the server), IoT, guest, and the access point's management
   network. The VLAN IDs and subnets are in the private values file.
-- The VPN (AmneziaWG) terminates on the router, and has its own subnet, with the router as
-  its gateway. VPN clients may use the router for DNS and reach its admin page on the
-  router's firewall rules, and nothing else on it.
+- Remote access is WireGuard, terminated on the Oracle VM, not on the router. The router's peer
+  for the VM has `route_allowed_ips` set, so the router creates the route back to the client subnet.
+  Without it, replies to clients are lost. Clients connect to
+  the VM, which forwards their traffic over a WireGuard tunnel to the router. The router's `vpn`
+  interface is that tunnel. Clients keep their own source address, so the server's allow-list
+  sees the client subnet `<vpn-client-subnet>`. The router accepts only HTTPS to the server and DNS
+  from that subnet, and the VM forwards only the same. The network-values file has the addresses.
 - The Wi-Fi access point sits on a trunk port that doesn't carry the homelab VLAN. The server
   reaches the access point by its management address, through the router. The route is the
   router's, so DNS doesn't affect it.
@@ -34,7 +38,7 @@ you run a command, and never copy them into this repo.
 |---|---|---|
 | `*.shiva.co` | The router, for every client | The server (`<server-address>`) |
 | `gateway.shiva.co` | The router, forwarded upstream | `<home-wan-address>`, kept current by DDNS |
-| `vpn.shiva.co` | The router, forwarded upstream (CNAME to `gateway`) | `<home-wan-address>` |
+| `vpn.shiva.co` | Cloudflare: CNAME to `oracle.shiva.co`, which is an A record for the Oracle VM. The router forwards it upstream | `<oracle-address>` |
 | Any other public name | Cloudflare, through the router's upstream | Whatever the Cloudflare zone says |
 
 Internal names get no public records. Cloudflare has no `*.shiva.co` wildcard, so a name
@@ -79,8 +83,10 @@ Unknown names aren't served. Caddy reads the router and access point addresses f
 
 ## Access rules
 
-- Internal sites accept requests from the home networks and the VPN only. The allow-list is in
-  the host file `/var/lib/homelab/config/caddy-allowed.caddyfile`.
+- Internal sites accept requests from the home networks and the VPN client subnet only. The
+  allow-list is in the host file `/var/lib/homelab/config/caddy-allowed.caddyfile`. It lists the main client
+  VLAN, the VPN client subnet, and the server, router and access point addresses, which
+  Beszel's agents use to reach the hub.
 - The router forwards no internal names to the internet, and internal names have no public
   records, so the sites aren't reachable from outside.
 
@@ -93,7 +99,7 @@ dig +short vault.shiva.co
 dig +short vpn.shiva.co
 ```
 
-Expected: the server's address, then the home connection's public address.
+Expected: the server's address, then the Oracle VM's address.
 
 On the router (OpenWrt has `nslookup`, not `dig`):
 
@@ -142,5 +148,5 @@ environment file where the router and AP addresses are set. Update the private v
 ## Known limits
 
 - Clients that cached an old answer keep it until their cache expires.
-- VPN clients can use the router for DNS, since the firewall allows it. Whether the VPN
-  profile actually sets the router as their DNS server hasn't been checked.
+- VPN clients get the router as their DNS server, and the router's firewall allows DNS from the
+  VPN zone. Check that each client profile sets it.
