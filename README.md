@@ -685,10 +685,30 @@ against them before relying on the copy:
 sudo sha256sum /var/lib/systemd/credential.secret    # on the server; note the hash
 ```
 
-The file is root-only, so copy it off the server from a sudo session, upload the
-attachment, then shred the copy. To restore by hand, install the downloaded
-attachment at the default path and let the boot-time `homelab-creds-sync` unit
-make the `secrets/` copy:
+The file is root-only, so stage a readable copy on the server, fetch it, and
+delete both copies once the upload verifies:
+
+```bash
+# on the server
+sudo cp /var/lib/systemd/credential.secret /tmp/
+sudo chown shiva:shiva /tmp/credential.secret && sudo chmod 600 /tmp/credential.secret
+```
+
+```bash
+# on the Mac
+scp homelab:/tmp/credential.secret .
+shasum -a 256 credential.secret          # must match the hash in the item's notes
+# upload the file as an attachment on the item in the web vault, then delete the copy:
+rm ./credential.secret
+```
+
+```bash
+# on the server, once the attachment is in the vault
+sudo shred -u /tmp/credential.secret
+```
+
+To restore by hand, install the downloaded attachment at the default path and let
+the boot-time `homelab-creds-sync` unit make the `secrets/` copy:
 
 ```bash
 sudo install -m 400 ./credential.secret /var/lib/systemd/credential.secret
