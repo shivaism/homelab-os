@@ -132,7 +132,7 @@ grep -q "matches the baseline" "$work/log" || fail "a matching state was not rep
 if grep -q "notify" "$CALLS"; then
     fail "a matching state sent an alert"
 fi
-[ ! -e "$work/backups/drift-router.diff" ] || fail "a matching state left a diff behind"
+[ ! -e "$work/state/drift-router.diff" ] || fail "a matching state left a diff behind"
 
 # 3. The device changes (a new firewall rule): check alerts and saves the diff.
 cat >> "$device/etc/config/system" <<'CONF'
@@ -143,8 +143,8 @@ CONF
 take_snapshot
 run_mode check
 grep -q "notify high Router drift: router" "$CALLS" || fail "drift did not alert"
-[ -f "$work/backups/drift-router.diff" ] || fail "drift did not save the diff"
-grep -q "new-allow" "$work/backups/drift-router.diff" || fail "the diff does not show the change"
+[ -f "$work/state/drift-router.diff" ] || fail "drift did not save the diff"
+grep -q "new-allow" "$work/state/drift-router.diff" || fail "the diff does not show the change"
 
 # 4. The device matches again: the alert clears, quietly noted.
 cat > "$device/etc/config/system" <<'CONF'
@@ -158,7 +158,7 @@ CONF
 take_snapshot
 run_mode check
 grep -q "notify low Router drift resolved" "$CALLS" || fail "resolved drift was not reported"
-[ ! -e "$work/backups/drift-router.diff" ] || fail "the resolved diff file was left behind"
+[ ! -e "$work/state/drift-router.diff" ] || fail "the resolved diff file was left behind"
 
 # 5. A failed fetch falls back to the cached baseline and still compares.
 cat >> "$device/etc/config/system" <<'CONF'

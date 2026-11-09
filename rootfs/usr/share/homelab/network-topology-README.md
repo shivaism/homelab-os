@@ -40,7 +40,7 @@ is the source of truth: the routers are expected to match it.
 
 ## Accepting drift
 
-1. Read the diff the alert points at (`/var/lib/homelab/backups/routers/drift-<device>.diff`).
+1. Read the diff the alert points at (`/var/lib/homelab/config/routers/drift-<device>.diff`).
 2. If the change was deliberate — or you decide to keep it — update the files
    under `baseline/<device>/` here and commit. The easiest way to see exactly what
    changed, already redacted: run `sudo /usr/libexec/homelab/router-drift init` on

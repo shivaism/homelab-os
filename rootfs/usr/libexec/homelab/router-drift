@@ -146,7 +146,9 @@ compare_device() {
     done
 }
 
-status_file() { printf '%s/drift-%s.diff' "$backups" "$1"; }
+# The diff is an alert artifact, not a backup: it lives with the baselines and
+# candidates under config/routers, not with the nightly snapshots.
+status_file() { printf '%s/drift-%s.diff' "$base" "$1"; }
 
 # check: the nightly comparison.
 check() {
