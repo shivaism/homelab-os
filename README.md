@@ -313,12 +313,6 @@ the newest 7 are kept locally, and restic covers the rest. The archives hold the
 the keys and the Wi-Fi and VPN secrets, so they stay encrypted in the restic repository.
 The image rebuild script, which turns a snapshot into a flashable image, is not written yet.
 
-Setup, once: root needs an SSH config alias per device and the key the devices accept.
-Put the private key in `/var/lib/homelab/secrets/router_ed25519`, link it into
-`/root/.ssh/`, and give `/root/.ssh/config` an alias for each device (`router`, `wifi`)
-naming its address, user and `IdentityFile`, with `BatchMode yes` and
-`StrictHostKeyChecking accept-new` for the first connection. Until that's done, the
-01:45 job fails every night — that's the alert telling you the setup is missing.
 
 - **Restore** is one step on a reflashed router: copy the archive back, then run
   `sysupgrade -r`. The archive holds the config and the secrets, so nothing needs
@@ -431,7 +425,7 @@ Container images and the rclone bisync cache aren't backed up. The photo library
 isn't in restic either. It's protected by the Pixel XL's Google Photos backups and
 by the library itself, as described under [Photos](#photos).
 
-### Photos
+## Photos
 
 The phone is the only camera, and the Pixel XL is the Google Photos backup. It's
 signed in to both Google accounts, and a batch goes to each account in turn. The
@@ -582,7 +576,61 @@ with `Photos/YYYY/MM/` by file name, date and size. Copy anything missing into
 place: from the export into `Photos/YYYY/MM/`, or from there into `Scratch/Photos/Outbox/` if
 the Pixel XL needs it.
 
-### Recovery
+### Google Photos upload (gotohp)
+
+[gotohp-cli](https://github.com/xob0t/gotohp), an unofficial Google Photos client, uploads the
+photo archive (`/var/srv/data/Photos`, recursively) once a week. It skips files the account
+already has, so each run only adds what's new. The first run uploads everything, which can
+take a long time.
+
+- **Image.** The image ships gotohp-cli at `/usr/bin/gotohp-cli`, downloaded from the latest
+  release at build time and checked against the release's `SHA256SUMS.txt`.
+- **Updates.** `homelab-gotohp-update.timer` checks weekly, on Tuesday at 05:00, half an hour
+  before the upload. A newer release is installed into `/var/lib/gotohp/bin/`, which the upload job prefers. The check is against the release's
+  checksums only. The release has no signature, so a compromised release would pass. Each
+  update sends a low-priority ntfy alert.
+- **Uploads.** `homelab-gotohp-upload.timer` runs `gotohp-upload` as the `gotohp` user, which
+  can read the archive through the `photos` group. A failed run sends a high-priority alert.
+- **Credentials.** They're encrypted with the host key, in
+  `/var/lib/homelab/secrets/gotohp.config.cred`, the same way as the restic and rclone secrets.
+  systemd decrypts them into RAM for each run. The CLI runs from a RAM copy, which is removed
+  when the run ends. Restic backs the encrypted file up.
+
+**Set up the credentials (once).** The image holds no credentials, so the upload job skips
+until they exist. Do this on the server, with a sign-in done on another machine.
+
+1. Get the `oauth_token` cookie from Google's Embedded Setup sign-in page, as described in the
+   [gotohp README](https://github.com/xob0t/gotohp#sign-in). Do this on a machine with a browser.
+2. Save only the cookie value in a file on the server, readable by you alone. Then build the
+   CLI config in RAM (`/dev/shm`), encrypt it, and remove the plaintext:
+
+   ```bash
+   chmod 600 ~/gotohp-token.txt
+   sudo /usr/bin/gotohp-cli --config /dev/shm/gotohp.config creds add - < ~/gotohp-token.txt
+   sudo /usr/bin/gotohp-cli --config /dev/shm/gotohp.config creds set you@example.com
+   sudo systemd-creds encrypt --with-key=host --name=gotohp.config \
+       /dev/shm/gotohp.config /var/lib/homelab/secrets/gotohp.config.cred
+   sudo shred -u /dev/shm/gotohp.config ~/gotohp-token.txt
+   ```
+
+   Replace `you@example.com` with the account's address.
+3. Start one upload to check it, and follow the log:
+
+   ```bash
+   sudo systemctl start homelab-gotohp-upload.service
+   journalctl -u homelab-gotohp-upload.service -f
+   ```
+
+**Notes.**
+
+- To change the credentials, repeat step 2 and then run the upload to check them.
+- If the archive isn't readable by the `photos` group, the upload fails with a permission error.
+  Check with `ls -ld /var/srv/data/Photos`.
+- To upload a different folder, change `source_dir` in `rootfs/usr/libexec/homelab/gotohp-upload`
+  and rebuild the image.
+- To check for an update now: `sudo systemctl start homelab-gotohp-update.service`.
+
+## Recovery
 
 Keep these on paper, in a safe, away from the server:
 
@@ -608,38 +656,6 @@ still on the phone or in Google Photos on the Pixel XL is also a source.
 Test a restore into a scratch directory every few months, including
 `credential.secret` and one database.
 
-### Router drift detection
-
-The routers' configuration is committed, redacted, in the private
-[`network-topology`](https://github.com/shivaism/network-topology) repo, and a
-nightly check verifies that the devices still match it. `router-drift` runs at
-02:30, after the router backup: it redacts secret-bearing options (keys,
-passphrases, passwords, tokens) out of the night's snapshot, compares the rest
-with the committed baseline, and alerts through `homelab-notify` when they
-diverge, with the diff saved at `/var/lib/homelab/backups/routers/drift-<device>.diff`.
-When the devices match the baseline again, a low-priority notice says so.
-
-The baseline is the source of truth, so deliberate changes are made *in the
-repo*: after a deliberate change on a device, run `sudo /usr/libexec/homelab/router-drift
-init`, review the redacted candidates it writes under
-`/var/lib/homelab/config/router-baseline/candidates/`, commit them to the repo,
-and the next night's check is quiet again. An undocumented change alerts every
-night until you either revert it or commit it.
-
-Secrets never leave the devices except into the restic-encrypted backups: the
-committed baseline holds `_redacted_` in their place, and `router-drift seed`
-refuses to push anything that still holds one. The first baseline is seeded
-once, from the server:
-
-```bash
-sudo /usr/libexec/homelab/router-drift init
-# review the candidates under /var/lib/homelab/config/router-baseline/candidates/
-sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred \
-  /usr/libexec/homelab/router-drift seed
-```
-
-`seed` makes the repo's first commit (an empty repository can't be written any
-other way from this network) and refuses to run again once the repo has commits.
 
 ## Monitoring and alerts
 
@@ -725,6 +741,39 @@ have the backup job run `backup-succeeded <name>` after it succeeds.
 
 The status summary is in `/var/lib/homelab-health/status.txt`. Monitoring is never a
 greenboot check, so an alert can't roll the OS back.
+
+### Router drift detection
+
+The routers' configuration is committed, redacted, in the private
+[`network-topology`](https://github.com/shivaism/network-topology) repo, and a
+nightly check verifies that the devices still match it. `router-drift` runs at
+02:30, after the router backup: it redacts secret-bearing options (keys,
+passphrases, passwords, tokens) out of the night's snapshot, compares the rest
+with the committed baseline, and alerts through `homelab-notify` when they
+diverge, with the diff saved at `/var/lib/homelab/backups/routers/drift-<device>.diff`.
+When the devices match the baseline again, a low-priority notice says so.
+
+The baseline is the source of truth, so deliberate changes are made *in the
+repo*: after a deliberate change on a device, run `sudo /usr/libexec/homelab/router-drift
+init`, review the redacted candidates it writes under
+`/var/lib/homelab/config/router-baseline/candidates/`, commit them to the repo,
+and the next night's check is quiet again. An undocumented change alerts every
+night until you either revert it or commit it.
+
+Secrets never leave the devices except into the restic-encrypted backups: the
+committed baseline holds `_redacted_` in their place, and `router-drift seed`
+refuses to push anything that still holds one. The first baseline is seeded
+once, from the server:
+
+```bash
+sudo /usr/libexec/homelab/router-drift init
+# review the candidates under /var/lib/homelab/config/router-baseline/candidates/
+sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred \
+  /usr/libexec/homelab/router-drift seed
+```
+
+`seed` makes the repo's first commit (an empty repository can't be written any
+other way from this network) and refuses to run again once the repo has commits.
 
 ### Drive health
 
@@ -935,6 +984,54 @@ and `allowusers shiva agent`.
 
 Test a new login from a second terminal first. Mistakes in this file can lock
 you out. Keep the Fedora live USB for recovery.
+
+### Router key
+
+The server logs in to the two OpenWrt devices with its own key, `homelab-router`. It's
+used for backups and manual access, and nothing else.
+
+- **Where it lives.** The private key is `/var/lib/homelab/secrets/router_ed25519`,
+  owned by root with mode `600`. It has no passphrase, since it's a service key, like the
+  automation key. Like the other secrets, it's covered by the restic backup.
+- **Where it's accepted.** The public key is on the router (`<router-address>`) and the access
+  point (`<ap-address>`), in `/etc/dropbear/authorized_keys`. Both devices run OpenWrt, so
+  the key is added through **System → Administration → SSH-Keys** in LuCI, or as a plain
+  line in that file. Don't add a `from=` option: dropbear rejects it, and the line is then
+  ignored. Password logins should be off on both devices.
+- **Set up, once.** Root needs an SSH config alias per device and the key the
+  devices accept. Put the private key in `/var/lib/homelab/secrets/router_ed25519`,
+  link it into `/root/.ssh/`, and give `/root/.ssh/config` an alias for each device
+  (`router`, `wifi`) naming its address, user and `IdentityFile`, with `BatchMode yes`
+  and `StrictHostKeyChecking accept-new` for the first connection. Until that's done,
+  the 01:45 job fails every night — that's the alert telling you the setup is missing.
+- **Manual access.** Root's SSH config on the server defines the `router` and `wifi`
+    aliases, with the key. Use `sudo ssh router`, or `sudo ssh wifi`. The `sudo` is needed
+  because the key is root-owned.
+- **Test it.**
+  ```bash
+  sudo ssh -i /var/lib/homelab/secrets/router_ed25519 -o IdentitiesOnly=yes -o PasswordAuthentication=no root@<router-address> true && echo "server key login ok"
+  ```
+- **Revoke it.** Delete its line from `/etc/dropbear/authorized_keys` on both devices,
+  and delete the private key from the server. If the key may be compromised, do this
+  first, before anything else.
+
+### Automation account
+
+The `agent` account is for read-only checks, so an automation tool can inspect the
+server without your admin login. It isn't in `wheel`, has no password, and logs in
+with its own key only. The key's entry in `authorized_keys` is restricted: no port
+forwarding and no terminal.
+
+Its sudo rights are listed in `rootfs/etc/sudoers.d/agent`. They cover service status,
+journal reads, `bootc status`, and SMART reads. They don't allow service restarts,
+SMART tests, or package or config changes. Journal reads go through
+`/usr/libexec/homelab/agent-journal`, which accepts only `-u <unit>` and `-b`, because sudo
+can't limit a command's extra options on its own. The SMART rules name the device patterns
+exactly, so a trailing option like `-t short` doesn't match. If a check needs another
+device or command form, add it to the sudoers file by name, not with a trailing `*`.
+
+To revoke it, remove its line from `rootfs/usr/share/homelab/ssh/authorized_keys/agent`
+and from `AllowUsers` in the SSH config, then upgrade the server.
 
 ## Maintenance
 
@@ -1161,7 +1258,7 @@ can read the notifications.
 that fails only at start-up, or a change in behaviour, isn't caught. Greenboot
 covers the services it requires, and the rollback covers the rest.
 
-#### Weekly rebuild
+### Weekly rebuild
 
 CI rebuilds the image every Thursday at 02:00 KST (Wednesday 17:00 UTC). This
 picks up Fedora package fixes even when nothing in the repo has changed.
@@ -1191,7 +1288,7 @@ it to the exclusions. The server applies new images in its weekly upgrade (see
 **Documentation changes don't build.** Pushes and pull requests that only change
 Markdown files skip CI, since they can't change the image.
 
-#### Server OS upgrade
+### Server OS upgrade
 
 Once a change is merged and `:stable` is published, the server picks it up in
 its next weekly upgrade. To apply it sooner, run `homelab-upgrade` (see
@@ -1301,76 +1398,6 @@ step in the CI log for that build.
 
 **If the policy blocks an upgrade.** The server stays on its current image, so
 nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade again.
-
-### Automation account
-
-The `agent` account is for read-only checks, so an automation tool can inspect the
-server without your admin login. It isn't in `wheel`, has no password, and logs in
-with its own key only. The key's entry in `authorized_keys` is restricted: no port
-forwarding and no terminal.
-
-Its sudo rights are listed in `rootfs/etc/sudoers.d/agent`. They cover service status,
-journal reads, `bootc status`, and SMART reads. They don't allow service restarts,
-SMART tests, or package or config changes. Journal reads go through
-`/usr/libexec/homelab/agent-journal`, which accepts only `-u <unit>` and `-b`, because sudo
-can't limit a command's extra options on its own. The SMART rules name the device patterns
-exactly, so a trailing option like `-t short` doesn't match. If a check needs another
-device or command form, add it to the sudoers file by name, not with a trailing `*`.
-
-To revoke it, remove its line from `rootfs/usr/share/homelab/ssh/authorized_keys/agent`
-and from `AllowUsers` in the SSH config, then upgrade the server.
-
-### Router key
-
-The server logs in to the two OpenWrt devices with its own key, `homelab-router`. It's
-used for backups and manual access, and nothing else.
-
-- **Where it lives.** The private key is `/var/lib/homelab/secrets/router_ed25519`,
-  owned by root with mode `600`. It has no passphrase, since it's a service key, like the
-  automation key. Like the other secrets, it's covered by the restic backup.
-- **Where it's accepted.** The public key is on the router (`<router-address>`) and the access
-  point (`<ap-address>`), in `/etc/dropbear/authorized_keys`. Both devices run OpenWrt, so
-  the key is added through **System → Administration → SSH-Keys** in LuCI, or as a plain
-  line in that file. Don't add a `from=` option: dropbear rejects it, and the line is then
-  ignored. Password logins should be off on both devices.
-- **Manual access.** Root's SSH config on the server defines the `router` and `wifi`
-    aliases, with the key. Use `sudo ssh router`, or `sudo ssh wifi`. The `sudo` is needed
-  because the key is root-owned.
-- **Test it.**
-  ```bash
-  sudo ssh -i /var/lib/homelab/secrets/router_ed25519 -o IdentitiesOnly=yes -o PasswordAuthentication=no root@<router-address> true && echo "server key login ok"
-  ```
-- **Revoke it.** Delete its line from `/etc/dropbear/authorized_keys` on both devices,
-  and delete the private key from the server. If the key may be compromised, do this
-  first, before anything else.
-
-### Vaultwarden
-
-Vaultwarden runs as a rootless container, as the `vaultwarden` user, and Caddy serves
-it at `vault.shiva.co` on the home network and the VPN. Its database and attachments
-are in `/var/srv/data/Apps/vaultwarden`.
-
-**Creating your account.** Signups are on until the vault has its first account, then
-off after the next restart. So:
-
-1. Restart the service after the upgrade, if it isn't already running:
-   `sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`.
-2. Open `https://vault.shiva.co`, and create your account with `<your-email>`.
-3. Turn on two-factor authentication straight away, with a passkey or an
-   authenticator app.
-4. Restart the service once more, so signups turn off:
-   `sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`.
-
-The admin page is off, since there's no admin token. Use the normal web vault to manage
-the account.
-
-Once the first account exists, the registration endpoint refuses new accounts, even
-if the create-account form still loads in the browser. Check the setting on the server
-with `cat /run/user/902/vaultwarden-signups.env`, which should show `SIGNUPS_ALLOWED=false`.
-
-**Backups.** A nightly dump at 01:30 KST writes a consistent copy of the database to
-`Apps/vaultwarden/dumps/db.sqlite3`. See [Backups](#backups). The live database
-isn't the backup.
 
 ## Services
 
@@ -1671,6 +1698,34 @@ The Caddy image includes the Cloudflare DNS plugin, and the decrypted token is m
 the container. Both are required: the Let's Encrypt DNS challenge for the `shiva.co`
 certificates goes through Cloudflare, so removing either stops issuance and renewal.
 
+### Vaultwarden
+
+Vaultwarden runs as a rootless container, as the `vaultwarden` user, and Caddy serves
+it at `vault.shiva.co` on the home network and the VPN. Its database and attachments
+are in `/var/srv/data/Apps/vaultwarden`.
+
+**Creating your account.** Signups are on until the vault has its first account, then
+off after the next restart. So:
+
+1. Restart the service after the upgrade, if it isn't already running:
+   `sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`.
+2. Open `https://vault.shiva.co`, and create your account with `<your-email>`.
+3. Turn on two-factor authentication straight away, with a passkey or an
+   authenticator app.
+4. Restart the service once more, so signups turn off:
+   `sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`.
+
+The admin page is off, since there's no admin token. Use the normal web vault to manage
+the account.
+
+Once the first account exists, the registration endpoint refuses new accounts, even
+if the create-account form still loads in the browser. Check the setting on the server
+with `cat /run/user/902/vaultwarden-signups.env`, which should show `SIGNUPS_ALLOWED=false`.
+
+**Backups.** A nightly dump at 01:30 KST writes a consistent copy of the database to
+`Apps/vaultwarden/dumps/db.sqlite3`. See [Backups](#backups). The live database
+isn't the backup.
+
 ### GitHub project export
 
 Coding projects live on GitHub. The server keeps a readable copy of each one in
@@ -1750,59 +1805,6 @@ carries a small `.export` file naming the repo and the commit it came from.
    ls /var/srv/data/Documents/Projects/*
    ```
 
-### Google Photos upload (gotohp)
-
-[gotohp-cli](https://github.com/xob0t/gotohp), an unofficial Google Photos client, uploads the
-photo archive (`/var/srv/data/Photos`, recursively) once a week. It skips files the account
-already has, so each run only adds what's new. The first run uploads everything, which can
-take a long time.
-
-- **Image.** The image ships gotohp-cli at `/usr/bin/gotohp-cli`, downloaded from the latest
-  release at build time and checked against the release's `SHA256SUMS.txt`.
-- **Updates.** `homelab-gotohp-update.timer` checks weekly, on Tuesday at 05:00, half an hour
-  before the upload. A newer release is installed into `/var/lib/gotohp/bin/`, which the upload job prefers. The check is against the release's
-  checksums only. The release has no signature, so a compromised release would pass. Each
-  update sends a low-priority ntfy alert.
-- **Uploads.** `homelab-gotohp-upload.timer` runs `gotohp-upload` as the `gotohp` user, which
-  can read the archive through the `photos` group. A failed run sends a high-priority alert.
-- **Credentials.** They're encrypted with the host key, in
-  `/var/lib/homelab/secrets/gotohp.config.cred`, the same way as the restic and rclone secrets.
-  systemd decrypts them into RAM for each run. The CLI runs from a RAM copy, which is removed
-  when the run ends. Restic backs the encrypted file up.
-
-**Set up the credentials (once).** The image holds no credentials, so the upload job skips
-until they exist. Do this on the server, with a sign-in done on another machine.
-
-1. Get the `oauth_token` cookie from Google's Embedded Setup sign-in page, as described in the
-   [gotohp README](https://github.com/xob0t/gotohp#sign-in). Do this on a machine with a browser.
-2. Save only the cookie value in a file on the server, readable by you alone. Then build the
-   CLI config in RAM (`/dev/shm`), encrypt it, and remove the plaintext:
-
-   ```bash
-   chmod 600 ~/gotohp-token.txt
-   sudo /usr/bin/gotohp-cli --config /dev/shm/gotohp.config creds add - < ~/gotohp-token.txt
-   sudo /usr/bin/gotohp-cli --config /dev/shm/gotohp.config creds set you@example.com
-   sudo systemd-creds encrypt --with-key=host --name=gotohp.config \
-       /dev/shm/gotohp.config /var/lib/homelab/secrets/gotohp.config.cred
-   sudo shred -u /dev/shm/gotohp.config ~/gotohp-token.txt
-   ```
-
-   Replace `you@example.com` with the account's address.
-3. Start one upload to check it, and follow the log:
-
-   ```bash
-   sudo systemctl start homelab-gotohp-upload.service
-   journalctl -u homelab-gotohp-upload.service -f
-   ```
-
-**Notes.**
-
-- To change the credentials, repeat step 2 and then run the upload to check them.
-- If the archive isn't readable by the `photos` group, the upload fails with a permission error.
-  Check with `ls -ld /var/srv/data/Photos`.
-- To upload a different folder, change `source_dir` in `rootfs/usr/libexec/homelab/gotohp-upload`
-  and rebuild the image.
-- To check for an update now: `sudo systemctl start homelab-gotohp-update.service`.
 
 ## Known gaps
 
