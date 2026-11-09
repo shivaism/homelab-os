@@ -1,0 +1,30 @@
+#!/bin/bash
+# Keeps the systemd-creds host key hard-linked into /var/lib/homelab/secrets, so the
+# nightly restic backup captures it. A symlink cannot be used: systemd-creds opens the
+# key with O_NOFOLLOW and refuses to follow one. The two names must be the same inode;
+# when they diverge, the default path wins, because systemd-creds only ever writes there.
+# See the README, "Homelab state".
+set -euo pipefail
+
+sys=/var/lib/systemd/credential.secret
+sec=/var/lib/homelab/secrets/credential.secret
+
+# A regular file, not a symlink: -f follows links, so exclude them explicitly.
+regular() { [[ -f $1 && ! -L $1 ]]; }
+
+# Anything that is not a regular file at the default path is a leftover from the
+# earlier symlink attempt; remove it before linking.
+if [[ -e $sys || -L $sys ]] && ! regular "$sys"; then
+    rm -f "$sys"
+fi
+
+if ! regular "$sec" && regular "$sys"; then
+    # Only the default path has the key: link it into the backup tree.
+    ln "$sys" "$sec"
+elif ! regular "$sys" && regular "$sec"; then
+    # A rebuild restored the key into secrets/: link it back to the default path.
+    ln "$sec" "$sys"
+elif regular "$sys" && regular "$sec" \
+        && [[ $(stat -c '%i' "$sys") != $(stat -c '%i' "$sec") ]]; then
+    ln -f "$sys" "$sec"
+fi

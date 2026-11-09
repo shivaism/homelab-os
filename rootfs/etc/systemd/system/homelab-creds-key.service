@@ -1,0 +1,14 @@
+[Unit]
+# Keeps the systemd-creds host key hard-linked into /var/lib/homelab/secrets so the
+# nightly restic backup captures it, and links a restored key back to the default
+# path after a rebuild. See the README, "Homelab state".
+Description=Link the credential host key into the restic backup tree
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/homelab/creds-key-link
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

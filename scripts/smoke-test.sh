@@ -55,6 +55,7 @@ check_units() {
         /etc/systemd/system/homelab-photos-ingest.timer \
         /etc/systemd/system/homelab-photos-ingest.path \
         /etc/systemd/system/homelab-data-dirs.service \
+        /etc/systemd/system/homelab-creds-key.service \
         /etc/systemd/system/var-srv-data.mount \
         /etc/systemd/system/homelab-health.service \
         /etc/systemd/system/homelab-health.timer \
@@ -90,6 +91,7 @@ check_units() {
         /etc/systemd/system/homelab-gotohp-upload.timer
 }
 check "unit files" check_units
+check "creds key link" bash -n /usr/libexec/homelab/creds-key-link
 
 # The photo service user and its group membership are defined. The image's
 # passwd and group files are copied first, so the membership of shiva resolves.
