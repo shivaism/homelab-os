@@ -319,7 +319,6 @@ the newest 7 are kept locally, and restic covers the rest. The archives hold the
 the keys and the Wi-Fi and VPN secrets, so they stay encrypted in the restic repository.
 The image rebuild script, which turns a snapshot into a flashable image, is not written yet.
 
-
 - **Restore** is one step on a reflashed router: copy the archive back, then run
   `sysupgrade -r`. The archive holds the config and the secrets, so nothing needs
   decrypting or editing.
@@ -658,7 +657,6 @@ still on the phone or in Google Photos on the Pixel XL is also a source.
 
 Test a restore into a scratch directory every few months, including
 `credential.secret` and one database.
-
 
 ## Monitoring and alerts
 
@@ -1823,7 +1821,6 @@ carries a small `.export` file naming the repo and the commit it came from.
    journalctl -u github-export.service
    ls /var/srv/data/Documents/Projects/*
    ```
-
 
 ## Known gaps
 
