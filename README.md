@@ -289,7 +289,7 @@ these modes.
     ├── beszel-agent.env
     ├── github-export-exclude    # optional
     ├── photos-review.env        # optional
-    └── router-baseline/         # the drift-check baseline and its candidates
+    └── routers/                 # the drift check's cached baselines and candidates
 ```
 
 The files in `secrets/` are put there by the setup steps in this README. The
@@ -838,7 +838,7 @@ When the devices match the baseline again, a low-priority notice says so.
 The baseline is the source of truth, so deliberate changes are made *in the
 repo*: after a deliberate change on a device, run `sudo /usr/libexec/homelab/router-drift
 init`, review the redacted candidates it writes under
-`/var/lib/homelab/config/router-baseline/candidates/`, commit them to the repo,
+`/var/lib/homelab/config/routers/candidates/`, commit them to the repo,
 and the next night's check is quiet again. An undocumented change alerts every
 night until you either revert it or commit it.
 
@@ -849,7 +849,7 @@ once, from the server:
 
 ```bash
 sudo /usr/libexec/homelab/router-drift init
-# review the candidates under /var/lib/homelab/config/router-baseline/candidates/
+# review the candidates under /var/lib/homelab/config/routers/candidates/
 sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred \
   /usr/libexec/homelab/router-drift seed
 ```

@@ -45,7 +45,7 @@ is the source of truth: the routers are expected to match it.
    under `baseline/<device>/` here and commit. The easiest way to see exactly what
    changed, already redacted: run `sudo /usr/libexec/homelab/router-drift init` on
    the server, which extracts the live state into candidate files under
-   `/var/lib/homelab/config/router-baseline/` for copying here.
+   `/var/lib/homelab/config/routers/candidates/` for copying here.
 3. If it wasn't deliberate, revert the change on the device (by hand for now;
    `router-apply` takes over this part at Tier 2).
 

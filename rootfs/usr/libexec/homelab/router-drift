@@ -17,7 +17,7 @@ umask 0002
 
 repo="${BASELINE_REPO:-shivaism/network-topology}"
 backups="${ROUTER_BACKUPS:-/var/lib/homelab/backups/routers}"
-base="${BASELINE_DIR:-/var/lib/homelab/config/router-baseline}"
+base="${BASELINE_DIR:-/var/lib/homelab/config/routers}"
 notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 readme="${README_TEMPLATE:-/usr/share/homelab/network-topology-README.md}"
 
@@ -81,10 +81,11 @@ extract_device() {
 }
 
 # fetch_baseline: download the repository tarball through the GitHub API with
-# the export token, and refresh the cached copy of baseline/. A failed fetch
-# leaves the previous cache in place and returns 1.
+# the export token, and refresh the cached per-device baselines, one directory
+# per alias under the base. A failed fetch leaves the previous cache in place
+# and returns 1.
 fetch_baseline() {
-    local token_file token work tgz
+    local token_file token work tgz alias
     token_file="${CREDENTIALS_DIRECTORY:?run through systemd, with github_token loaded}/github_token"
     [ -r "$token_file" ] || { log "no GitHub token; set it up as described in the README"; return 1; }
     token="$(tr -d '[:space:]' < "$token_file")"
@@ -105,9 +106,16 @@ fetch_baseline() {
         || { log "unreadable repository tarball"; rm -rf "$work"; return 1; }
     [ -d "$work/unpack/baseline" ] \
         || { log "the repository holds no baseline/ yet"; rm -rf "$work"; return 1; }
-    mv "$base/unpack" "$base/unpack.old" 2>/dev/null || true
-    mv "$work/unpack" "$base/unpack"
-    rm -rf "$work" "$base/unpack.old"
+    # Swap in each device's baseline as <base>/<alias>. A leftover <alias>.old
+    # from a run killed mid-swap is cleaned here before it is ever read.
+    for alias in $devices; do
+        [ -d "$work/unpack/baseline/$alias" ] || continue
+        rm -rf "$base/$alias.old"
+        mv "$base/$alias" "$base/$alias.old" 2>/dev/null || true
+        mv "$work/unpack/baseline/$alias" "$base/$alias"
+        rm -rf "$base/$alias.old"
+    done
+    rm -rf "$work"
 }
 
 # compare_device <alias> <baseline-dir> <extracted-dir>: print the drift between
@@ -142,7 +150,7 @@ status_file() { printf '%s/drift-%s.diff' "$backups" "$1"; }
 
 # check: the nightly comparison.
 check() {
-    local alias drift have stale=""
+    local alias drift have seeded="" stale=""
     if ! fetch_baseline; then
         log "using the cached baseline from the last good fetch"
         # The cached copy may predate the newest committed baseline, so a drift
@@ -150,7 +158,10 @@ check() {
         # says which, so a diff against a stale cache isn't mistaken for a change.
         stale=" (note: compared against the cached baseline; the fetch failed)"
     fi
-    [ -d "$base/unpack/baseline" ] \
+    for alias in $devices; do
+        [ -d "$base/$alias" ] && seeded=1
+    done
+    [ -n "$seeded" ] \
         || { log "no baseline available; run 'router-drift init' and seed the repo first"; exit 1; }
 
     for alias in $devices; do
@@ -160,7 +171,7 @@ check() {
             rm -rf "$have"
             continue
         fi
-        drift="$(compare_device "$alias" "$base/unpack/baseline/$alias" "$have")"
+        drift="$(compare_device "$alias" "$base/$alias" "$have")"
         rm -rf "$have"
         if [ -n "$drift" ]; then
             printf '%s\n' "$drift" > "$(status_file "$alias")"
