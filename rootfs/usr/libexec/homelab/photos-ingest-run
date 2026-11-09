@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs photos-ingest and keeps its output in Scratch/Photos/.ingest-log, which the review page
+# shows. The output used to go there through the unit's StandardOutput=file:, and systemd couldn't
+# open the file, so every run failed before it started. The file is written from this script
+# instead, with the same access as photos-ingest. The exit status is the run's, so the unit's
+# result is unchanged.
+set -u
+scratch="${PHOTOS_SCRATCH:-/var/srv/data/Scratch/Photos}"
+ingest="${PHOTOS_INGEST:-/usr/bin/photos-ingest}"
+"$ingest" > "$scratch/.ingest-log" 2>&1
