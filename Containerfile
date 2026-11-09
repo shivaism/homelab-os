@@ -1,7 +1,7 @@
 # Tracks the latest Fedora release, so the weekly build moves to a new release when Fedora
 # publishes one. The smoke test (scripts/smoke-test.sh) gates each publish, and greenboot
-# rolls the server back if a boot or a required service fails. See the README, "Fedora
-# release tracking", before changing this.
+# rolls the server back if a boot or a required service fails. See the README, "Image
+# builds", before changing this.
 FROM quay.io/fedora/fedora-bootc:latest
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.

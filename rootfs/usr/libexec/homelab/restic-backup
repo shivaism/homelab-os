@@ -21,8 +21,9 @@ export RESTIC_CACHE_DIR="${CACHE_DIRECTORY:-/var/cache/restic}"
 
 case "${1:-backup}" in
     backup)
-        # The paths and exclusions are the ones the README describes. Database files are
-        # never backed up live: their dumps are in dumps/, written before this runs.
+        # The paths and exclusions are the ones the README describes. Vaultwarden's
+        # database is backed up only as its dump, written before this runs; Beszel's
+        # hub database has no dump job and is snapshotted live.
         # --retry-lock, because a stale lock — the machine lost power mid-backup, and
         # the next boot reused the PID in it — would otherwise fail every later run
         # with "repository is already locked" until a manual unlock.
