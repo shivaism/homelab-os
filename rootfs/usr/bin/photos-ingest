@@ -153,6 +153,13 @@ files=()
 while IFS= read -r -d '' f; do
     files+=("$f")
 done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
+# Files changed in the last minute wait for the next run, so an upload still being written
+# isn't read half-done. Say so, since the page only shows what this run logs.
+recent=0
+while IFS= read -r -d '' f; do
+    log "waiting, changed in the last minute: ${f##*/}"
+    recent=$((recent + 1))
+done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin -1 -print0)
 
 # ExifTool costs about 100 ms to start, and one call per file made a backlog of a
 # few thousand take many minutes of process starts alone. Read every media file's
@@ -367,4 +374,4 @@ if ! $dry_run; then
     mv -f -- "$tmp" "$review"
 fi
 
-log "done: added=$added duplicates_removed=$dupes held=$held skipped=$skipped"
+log "done: added=$added duplicates_removed=$dupes held=$held skipped=$skipped waiting=$recent"

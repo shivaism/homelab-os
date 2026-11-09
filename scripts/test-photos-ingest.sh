@@ -92,4 +92,12 @@ add_photo holiday-vanish-third.jpg "2021:07:04 10:00:00"
 run_ingest
 [ ! -e "$inbox/holiday-vanish-third.jpg" ] || fail "duplicates were not detected again after the entry was refreshed"
 
+# A file changed in the last minute waits for the next run, and the run says so.
+add_photo just-saved.jpg "2021:07:04 10:00:00"
+touch "$inbox/just-saved.jpg"
+run_ingest
+[ -e "$inbox/just-saved.jpg" ] || fail "a file changed in the last minute was filed early"
+grep -q "waiting, changed in the last minute: just-saved.jpg" "$work/log" \
+    || fail "the run did not report the file it left waiting"
+
 echo "photos-ingest rules: PASS"
