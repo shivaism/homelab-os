@@ -303,13 +303,15 @@ Vaultwarden anyway (see [Recovery](#recovery)).
 On a server installed before that rule existed, do this once:
 
 ```bash
-sudo mv /var/lib/systemd/credential.secret /var/lib/homelab/secrets/credential.secret
+sudo sh -c 'if [ -f /var/lib/systemd/credential.secret ] && [ ! -L /var/lib/systemd/credential.secret ]; then mv /var/lib/systemd/credential.secret /var/lib/homelab/secrets/credential.secret; fi'
 sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/homelab-dirs.conf
 sudo systemd-creds decrypt /var/lib/homelab/secrets/restic_password.cred   # sanity check
 ```
 
 The move is what puts the key inside the backup; the tmpfiles run creates the link
-the next boot would create.
+the next boot would create. The guard makes the block safe to repeat: the `mv` only
+runs while `/var/lib/systemd/credential.secret` is still a regular file, so a second
+run can't overwrite the real key with its own symlink.
 
 ### Backups
 
