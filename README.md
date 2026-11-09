@@ -161,9 +161,10 @@ The shares are in the image, but the server needs these steps once.
    mangled between the terminal, FolderSync and macOS, which makes logins fail with no clear reason.
    Keep the password in Vaultwarden and re-enter it on the phone after any reset.
 
-2. **Check the router's zone forwarding.** The `lan` and `vpn` zones must forward to
-   `homelab` (under Network → Firewall → Zones). They already do, so Samba needs no
-   traffic rule. A rule is only needed if that forwarding is removed.
+2. **Check the router's zone forwarding.** The `lan` zone must forward to `homelab` (under
+   Network → Firewall → Zones). The `vpn` zone doesn't forward to `homelab` as a whole. Its
+   traffic reaches the server only through explicit rules: HTTPS, DNS, and Samba (TCP 445) from the
+   two phones, each limited to that phone's address.
 
 3. **Start Samba:**
 
@@ -1407,8 +1408,9 @@ you run a command, and never copy them into this repo.
   Without it, replies to clients are lost. Clients connect to
   the VM, which forwards their traffic over a WireGuard tunnel to the router. The router's `vpn`
   interface is that tunnel. Clients keep their own source address, so the server's allow-list
-  sees the client subnet `<vpn-client-subnet>`. The router accepts only HTTPS to the server and DNS
-  from that subnet, and the VM forwards only the same. The network-values file has the addresses.
+  sees the client subnet `<vpn-client-subnet>`. The router accepts only HTTPS to the server, DNS,
+  and Samba for the two phones, and the VM forwards only the same. Full-tunnel clients reach the
+  internet through the VM, which NATs them out its public interface. The network-values file has the addresses.
   Adding or removing a VPN client is done on the VM; the steps are in the
   [oracle-vps](https://github.com/shivaism/oracle-vps) README.
 - The Wi-Fi access point sits on a trunk port that doesn't carry the homelab VLAN. The server
