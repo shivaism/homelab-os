@@ -25,7 +25,7 @@ updates.
 | `rootfs/usr/lib/sysusers.d/homelab.conf` | Service users, such as `photos`, created at boot (see [Image contents](#image-contents)) |
 | `rootfs/etc/ssh/` | The `sshd` policy (see [SSH access](#ssh-access)) |
 | `rootfs/usr/share/homelab/ssh/authorized_keys/` | The authorized keys `sshd` reads, one file per user |
-| `rootfs/etc/containers/` | The signature policy and the image's public key (see [Image signing](#image-signing)) |
+| `rootfs/etc/containers/` | The signature policy and the image's public key (see [Image builds and signing](#image-builds-and-signing)) |
 | `rootfs/etc/greenboot/` | The boot health checks that can roll an upgrade back (see [Automatic upgrades](#automatic-upgrades)) |
 | `rootfs/etc/systemd/system/` | The units and timers for everything below, plus `var-srv-data.mount` and the masked `boot.automount` |
 | `rootfs/usr/libexec/homelab/` | The scripts the units run |
@@ -53,7 +53,7 @@ updates.
 | `rootfs/usr/share/homelab/caddy/Caddyfile` | Caddy's config (see [Caddy](#caddy)) |
 | `rootfs/etc/sudoers.d/agent`, `agent-journal` | The automation account's rights (see [Automation account](#automation-account)) |
 | **CI** | |
-| `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Image builds](#image-builds)) |
+| `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Image builds and signing](#image-builds-and-signing)) |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
 | `scripts/smoke-test.sh`, `scripts/test-*.sh` | The checks CI runs on every build |
 
@@ -289,7 +289,7 @@ these modes.
     ├── beszel-agent.env
     ├── github-export-exclude    # optional
     ├── photos-review.env        # optional
-    └── routers/                 # the drift check's cached baselines and candidates
+    └── routers/                 # the drift check's baselines, candidates and drift diffs
 ```
 
 The files in `secrets/` are put there by the setup steps in this README. The
@@ -317,7 +317,7 @@ sudo systemd-creds decrypt --name=restic_password /var/lib/homelab/secrets/resti
 The unit cleans up any symlink or hard link an earlier revision of this setup
 created, then copies whichever side exists onto the missing one.
 
-### Backups
+## Backups
 
 **Status.** The backup jobs are in the image, and their timers are enabled. Until
 the repository is set up (see [Setting up restic](#setting-up-restic)), the restic
@@ -343,7 +343,7 @@ restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
   Vaultwarden database (`vaultwarden/db.sqlite3*`): a live copy can be torn, and the
   consistent nightly dump in `Apps/vaultwarden/dumps/` is what a restore should use.
 
-**Router backups.** `homelab-router-backup.timer` runs at 01:45, before restic. For the router
+**Router backups.** `homelab-router-backup.timer` runs nightly, before restic. For the router
 and the access point (`router` and `wifi` in root's SSH config, using the router key), it
 saves each device's `sysupgrade -b` archive, the release and board details, and the list of
 packages the user chose. Snapshots go to `/var/lib/homelab/backups/routers/<alias>/<stamp>`,
@@ -363,7 +363,7 @@ The database services with a dump job write a consistent copy into `dumps/` befo
 the backup runs — Vaultwarden is the one today. Beszel's hub database has no dump
 job and no exclusion, so restic snapshots it live.
 
-**Vaultwarden.** `homelab-vaultwarden-dump.timer` runs at 01:30 KST each night, as the
+**Vaultwarden.** `homelab-vaultwarden-dump.timer` runs each night, as the
 `vaultwarden` user. It writes `Apps/vaultwarden/dumps/db.sqlite3` with `sqlite3 .backup`,
 which copes with the database being in use. The copy must pass `PRAGMA integrity_check`
 before it replaces the previous dump, and a success is recorded with `backup-succeeded`,
@@ -376,14 +376,35 @@ weekly.
 Because documents are in restic, a file deleted in Drive or on the server can be
 restored from an earlier snapshot, even after Drive's trash is emptied.
 
-#### Offsite copy to the Oracle VM
+### Offsite copy on the Oracle VM
 
-The homelab copies its restic repository to the Oracle VM over SFTP. That makes a
-third copy of the repository, alongside the Backup Account's Drive copy. The copy is run by hand: there is no unit or timer for it in
-the image, and it has no entry in `/usr/share/homelab/health/expected-backups`, so
-`homelab-health` doesn't monitor it yet.
+The Oracle VM, not the homelab, makes the third copy of the repository, alongside
+the Backup Account's Drive copy. Its `repo-copy` job pulls the repository from the
+Backup Account's Drive every day at 03:00 UTC, late enough to pick up the night's
+backup from this server, and stores the raw encrypted files on its state volume.
+Nothing runs on the homelab for this: there is no unit or timer for it in this
+image, and it has no entry in `/usr/share/homelab/health/expected-backups`, so
+`homelab-health` doesn't monitor it. The VM never holds the repository password, so
+it holds only ciphertext. Its setup, and its guard rails — deleted files kept 30
+days, a cap on mass deletions, a hash check against the source — are in the
+[oracle-vps](https://github.com/shivaism/oracle-vps) repo's README.
 
-#### Setting up restic
+The VM is also the mirror hub for the Google accounts: each night it copies the
+Main Account's Drive, mail and contacts, one-way, into the Mirror Account (see the
+oracle-vps README). The traffic passes through the VM, not the homelab, so nothing
+here runs or monitors it. The mirrors matter because restic doesn't cover these at
+all: Gmail and Contacts have no other copy outside Google, and the Drive mirror
+gives the documents a copy that survives losing the Main Account entirely. The
+Mirror Account therefore holds several copies at once — the photos from gotohp,
+plus the mirrored Drive, mail and contacts. Deleted Drive files and mail go to the
+Mirror Account's trash for 30 days; a deleted contact is deleted for good.
+
+The VM watches itself: an hourly check emails its own failures and pings a
+healthchecks.io heartbeat, so a VM that stops running — and with it the restic
+copy and the mirrors — is noticed from the outside. That's the piece
+`homelab-health` can't cover from in here.
+
+### Setting up restic
 
 The repository lives in a `Backups` folder at the top of the Backup Account's Google Drive.
 The rclone remote uses the `drive.file` scope, so its token can only see files that rclone
@@ -460,9 +481,10 @@ for what protects it instead.
 
 ## Photos
 
-The phone is the only camera, and the Pixel XL is the Google Photos backup. It's
-signed in to both Google accounts, and a batch goes to each account in turn. The
-server is the hub, and the library on the server is the permanent archive.
+The phone is the only camera, and the Pixel XL is the Google Photos backup. It backs
+up to the Main Account only. The Mirror Account's copy is made on the server: the
+weekly gotohp upload sends the archive to it (see [Google Photos upload](#google-photos-upload-gotohp)).
+The server is the hub, and the library on the server is the permanent archive.
 
 ```
 Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──► Photos/YYYY/MM (permanent)
@@ -470,7 +492,9 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
                                                   FolderSync (two-way, manual)
                                                         │
                                                     Pixel XL
-                                       Main Account, then Mirror Account
+                                                 Main Account
+
+Photos/YYYY/MM ──gotohp-upload, weekly──► Mirror Account
 ```
 
 **The steps, all manual:**
@@ -490,13 +514,11 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
    It switches to the `photos` user straight away, so it never parses files as root.
 4. **Pull the batch onto the Pixel XL.** Turn it on and charge it. Run its
    FolderSync profile, which copies the outbox from the server into a folder that
-   Google Photos backs up. With Google Photos set to the Main Account, wait until the
-   batch shows as backed up.
-5. **Back up to the Mirror Account.** Switch Google Photos to the Mirror Account, and wait until the
-   batch shows as backed up there too. Don't free up space in between.
-6. **Free up space.** Once both accounts show the batch as backed up, use Google
+   Google Photos backs up. Wait until the batch shows as backed up in the Main Account.
+5. **Free up space.** Once the Main Account shows the batch as backed up, use Google
    Photos' **Free Up Space**. The FolderSync profile then removes the deleted
-   files from the outbox on its next run.
+   files from the outbox on its next run. The Mirror Account's copy follows from
+   the server archive on the next weekly upload.
 
 **What the review page does.** Saving a date writes the date, time zone offset and
 any location into the file's EXIF with ExifTool, so Google Photos sees the right
@@ -583,41 +605,46 @@ drops `.review` entries for files that have left the inbox.
 
 **Rules for the Pixel XL:**
 
-- **Never free up space before both accounts have the batch.** Free Up Space
-  removes the only local copy on the phone, so run it only after the Main Account and
-  the Mirror Account both show the batch as backed up. The sync alone isn't enough. The
-  Google Photos backup is what counts.
+- **Never free up space before the Main Account has the batch.** Free Up Space
+  removes the only local copy on the phone, so run it only after the Main Account
+  shows the batch as backed up. The sync alone isn't enough. The Google Photos
+  backup is what counts, and the Mirror Account's copy follows from the server
+  archive on the next weekly gotohp upload.
 - **Never clear the outbox early.** It's the source for the next batch, and the
   library under `YYYY/MM/` is the copy of record.
-- **Check each account.** Before you free up space, compare the batch's file count
-  in the Main Account and in the Mirror Account with the count in the outbox.
-- **Check storage.** Each account needs room for the whole batch.
+- **Check the Main Account.** Before you free up space, compare the batch's file
+  count in the Main Account with the count in the outbox.
+- **Check storage.** The Main Account needs room for the whole batch; the Mirror
+  Account needs room for the whole archive, since gotohp uploads all of it.
 - **Keep the Pixel XL on a restricted network.** It no longer gets security
   updates, so keep it away from your general devices.
 
 **If something goes missing.** The library is the safety net. If a batch never
-reached one of the accounts and the phone still has the files, back them up
+reached the Main Account and the phone still has the files, back them up
 before freeing space. If the space is already freed, copy those files from
 `Photos/YYYY/MM/` into `Scratch/Photos/Outbox/` again. The next FolderSync run sends them to the Pixel
-XL, and then back them up to each account in turn.
+XL; back them up to the Main Account, and the Mirror Account's copy follows from
+the archive on the next weekly upload.
 
 **Checking the Google Photos copy.** Google's API no longer lets rclone or other
 tools read your full library, so this check is manual. Every few months, export
-your library from [Google Takeout](https://takeout.google.com), and compare it
-with `Photos/YYYY/MM/` by file name, date and size. Copy anything missing into
+each account's library from [Google Takeout](https://takeout.google.com), and compare
+them with `Photos/YYYY/MM/` by file name, date and size. Copy anything missing into
 place: from the export into `Photos/YYYY/MM/`, or from there into `Scratch/Photos/Outbox/` if
 the Pixel XL needs it.
 
 ### Google Photos upload (gotohp)
 
 [gotohp-cli](https://github.com/xob0t/gotohp), an unofficial Google Photos client, uploads the
-photo archive (`/var/srv/data/Photos`, recursively) once a week. It skips files the account
-already has, so each run only adds what's new. The first run uploads everything, which can
-take a long time.
+photo archive (`/var/srv/data/Photos`, recursively) once a week, to the Mirror Account. This
+is the Mirror Account's copy of the photos: the Pixel XL backs up to the Main Account only
+(see [Photos](#photos)), and this weekly upload stands in for the second backup it used to
+make. It skips files the account already has, so each run only adds what's new. The first
+run uploads everything, which can take a long time.
 
 - **Image.** The image ships gotohp-cli at `/usr/bin/gotohp-cli`, downloaded from the latest
   release at build time and checked against the release's `SHA256SUMS.txt`.
-- **Updates.** `homelab-gotohp-update.timer` checks weekly, on Tuesday at 05:00, half an hour
+- **Updates.** `homelab-gotohp-update.timer` checks weekly, half an hour
   before the upload. A newer release is installed into `/var/lib/gotohp/bin/`, which the upload job prefers. The check is against the release's
   checksums only. The release has no signature, so a compromised release would pass. Each
   update sends a low-priority ntfy alert.
@@ -645,7 +672,7 @@ until they exist. Do this on the server, with a sign-in done on another machine.
    sudo shred -u /dev/shm/gotohp.config ~/gotohp-token.txt
    ```
 
-   Replace `you@example.com` with the account's address.
+   Replace `you@example.com` with the Mirror Account's address.
 3. Start one upload to check it, and follow the log:
 
    ```bash
@@ -715,8 +742,8 @@ sudo install -m 400 ./credential.secret /var/lib/systemd/credential.secret
 sudo systemctl start homelab-creds-sync.service      # or just reboot
 ```
 
-The mode must be exactly `0400`: `systemd-creds` refuses a key with any other
-access mode, and refuses one that carries more than one hard link.
+The `0400` mode isn't arbitrary: the constraints `systemd-creds` enforces are in
+[Homelab state](#homelab-state-varlibhomelab).
 
 A rebuild goes in this order:
 
@@ -728,8 +755,13 @@ A rebuild goes in this order:
 4. Start the services. The restored `.cred` files decrypt without re-entering values.
 
 The photo library isn't in restic. If the server is lost, rebuild `Photos/YYYY/MM/`
-from Google Takeout, which holds everything the Pixel XL has backed up. Anything
-still on the phone or in Google Photos on the Pixel XL is also a source.
+from Google Takeout — the Main Account holds everything the Pixel XL has backed up,
+and the Mirror Account holds the archive that gotohp uploaded. Anything still on the
+phone or in Google Photos on the Pixel XL is also a source.
+
+Gmail and Contacts aren't in restic at all; their only second copy is the VM's
+nightly mirror into the Mirror Account (see
+[Offsite copy on the Oracle VM](#offsite-copy-on-the-oracle-vm)).
 
 Test a restore into a scratch directory every few months, including
 `credential.secret` and one database.
@@ -753,6 +785,7 @@ notification levels.
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
 | Photos in `Scratch/Photos/Inbox/` over a week old | high | `homelab-health` |
 | GitHub export hasn't succeeded in 26 hours | high | `homelab-health` |
+| Router config diverges from the committed baseline | high | `router-drift`; a low notice says when it matches the baseline again |
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
 | Upgrade did not apply after a reboot | urgent | `homelab-upgrade-verify` |
 | Upgrade applied | default | `homelab-upgrade-verify` |
@@ -823,39 +856,6 @@ have the backup job run `backup-succeeded <name>` after it succeeds.
 
 The status summary is in `/var/lib/homelab-health/status.txt`. Monitoring is never a
 greenboot check, so an alert can't roll the OS back.
-
-### Router drift detection
-
-The routers' configuration is committed, redacted, in the private
-[`network-topology`](https://github.com/shivaism/network-topology) repo, and a
-nightly check verifies that the devices still match it. `router-drift` runs at
-02:30, after the router backup: it redacts secret-bearing options (keys,
-passphrases, passwords, tokens) out of the night's snapshot, compares the rest
-with the committed baseline, and alerts through `homelab-notify` when they
-diverge, with the diff saved at `/var/lib/homelab/backups/routers/drift-<device>.diff`.
-When the devices match the baseline again, a low-priority notice says so.
-
-The baseline is the source of truth, so deliberate changes are made *in the
-repo*: after a deliberate change on a device, run `sudo /usr/libexec/homelab/router-drift
-init`, review the redacted candidates it writes under
-`/var/lib/homelab/config/routers/candidates/`, commit them to the repo,
-and the next night's check is quiet again. An undocumented change alerts every
-night until you either revert it or commit it.
-
-Secrets never leave the devices except into the restic-encrypted backups: the
-committed baseline holds `_redacted_` in their place, and `router-drift seed`
-refuses to push anything that still holds one. The first baseline is seeded
-once, from the server:
-
-```bash
-sudo /usr/libexec/homelab/router-drift init
-# review the candidates under /var/lib/homelab/config/routers/candidates/
-sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred \
-  /usr/libexec/homelab/router-drift seed
-```
-
-`seed` makes the repo's first commit (an empty repository can't be written any
-other way from this network) and refuses to run again once the repo has commits.
 
 ### Drive health
 
@@ -956,11 +956,9 @@ sudo mkfs.ext4 -L data /dev/disk/by-id/<SATA_SSD_ID>
 sudo systemctl start var-srv-data.mount homelab-data-dirs.service
 ```
 
-The image mounts the data disk at `/var/srv/data` on each boot, using the
-`data` label, after an fsck. `homelab-data-dirs.service` then creates
-`Apps/`, `Documents/`, `Photos/` and `Scratch/Photos/` (with `Inbox/` and `Outbox/`, owned by
-the `photos` user). If the disk is missing, the server still boots, and services
-that depend on the data stay down. Check with:
+The mount and the directories it creates are described in
+[Data disk](#data-disk-varsrvdata). If the disk is missing, the server still boots,
+and services that depend on the data stay down. Check with:
 
 ```bash
 findmnt /var/srv/data
@@ -982,7 +980,7 @@ The first should succeed. The second should fail with a policy error, because
 `docker.io/library/alpine` isn't in the policy — and a rejected pull stores nothing,
 so there is no test image to remove. If the first pull fails, don't
 go on: the policy or the key is wrong, so fix it before upgrading. See
-[Image signing](#image-signing).
+[Image builds and signing](#image-builds-and-signing).
 
 ### 6. Finish the one-time setup
 
@@ -1026,7 +1024,12 @@ an image the server has booted into. The `sshd` policy is in
 only the `shiva` and `agent` accounts may log in (see
 [Automation account](#automation-account)).
 
-### Add a device
+Test every change from a second terminal before closing the one you're in: a
+mistake in the keys file can lock you out. Keep the Fedora live USB for recovery.
+
+### Managing keys
+
+**Add a device.**
 
 1. On the new device, create a key if you don't have one. Use a passphrase.
    ```bash
@@ -1044,17 +1047,12 @@ only the `shiva` and `agent` accounts may log in (see
 6. From the new device, check that the login works. Keep an existing session
    open until you have.
 
-### Remove a device
+**Remove a device.** Delete its line in a PR, then merge, upgrade and reboot, as
+above. Its key stops working after the reboot. Do this when you replace a device,
+sell it, or lose it.
 
-Delete its line in a PR, then merge, upgrade and reboot, as above. Its key
-stops working after the reboot.
-
-Do this when you replace a device, sell it, or lose it.
-
-### Emergency revocation
-
-If a private key may be compromised, don't wait for the normal cycle. Remove the
-key from the repo and merge the change right away. Then revoke it on the server
+**Revoke a compromised key.** Don't wait for the normal cycle. Remove the key
+from the repo and merge the change right away. Then revoke it on the server
 without waiting for an upgrade:
 
 ```bash
@@ -1066,7 +1064,7 @@ sudo systemctl restart sshd
 The overlay doesn't survive a reboot. Upgrade and reboot as soon as the repo
 change is built, so the server matches the repo again.
 
-### Check configuration
+**Check the configuration.**
 
 ```bash
 sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authorizedkeysfile|allowusers) '
@@ -1075,11 +1073,6 @@ sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|pe
 Expected: `passwordauthentication no`, `kbdinteractiveauthentication no`,
 `permitrootlogin no`, `authorizedkeysfile /usr/share/homelab/ssh/authorized_keys/%u`,
 and `allowusers shiva agent`.
-
-### Precautions
-
-Test a new login from a second terminal first. Mistakes in this file can lock
-you out. Keep the Fedora live USB for recovery.
 
 ### Router key
 
@@ -1099,10 +1092,9 @@ used for backups and manual access, and nothing else.
   link it into `/root/.ssh/`, and give `/root/.ssh/config` an alias for each device
   (`router`, `wifi`) naming its address, user and `IdentityFile`, with `BatchMode yes`
   and `StrictHostKeyChecking accept-new` for the first connection. Until that's done,
-  the 01:45 job fails every night — that's the alert telling you the setup is missing.
-- **Manual access.** Root's SSH config on the server defines the `router` and `wifi`
-    aliases, with the key. Use `sudo ssh router`, or `sudo ssh wifi`. The `sudo` is needed
-  because the key is root-owned.
+  the nightly router backup fails — that's the alert telling you the setup is missing.
+  The aliases are also the manual way in: `sudo ssh router` or `sudo ssh wifi` (the
+  `sudo`, because the key is root-owned).
 - **Test it.**
   ```bash
   sudo ssh -i /var/lib/homelab/secrets/router_ed25519 -o IdentitiesOnly=yes -o PasswordAuthentication=no root@<router-address> true && echo "server key login ok"
@@ -1220,10 +1212,10 @@ digest; the boot-time check also emails the result.
 
 #### Automatic upgrades
 
-The server upgrades itself every Thursday at 04:00 KST (Wednesday 19:00 UTC), with up
-to 10 minutes of random delay. CI rebuilds the image two hours earlier, at 02:00 KST,
-so the upgrade picks up the newest build. If the server is off at the scheduled time,
-it runs at the next boot.
+The server upgrades itself weekly, with up to 10 minutes of random delay (see
+[Scheduled tasks](#scheduled-tasks) for the time). CI rebuilds the image two hours
+before the upgrade, so the upgrade picks up the newest build. If the server is off at
+the scheduled time, it runs at the next boot.
 
 The timer is `bootc-fetch-apply-updates.timer`, scheduled inline in
 `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer`
@@ -1249,7 +1241,7 @@ for its own checks and sets it back afterwards; that's expected.
 emails either `Upgrade applied` or an urgent `Upgrade did not apply`, which gives the
 expected and booted digests. The boot report also emails `Homelab image changed` when
 the digest changes. A failed run shows up as a failed unit in the next hourly health
-check. The status summary on Thursdays at 19:00 KST includes the outcome.
+check. The weekly status summary includes the outcome.
 
 Check the timer and the previous run:
 
@@ -1271,11 +1263,11 @@ bootc-fetch-apply-updates.timer`. To upgrade now, run `homelab-upgrade`.
 **Before you rely on it,** run one manual upgrade and one `bootc rollback` on the
 server, so you've seen both work.
 
-### Image builds
+### Image builds and signing
 
 Nothing updates automatically except the weekly rebuild. The image tracks
-`fedora-bootc:latest` in the `FROM` line, so each weekly build — Thursday 02:00 KST
-(Wednesday 17:00 UTC) — picks up Fedora package fixes, and a new Fedora release when
+`fedora-bootc:latest` in the `FROM` line, so each weekly build picks up Fedora package
+fixes, and a new Fedora release when
 one is published, without a commit. The server has no test copy, so a new release is
 the riskiest kind of change, and this policy accepts that risk; to pin a release
 again, change the `FROM` line to the release number, such as `fedora-bootc:46`.
@@ -1330,9 +1322,7 @@ comment:
 gh api repos/actions/checkout/commits/v7 --jq .sha
 ```
 
-### Image signing
-
-CI signs both published images with a key pair that lives outside the repo: the
+**Signing.** CI signs both published images with a key pair that lives outside the repo: the
 private key is a GitHub secret (`COSIGN_PRIVATE_KEY`, with `COSIGN_PASSWORD`), the
 public key is in the image at `rootfs/etc/containers/homelab-image-signing.pub`, and
 the server uses it to check signatures. Each signature is made over the image's
@@ -1414,6 +1404,8 @@ you run a command, and never copy them into this repo.
   interface is that tunnel. Clients keep their own source address, so the server's allow-list
   sees the client subnet `<vpn-client-subnet>`. The router accepts only HTTPS to the server and DNS
   from that subnet, and the VM forwards only the same. The network-values file has the addresses.
+  Adding or removing a VPN client is done on the VM; the steps are in the
+  [oracle-vps](https://github.com/shivaism/oracle-vps) README.
 - The Wi-Fi access point sits on a trunk port that doesn't carry the homelab VLAN. The server
   reaches the access point by its management address, through the router. The route is the
   router's, so DNS doesn't affect it.
@@ -1444,71 +1436,6 @@ The rule that matters most: a public name must have a `server=` line on the rout
 resolves to the server. A new public name needs two things: a record in Cloudflare and a
 `server=` line on the router.
 
-### Checks
-
-From a home device, after a DHCP renewal or a DNS cache flush:
-
-```bash
-dig +short vault.shiva.co
-dig +short vpn.shiva.co
-```
-
-Expected: the server's address, then the Oracle VM's address.
-
-On the router (OpenWrt has `nslookup`, not `dig`):
-
-```bash
-nslookup vpn.shiva.co 127.0.0.1
-nslookup vault.shiva.co 127.0.0.1
-```
-
-Checking a site through its proxy:
-
-```bash
-curl -skI --resolve vault.shiva.co:443:<server-address> https://vault.shiva.co | head -1
-```
-
-### Break-glass access to Cockpit
-
-If Caddy is down, reach Cockpit through an SSH tunnel to the server:
-
-```bash
-ssh -L 9090:127.0.0.1:9090 homelab
-```
-
-Then open `https://localhost:9090`. The `localhost` origin is listed in `cockpit.conf` for this.
-
-### Runbooks
-
-**Add an internal service.** Add a site block to the Caddyfile, with a `shiva.co` name, the
-`public_tls` and `home_networks` imports, and a loopback upstream. Nothing changes on the
-router: the `shiva.co` rule already covers it.
-
-**Add a public service.** Add the record in Cloudflare, pointing to the Oracle VM or the
-gateway. On the router, add a `server=/<name>/127.0.0.1#5453` line, then restart dnsmasq. Check
-the answer with `nslookup` on the router.
-
-**Remove a public name.** Delete its record in Cloudflare, then check that the name no longer
-answers there. On the router, remove its `server=` line if it has one. Then add an empty
-`address` line for it, `uci add_list dhcp.@dnsmasq[0].address='/<name>/'`, which makes it
-return NXDOMAIN. Without that line, the `shiva.co` override would send the name to the server.
-Restart dnsmasq and check with `nslookup` on the router.
-
-**Change the server's address.** Update the router's `address` lines, then the Caddy
-environment file where the router and AP addresses are set. Update the private values file too.
-
-**Change the access point's address.** Update `AP_ADDRESS` in `caddy.env`, then restart Caddy.
-
-### Known limits
-
-- Clients that cached an old answer keep it until their cache expires.
-- VPN clients get the router as their DNS server, and the router's firewall allows DNS from the
-  VPN zone. Check that each client profile sets it.
-
-## Services
-
-The names below resolve as described in [Network, DNS and routing](#network-dns-and-routing).
-
 ### Dynamic DNS
 
 The home connection has a dynamic public IP. The OpenWrt gateway router runs a
@@ -1528,11 +1455,6 @@ points where its own record says.
 | `gateway.<zone>` | A | The current public address, updated by the router |
 | `vpn.<zone>` | CNAME | `oracle.<zone>` |
 | Any other public name | — | Whatever its own Cloudflare record says |
-
-A new public name needs two things: a record in Cloudflare, and a `server=` line
-for it on the router. Without the `server=` line, the router's whole-domain
-`shiva.co` rule answers the name with the server instead. The full DNS model is
-in [Network, DNS and routing](#network-dns-and-routing).
 
 **Setup, once, on the router.**
 
@@ -1582,6 +1504,112 @@ in [Network, DNS and routing](#network-dns-and-routing).
   Check `logread -e ddns` first when public access or the VPN stops working.
 - **Caddy needs no changes** when the IP changes. Its allow-list matches the
   client's address, not the server's public one.
+
+### Router drift detection
+
+The routers' configuration is committed, redacted, in the private
+[`network-topology`](https://github.com/shivaism/network-topology) repo, and a
+nightly check verifies that the devices still match it. `router-drift` runs
+nightly, after the router backup: it redacts secret-bearing options (keys,
+passphrases, passwords, tokens) out of the night's snapshot, compares the rest
+with the committed baseline, and alerts through `homelab-notify` when they
+diverge, with the diff saved at `/var/lib/homelab/config/routers/drift-<device>.diff`.
+When the devices match the baseline again, a low-priority notice says so.
+
+The baseline is the source of truth, so deliberate changes are made *in the
+repo*: after a deliberate change on a device, run `sudo /usr/libexec/homelab/router-drift
+init`, review the redacted candidates it writes under
+`/var/lib/homelab/config/routers/candidates/`, commit them to the repo,
+and the next night's check is quiet again. An undocumented change alerts every
+night until you either revert it or commit it.
+
+Secrets never leave the devices except into the restic-encrypted backups: the
+committed baseline holds `_redacted_` in their place, and `router-drift seed`
+refuses to push anything that still holds one. The first baseline is seeded
+once, from the server:
+
+```bash
+sudo /usr/libexec/homelab/router-drift init
+# review the candidates under /var/lib/homelab/config/routers/candidates/
+sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred \
+  /usr/libexec/homelab/router-drift seed
+```
+
+`seed` makes the repo's first commit (an empty repository can't be written any
+other way from this network) and refuses to run again once the repo has commits.
+
+### Checks
+
+From a home device, after a DHCP renewal or a DNS cache flush:
+
+```bash
+dig +short vault.shiva.co
+dig +short vpn.shiva.co
+```
+
+Expected: the server's address, then the Oracle VM's address.
+
+On the router (OpenWrt has `nslookup`, not `dig`):
+
+```bash
+nslookup vpn.shiva.co 127.0.0.1
+nslookup vault.shiva.co 127.0.0.1
+```
+
+Checking a site through its proxy:
+
+```bash
+curl -skI --resolve vault.shiva.co:443:<server-address> https://vault.shiva.co | head -1
+```
+
+After Caddy is set up, the proxied sites should answer with a trusted certificate from
+the home network or the VPN, and not resolve from anywhere else:
+
+```bash
+curl -sI https://vault.shiva.co | head -n 1
+curl -sI https://photos.shiva.co | head -n 1
+```
+
+### Break-glass access to Cockpit
+
+If Caddy is down, reach Cockpit through an SSH tunnel to the server:
+
+```bash
+ssh -L 9090:127.0.0.1:9090 homelab
+```
+
+Then open `https://localhost:9090`. The `localhost` origin is listed in `cockpit.conf` for this.
+
+### Runbooks
+
+**Add an internal service.** Add a site block to the Caddyfile, with a `shiva.co` name, the
+`public_tls` and `home_networks` imports, and a loopback upstream. Nothing changes on the
+router: the `shiva.co` rule already covers it.
+
+**Add a public service.** Add the record in Cloudflare, pointing to the Oracle VM or the
+gateway. On the router, add a `server=/<name>/127.0.0.1#5453` line, then restart dnsmasq. Check
+the answer with `nslookup` on the router.
+
+**Remove a public name.** Delete its record in Cloudflare, then check that the name no longer
+answers there. On the router, remove its `server=` line if it has one. Then add an empty
+`address` line for it, `uci add_list dhcp.@dnsmasq[0].address='/<name>/'`, which makes it
+return NXDOMAIN. Without that line, the `shiva.co` override would send the name to the server.
+Restart dnsmasq and check with `nslookup` on the router.
+
+**Change the server's address.** Update the router's `address` lines, then the Caddy
+environment file where the router and AP addresses are set. Update the private values file too.
+
+**Change the access point's address.** Update `AP_ADDRESS` in `caddy.env`, then restart Caddy.
+
+### Known limits
+
+- Clients that cached an old answer keep it until their cache expires.
+- VPN clients get the router as their DNS server, and the router's firewall allows DNS from the
+  VPN zone. Check that each client profile sets it.
+
+## Services
+
+The names below resolve as described in [Network, DNS and routing](#network-dns-and-routing).
 
 ### Beszel
 
@@ -1772,23 +1800,22 @@ home network.
    agent, whose hub address resolves to the server on the homelab VLAN — reach the
    hub through Caddy from those networks (see [Beszel](#beszel)). Your ranges live
    only in this host file, not in the repo.
-3. **Point the names at the server.** On the router, answer the `shiva.co` domain with the
-   server's home-network address. Then forward the public names to the router's
-   upstream resolver, so the public names still resolve through their own records:
+3. **Point the names at the server.** The DNS rules are in
+   [DNS: who answers what](#dns-who-answers-what): the router answers the whole
+   `shiva.co` domain with the server, and each public name needs its own `server=`
+   line on the router, or it gets the server's address too.
 
    ```bash
    uci add_list dhcp.@dnsmasq[0].server='/vpn.shiva.co/127.0.0.1#5453'
    uci add_list dhcp.@dnsmasq[0].server='/gateway.shiva.co/127.0.0.1#5453'
    uci commit dhcp && /etc/init.d/dnsmasq restart
    ```
-   Check the `shiva.co` line with `uci show dhcp` before restarting. It should point to the server's
-   home-network address. Add it only if it's missing. Public names go on the `server` list, one line
-   each. New internal services need no router change. Public names do: add a `server` line for each
-   new public name.
-   Then check that the public names still resolve to public addresses:
+   Check the `shiva.co` line with `uci show dhcp` before restarting; add it only if
+   it's missing. Then check that the public names still resolve to public addresses:
    `dig +short vpn.shiva.co @<router-address>` should print the Oracle VM's address.
-   If it prints the server's address, dnsmasq is giving the whole-domain answer precedence over
-   the `server` lines, and the public names need their own `address` lines instead.
+   If it prints the server's address, dnsmasq is giving the whole-domain answer
+   precedence over the `server` lines, and the public names need their own `address`
+   lines instead.
 4. **No port forwarding is needed.** Internal names have no public records, so nothing on the
    internet reaches the server through the router. VPN clients reach it through the tunnel.
 
@@ -1796,12 +1823,10 @@ home network.
 
 ```bash
 sudo systemctl --user -M caddy@ status caddy.service
-curl -sI https://vault.shiva.co | head -n 1
-curl -sI https://photos.shiva.co | head -n 1
 ```
 
-From the home network or the VPN, these should answer with a trusted certificate. From
-anywhere else, the names don't resolve to the server.
+The curl checks through the proxy are in [Checks](#checks), under
+[Network, DNS and routing](#network-dns-and-routing).
 
 The Caddy image includes the Cloudflare DNS plugin, and the decrypted token is mounted into
 the container. Both are required: the Let's Encrypt DNS challenge for the `shiva.co`
@@ -1841,7 +1866,7 @@ reachable in Drive. The export is one-way: each run overwrites only the files wh
 contents changed, so edits
 made in Drive are overwritten on the next export.
 
-The `github-export.timer` runs `github-export` every day at 03:40. For each
+The `github-export.timer` runs `github-export` daily. For each
 repo it clones shallowly, and copies the default branch's working tree in with rsync, changing only the files whose contents differ. The tree holds files only, with no `.git` directory, and each repo
 carries a small `.export` file naming the repo and the commit it came from.
 
@@ -1868,20 +1893,6 @@ carries a small `.export` file naming the repo and the commit it came from.
 - **Ownership.** Files are owned by the `docs-sync` service user, which also runs
   the export. The admin account is in its group, so it can read and manage the
   files.
-- **Migrating from the old `sync` name.** An older image declared a service user
-  `sync`, which collided with Fedora's built-in `sync` account (UID 5). On a server
-  that ran such an image, do this once, after the upgrade's reboot has created the
-  `docs-sync` account:
-
-  ```bash
-  getent passwd docs-sync
-  sudo chown -R docs-sync:docs-sync /var/srv/data/Documents /var/lib/github-export \
-      /var/lib/drive-sync /var/cache/drive-sync
-  sudo systemctl start homelab-drive-sync.service
-  ```
-
-  Until the `chown` runs, the syncs fail on the files the old account owns. They retry
-  on their own, so nothing is lost.
 - **Alerts.** `homelab-health` raises a high alert if no export has succeeded
   for 26 hours. The check only runs once the timer is enabled, and a failed run
   also shows up as a failed unit.
@@ -1938,13 +1949,3 @@ carries a small `.export` file naming the repo and the commit it came from.
   choice for now: the Drive account has less free space than the archive needs. A disk failure
   on the server loses the archive. See [Recovery](#recovery) for what to do after a loss, and
   revisit once there's a second copy.
-
-## Checklist
-
-- [ ] No secrets, keys, passwords or real hostnames in the diff (public keys are fine)
-- [ ] Any key change adds or removes exactly the lines you intended
-- [ ] `build` check passes on the pull request (it doesn't run for Markdown-only changes)
-- [ ] New service users go in `rootfs/usr/lib/sysusers.d/`, not `useradd`
-- [ ] Commit messages follow the conventional commits style used here
-- [ ] Changes that affect the server are noted in the PR, with the steps to
-      apply them
