@@ -45,14 +45,14 @@ updates.
 | `rootfs/etc/smartd.conf`, `smart-notify` | Drive health monitoring and its alerts (see [Drive health](#drive-health)) |
 | `rootfs/usr/share/homelab/mail/msmtprc.example` | The email alert template |
 | **Upgrades** | |
-| `rootfs/usr/libexec/homelab/homelab-upgrade`, `homelab-upgrade-verify` | The upgrade helper, and the boot-time check that emails the result (see [Upgrading by hand](#upgrading-by-hand)) |
+| `rootfs/usr/libexec/homelab/homelab-upgrade`, `homelab-upgrade-verify` | The upgrade helper, and the boot-time check that emails the result (see [Upgrades](#upgrades)) |
 | `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer` | The weekly upgrade timer, a full replacement for the stock one (see [Automatic upgrades](#automatic-upgrades)) |
 | **Services** | |
 | `rootfs/etc/containers/systemd/users/` | The quadlets for Caddy, Vaultwarden and Beszel (see [Services](#services)) |
 | `rootfs/usr/share/homelab/caddy/Caddyfile` | Caddy's config (see [Caddy](#caddy)) |
 | `rootfs/etc/sudoers.d/agent`, `agent-journal` | The automation account's rights (see [Automation account](#automation-account)) |
 | **CI** | |
-| `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Weekly rebuild](#weekly-rebuild)) |
+| `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Image builds](#image-builds)) |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
 | `scripts/smoke-test.sh`, `scripts/test-*.sh` | The checks CI runs on every build |
 
@@ -76,11 +76,11 @@ there, not with `useradd` or in the Containerfile. On bootc, `/etc/passwd` and
 `/etc/shadow` keep local changes, so once you've set a password on the server, a
 user added to the image with `useradd` may never reach it.
 
-**Cockpit.** Cockpit's web console listens on port 9090 and accepts your account
-password. It includes a terminal, so it's a second way in that doesn't need your
-SSH key. That's a deliberate choice for convenience. The router keeps port 9090
-private, so keep the sudo password strong. To close it later, bind Cockpit to
-localhost and reach it through `ssh -L 9090:localhost:9090`, or remove it.
+**Cockpit.** Cockpit's web console on port 9090 accepts your account password and
+includes a terminal — a deliberate second way in that doesn't need your SSH key.
+The router keeps the port private, so keep the sudo password strong. To close it
+later, bind Cockpit to localhost and reach it through `ssh -L 9090:localhost:9090`,
+or remove it.
 
 ## Storage
 
@@ -180,19 +180,19 @@ profile uses the same account, with the remote folder `Photos/Outbox`.
 `Documents/` syncs both ways with the personal Google Drive (Main Account), using rclone
 bisync. The sync runs as the `docs-sync` user and has three parts:
 
-- `homelab-drive-changes.timer` checks Drive once a minute for changes made in Drive or the
-  mobile app. It asks for a sync only when something changed, through `homelab-drive-sync.path`.
-  A quiet Drive costs one small request a minute, and a token refresh about once an hour. The
-  check reads Drive and never writes to it. The sync saves the change position as it starts and
-  keeps it once the run succeeds, so edits made during a run are picked up by the next check,
-  and the run's own uploads and downloads don't start another one.
+- `homelab-drive-changes.timer` checks Drive once a minute for changes made in Drive
+  or the mobile app, and asks for a sync through `homelab-drive-sync.path` only when
+  something changed. A quiet Drive costs one small request a minute and a token
+  refresh about once an hour; the check never writes to Drive. Edits made during a
+  run are picked up by the next check, and the run's own transfers don't start
+  another one.
 - `homelab-drive-sync.timer` runs the sync every hour, as a backstop for a check that failed.
   Each sync lists the whole Drive. With `--fast-list` that takes about 13 seconds on the
   current Drive; without it, it took about two and a half minutes.
 - `homelab-drive-watch.service` starts a sync a few seconds after a change under
-  `Documents/` stops. It skips `Projects/`. A change that happens while a sync is running is
-  ignored, since it's usually the sync's own download. So a local edit made during a sync waits
-  for your next edit, or for the hourly backstop timer.
+  `Documents/` stops. It skips `Projects/`. A change during a running sync is
+  ignored — it's usually the sync's own download — so a local edit made then waits
+  for your next edit or the hourly backstop.
 - `drive-sync` is the script that runs bisync. A failed run stops early rather than
   deleting anything: `--max-delete 20` aborts a run that would delete more than 20 files.
   It's a file count, not a percentage, so moving a large folder looks like deletions and
@@ -465,22 +465,21 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
    Photos' **Free Up Space**. The FolderSync profile then removes the deleted
    files from the outbox on its next run.
 
-**What the review page does.** When you save a date, it writes the date, time
-zone offset and any location into the file's EXIF with ExifTool, so Google Photos
-sees the right date after upload. The date is written as local wall time for
-both kinds; photos also get the time-zone offset tags, which video formats
-don't have, so a video's absolute instant is only as good as the viewer's time
-zone. It also records the file in `Scratch/Photos/.review`, which lets
-`photos-ingest` know the file has been dated. If the file changes after review,
-it's listed again.
+**What the review page does.** Saving a date writes the date, time zone offset and
+any location into the file's EXIF with ExifTool, so Google Photos sees the right
+date after upload. The date is written as local wall time; photos also get the
+time-zone offset tags, which video formats don't have, so a video's absolute
+instant is only as good as the viewer's time zone. The save is recorded in
+`Scratch/Photos/.review`, which lets `photos-ingest` know the file has been dated;
+if the file changes afterwards, it's listed again.
 
 It warns, without blocking the save, if the date you choose is later than the
 date in a WhatsApp or WeChat filename. Those dates mark when the file was saved or
 received, which is the latest the photo could have been taken.
 
-Thumbnails come from `vipsthumbnail`, which handles JPEG, PNG, WebP and HEIC.
-Videos get a thumbnail from `ffmpegthumbnailer` when Fedora's ffmpeg can decode the
-codec. Otherwise they show a placeholder.
+Thumbnails come from `vipsthumbnail` (JPEG, PNG, WebP, HEIC); videos get one from
+`ffmpegthumbnailer` when Fedora's ffmpeg can decode the codec, otherwise a
+placeholder.
 
 To date a batch, tick several files and save once: the date, time, offset and
 location apply to all of them. The page keeps the date, time and offset between
@@ -524,32 +523,29 @@ drops `.review` entries for files that have left the inbox.
 
 **The review tool.**
 
-- **Where it lives.** The code is in the image, at `/usr/bin/photos-review` and
-  `/usr/share/photos-review/`. Its data is in `/var/srv/data/Scratch/Photos/` (the inbox,
-  `.review` and `manifest`), and the archive it files into is `/var/srv/data/Photos/`. The thumbnail cache is in
-  `/var/cache/photos-review/`, which systemd manages and which is never backed up.
-  Thumbnails unused for 30 days are removed.
-- **How it runs.** As the unprivileged `photos` user, in a systemd sandbox where
-  only the photo tree and the cache are writable. It parses files other people
-  sent you, so it doesn't run as root.
-- **How to reach it.** It runs as the `photos-review` service on port 8765, and
-  it listens on loopback only. Caddy serves it at `https://photos.shiva.co`, and
-  Caddy's allow-list applies, the same as for Homepage and Vaultwarden. Nothing
-  can reach port 8765 directly from the network.
-- **Hostnames.** The page answers requests to the server's IP addresses, its own
-  hostname, `localhost`, and `photos.shiva.co`. Caddy keeps the requested name in
-  the Host header, so the name must be listed. It's set in the unit. Anything else
-  gets a 403. This stops other websites from reaching the page through DNS rebinding.
-- **Configuration.** Set `PHOTOS_REVIEW_BIND` or `PHOTOS_REVIEW_HOSTS` in
-  `/var/lib/homelab/config/photos-review.env` to override the defaults. The file is
-  optional. Then run `sudo systemctl restart photos-review`.
-- **Operating it.** Check its state with `systemctl status photos-review`, and
-  read its log with `journalctl -u photos-review`.
-- **Limits.** There's no login, and the host has no firewall, so the router is the
-  only protection. Saves must be JSON from the page itself, so another website
-  can't change your photos through your browser. The page loads Leaflet from
-  cdnjs, with integrity checks, and map tiles from OpenStreetMap, so the browser
-  needs internet access.
+- **Where it lives.** Code at `/usr/bin/photos-review` and `/usr/share/photos-review/`;
+  data in `/var/srv/data/Scratch/Photos/` (the inbox, `.review` and `manifest`); the
+  archive it files into is `/var/srv/data/Photos/`. The thumbnail cache is
+  `/var/cache/photos-review/`, managed by systemd and never backed up; thumbnails
+  unused for 30 days are removed.
+- **How it runs.** As the unprivileged `photos` user, in a systemd sandbox where only
+  the photo tree and the cache are writable — it parses files other people sent you,
+  so it doesn't run as root.
+- **How to reach it.** The `photos-review` service listens on loopback port 8765;
+  Caddy serves it at `https://photos.shiva.co` under the same allow-list as Homepage
+  and Vaultwarden. Nothing reaches port 8765 directly from the network.
+- **Hostnames.** The page answers the server's IP addresses, its hostname,
+  `localhost` and `photos.shiva.co`; anything else gets a 403, which stops other
+  websites reaching the page through DNS rebinding.
+- **Configuration.** `PHOTOS_REVIEW_BIND` or `PHOTOS_REVIEW_HOSTS` in the optional
+  `/var/lib/homelab/config/photos-review.env`, then `sudo systemctl restart
+  photos-review`. Check state with `systemctl status photos-review`, logs with
+  `journalctl -u photos-review`.
+- **Limits.** No login, and the host has no firewall, so the router is the only
+  protection. Saves must be JSON from the page itself, so another website can't
+  change your photos through your browser. The page loads Leaflet from cdnjs, with
+  integrity checks, and map tiles from OpenStreetMap, so the browser needs internet
+  access.
 
 **Rules for the Pixel XL:**
 
@@ -1055,19 +1051,6 @@ and from `AllowUsers` in the SSH config, then upgrade the server.
 
 ## Maintenance
 
-```bash
-homelab-upgrade              # upgrade to the current :stable, verify it, then reboot
-bootc status                 # current, staged and rollback deployments
-sudo bootc upgrade --check   # is a newer image available?
-sudo bootc rollback          # go back to the previous image, then reboot
-sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<GOOD_COMMIT>   # pin a known-good build
-```
-
-`homelab-upgrade` is the normal way to upgrade. It's on the default PATH through
-`/usr/bin/homelab-upgrade`, a symlink made at image build time (`/usr` is read-only on
-the running system, so it can't be created on the server). It runs as root. The raw `bootc upgrade` still
-works, but it doesn't check what it queued, so use the helper unless you need to.
-
 ### Scheduled tasks
 
 Everything that runs on a timer, in server time (Korea, UTC+9). Nothing else runs on a
@@ -1109,215 +1092,150 @@ Check what's scheduled and when it last ran:
 systemctl list-timers --all
 ```
 
-### Upgrading by hand
+### Upgrades
 
-`homelab-upgrade` does four things, and prints each step as it goes:
+```bash
+homelab-upgrade              # upgrade to the current :stable, verify it, then reboot
+bootc status                 # current, staged and rollback deployments
+sudo bootc upgrade --check   # is a newer image available?
+sudo bootc rollback          # go back to the previous image, then reboot
+sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<GOOD_COMMIT>   # pin a known-good build
+```
 
-1. **Finds the target.** It reads the image that `:stable` points to in the registry,
-   and records the amd64 digest. It also prints the digest the server is running now.
+`homelab-upgrade` is the normal way to upgrade. It's on the default PATH through
+`/usr/bin/homelab-upgrade`, a symlink made at image build time (`/usr` is read-only on
+the running system, so it can't be created on the server). It runs as root. The raw
+`bootc upgrade` still works, but it doesn't check what it queued, so use the helper
+unless you need to.
+
+The helper does four things, and prints each step as it goes:
+
+1. **Finds the target.** It reads the amd64 digest that `:stable` points to in the
+   registry, and prints the digest the server is running now.
 2. **Runs `bootc upgrade`,** showing its output as it runs.
 3. **Checks the queued image.** It compares the digest `bootc` queued with the target.
    If they differ, it stops and doesn't reboot.
-4. **Finalises and reboots.** It finalises the staged image while the system is running,
-   and makes the new deployment the default if needed. It records the expected digest
-   for the boot-time check. Then it counts down from 10 seconds. Press **Enter** to
-   reboot straight away, or **Ctrl-C** to cancel. Cancelling leaves the upgrade queued,
-   so it applies at the next boot.
+4. **Finalises and reboots.** It finalises the staged image while the system is
+   running, and makes the new deployment the default if needed. It records the expected
+   digest for the boot-time check. Then it counts down from 10 seconds: **Enter**
+   reboots straight away, **Ctrl-C** cancels. Cancelling leaves the upgrade queued, so
+   it applies at the next boot.
 
-Expect the output to look like this:
+**Why it finalises early.** At shutdown, OSTree can't remount `/boot` read-write, so
+the staged image used to be dropped and the server rebooted into the old one.
+Finalising while the system is running avoids that. The `/boot` automount is also
+masked (see below).
 
-```
-[18:02:11] Step 1/4: finding the target
-[18:02:11] Booted now: sha256:...
-[18:02:12] Target (amd64 image in :stable): sha256:...
-[18:02:12] Step 2/4: running bootc upgrade. Its output follows.
-...
-[18:02:40] Step 3/4: checking the queued image
-[18:02:40] OK: the queued image is the target.
-[18:02:40] Step 4/4: finalise, check the default, and reboot
-[18:02:41] Finalising the staged image (ostree admin finalize-staged)
-[18:02:43] Recorded the expected digest for the boot-time check.
-```
-
-**Why it finalises early.** The usual place for this step is shutdown. At shutdown,
-OSTree can't remount `/boot` read-write, so the staged image was dropped, and the server
-rebooted into the old one. Finalising while the system is running avoids that. The
-`/boot` automount is also masked (see [Automatic upgrades](#automatic-upgrades)).
-
-**Why the digests look different.** The registry's `:stable` tag points to an index,
-which lists one image per platform. `cosign` and the registry report the index digest.
-`bootc` reports the amd64 image inside it. The helper compares the amd64 digest, so
-the two numbers match even though they differ.
+**Why the digests look different.** The registry's `:stable` tag points to an index
+listing one image per platform: `cosign` and the registry report the index digest,
+`bootc` the amd64 image inside it. The helper compares the amd64 digest, so the two
+numbers match even though they differ.
 
 **If it says MISMATCH,** don't reboot. Run `sudo bootc status` and check the staged
-deployment. Then run the helper again, since `:stable` may have moved on.
+deployment, then run the helper again, since `:stable` may have moved on.
 
-After a reboot, `sudo bootc status | grep imageDigest | head -1` shows the running digest.
-The boot-time check also emails the result, so you don't need to check by hand.
+After a reboot, `sudo bootc status | grep imageDigest | head -1` shows the running
+digest; the boot-time check also emails the result.
 
-### Automatic upgrades
+#### Automatic upgrades
 
 The server upgrades itself every Thursday at 04:00 KST (Wednesday 19:00 UTC), with up
-to 10 minutes of random delay. CI rebuilds the image two hours earlier, at 02:00 KST, so
-the upgrade picks up the newest build. If the server is off at the scheduled time, it
-runs at the next boot.
+to 10 minutes of random delay. CI rebuilds the image two hours earlier, at 02:00 KST,
+so the upgrade picks up the newest build. If the server is off at the scheduled time,
+it runs at the next boot.
 
-The timer is `bootc-fetch-apply-updates.timer`, and the schedule is set inline in
-`rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer` (`OnCalendar=Wed *-*-* 19:00:00
-UTC`, `RandomizedDelaySec=10m`). That file is a full replacement for the distribution's unit,
-so its default intervals don't apply. Don't add a drop-in for the schedule: a drop-in
-*appends* to the unit, so a second `OnCalendar=` would schedule the upgrade twice.
+The timer is `bootc-fetch-apply-updates.timer`, scheduled inline in
+`rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer`
+(`OnCalendar=Wed *-*-* 19:00:00 UTC`, `RandomizedDelaySec=10m`). That file is a full
+replacement for the distribution's unit, so its default intervals don't apply. Don't
+add a drop-in for the schedule: a drop-in *appends*, so a second `OnCalendar=` would
+schedule the upgrade twice.
 
-The service runs `homelab-upgrade --unattended` (see
-[Upgrading by hand](#upgrading-by-hand)) in place of the stock `bootc upgrade --apply`,
-which can't finalise a staged image at shutdown. The run goes like this:
-
-1. **Target.** The helper reads the amd64 digest that `:stable` points to.
-2. **Nothing to do.** If the server is already on that digest, the run ends. Nothing
-   reboots. This is the usual case.
-3. **Stage and check.** Otherwise it runs `bootc upgrade`, then checks that the queued
-   digest matches the target. A mismatch ends the run without rebooting.
-4. **Finalise.** It finalises the staged image while the system is running, and makes
-   the new deployment the default if needed. If that fails, the run ends without rebooting.
-5. **Reboot.** It records the expected digest, waits 10 seconds, and reboots.
-6. **Check.** Greenboot runs its required checks. If they keep failing, greenboot rolls
-   back to the previous image.
+The service runs `homelab-upgrade --unattended`: the same four steps, without the
+countdown. If the server is already on the target digest, nothing reboots — the usual
+case. If a boot fails, greenboot rolls back to the previous image.
 
 **The `/boot` automount.** systemd generates an automount for the ESP, and it sits in
-front of OSTree's `/boot` bind mount. When that automount idles out, it's torn down, and
-OSTree's remount of `/boot` fails. The image masks it with `boot.automount` pointing to
-`/dev/null`, so `/boot` stays a plain mount. This is a workaround for the upstream issue
-that causes the problem: see the [tracker issue](https://github.com/cgwalters-forge/tracker/issues/86).
-Check it after an upgrade with `systemctl status boot.automount` (it should say masked)
-and `findmnt /boot` (it should show ext4, not autofs).
-
-**Greenboot and `/boot`.** Greenboot makes `/boot` read-write for its own checks, and
-sets it back to read-only afterwards. That's expected.
+front of OSTree's `/boot` bind mount. When that automount idles out it's torn down,
+and OSTree's remount of `/boot` fails. The image masks it with `boot.automount`
+pointing to `/dev/null`, so `/boot` stays a plain mount — a workaround for the
+upstream [tracker issue](https://github.com/cgwalters-forge/tracker/issues/86).
+Check it after an upgrade: `systemctl status boot.automount` (should say masked) and
+`findmnt /boot` (should show ext4, not autofs). Greenboot makes `/boot` read-write
+for its own checks and sets it back afterwards; that's expected.
 
 **Notifications.** After the reboot, the boot-time check (`homelab-upgrade-verify`)
 emails either `Upgrade applied` or an urgent `Upgrade did not apply`, which gives the
 expected and booted digests. The boot report also emails `Homelab image changed` when
 the digest changes. A failed run shows up as a failed unit in the next hourly health
-check. The status summary is sent on Thursdays at 19:00 KST, after the upgrade, so it
-includes the outcome.
+check. The status summary on Thursdays at 19:00 KST includes the outcome.
 
-Check the timer and the previous run:
+**Rollback.** After each boot, greenboot runs the required checks in
+`rootfs/etc/greenboot/check/required.d/`: `sshd`, `cockpit.socket` and `chronyd`, and
+`photos-review` when the data disk is mounted, each with 60 seconds to start. If the
+checks keep failing, greenboot rolls back to the previous image. Check the outcome
+with `journalctl -u greenboot-healthcheck.service -b` and `bootc status`.
 
-```bash
-systemctl list-timers bootc-fetch-apply-updates.timer
-journalctl -u bootc-fetch-apply-updates.service -b -1   # the previous run
-```
+**Pausing.** `sudo systemctl disable --now bootc-fetch-apply-updates.timer` stops
+automatic upgrades; re-enable it with `sudo systemctl enable --now
+bootc-fetch-apply-updates.timer`. To upgrade now, run `homelab-upgrade`.
 
-**Rollback.** After each boot, greenboot runs health checks. The required checks
-are in `rootfs/etc/greenboot/check/required.d/`. They test `sshd`, `cockpit.socket`
-and `chronyd`, and `photos-review` when the data disk is mounted. Each unit gets 60
-seconds to start. If the checks keep failing, greenboot rolls back to the
-previous image. Check the outcome with:
+**Before you rely on it,** run one manual upgrade and one `bootc rollback` on the
+server, so you've seen both work.
 
-```bash
-journalctl -u greenboot-healthcheck.service -b
-bootc status
-```
+### Image builds
 
-**Pausing automatic upgrades.** To stop them, run
-`sudo systemctl disable --now bootc-fetch-apply-updates.timer`. Re-enable it
-with `sudo systemctl enable --now bootc-fetch-apply-updates.timer`. To upgrade
-now, run `sudo /usr/libexec/homelab/homelab-upgrade`, or `homelab-upgrade` once it's
-on your PATH.
+Nothing updates automatically except the weekly rebuild. The image tracks
+`fedora-bootc:latest` in the `FROM` line, so each weekly build — Thursday 02:00 KST
+(Wednesday 17:00 UTC) — picks up Fedora package fixes, and a new Fedora release when
+one is published, without a commit. The server has no test copy, so a new release is
+the riskiest kind of change, and this policy accepts that risk; to pin a release
+again, change the `FROM` line to the release number, such as `fedora-bootc:46`.
 
-**Before you rely on it,** run one manual upgrade and one `bootc rollback` on
-the server, so you've seen both work.
+CI publishes only when the image contents changed. It fingerprints the image (every
+file and symlink on the root filesystem, plus the installed packages) and compares
+the result with the `org.homelab.image-fingerprint` label on the published `:stable`,
+read with `skopeo` (metadata only). If they match, nothing is pushed, so the server
+sees no new image and doesn't reboot. The check fails open: if the published image
+can't be read or has no label, CI publishes. **Force a publish** from the Actions
+tab by running the workflow manually with `force` set to true.
 
-### Repo maintenance
+`scripts/image-fingerprint.sh` defines what's covered, and lists the excluded paths
+at the top — runtime and build noise such as files Docker injects, dnf history and
+account-creation dates. Each build uploads the per-file list as the
+`fingerprint-files-<sha>` artifact; if the fingerprint changes without a real change,
+download two lists, diff them, and add the varying file to the exclusions.
 
-Nothing updates automatically except the weekly rebuild. Each rebuild installs
-the latest Fedora packages, so packages stay current without any changes here.
-Check these by hand:
+Each publish is gated:
 
-| What | When | How |
-|---|---|---|
-| Fedora release | Automatic | The image tracks `fedora-bootc:latest`, so each weekly build picks up a new release when Fedora publishes one. See [Fedora release tracking](#fedora-release-tracking) |
-| GitHub Actions pins | Every few months | See below |
-| Fedora packages | Automatic | Weekly rebuild, plus a merge when you change something |
+1. **The smoke test** runs against the built image before anything is published: the
+   tools exist, `sshd` accepts its config, the units, the caddy quadlet and the
+   service users are valid, the photo scripts parse and their shared data files
+   round-trip, and the signature policy names the image being published. A failing
+   check fails the build. The job summary shows the results, and the **package
+   changes** since the last main build, so a major version jump is visible.
+2. **Greenboot** rolls the server back if the services it requires don't start after
+   an upgrade (see [Upgrades](#upgrades)).
 
-### Fedora release tracking
+**What the smoke test doesn't cover.** It doesn't boot the image, so a service that
+fails only at start-up isn't caught. Greenboot covers the services it requires, and
+the rollback covers the rest.
 
-The image tracks `fedora-bootc:latest` in the `FROM` line. Each weekly build starts from
-the current Fedora release, so a new major release reaches the server in the next weekly
-upgrade, without a commit. Each publish is gated, and a server that fails after an upgrade
-rolls back:
+**When Fedora releases a new version,** nothing needs changing in the repo. Watch
+the next weekly build's job summary for major version jumps; the server takes the
+new image in its next weekly upgrade. To apply a change sooner, run `homelab-upgrade`.
 
-1. **The smoke test** runs against the built image before anything is published.
-   It checks that the tools exist, `sshd` accepts its config, the units, the
-   caddy quadlet and the service users are valid, the photo scripts parse and
-   their shared data files round-trip, and the signature policy names the image
-   being published. A failing check fails the build, so nothing is published.
-   The results appear in the job summary.
-2. **The package changes** section of the job summary lists what changed in the
-   installed packages since the last main build, so a major version jump is
-   visible.
-3. **A notification** is sent on each publish, if you've set the `NTFY_TOPIC`
-   secret (see below).
-4. **Greenboot** rolls the server back if the services it requires don't start
-   after an upgrade. See [Automatic upgrades](#automatic-upgrades).
-
-**When Fedora releases a new version.** Nothing needs changing in the repo. Watch for the
-next weekly build's job summary, and check its package changes for major version jumps. The
-server takes the new image in its next weekly upgrade, and greenboot rolls it back if the
-required services don't start. The server has no test copy, so a new release is the riskiest
-kind of change, and this policy accepts that risk. To pin a release again, change the `FROM`
-line to the release number, such as `fedora-bootc:46`, and commit it.
-
-**Notifications.** To get a phone notification for each publish, install the ntfy
-app, subscribe to a topic with a long, random name, and add that name as the
-`NTFY_TOPIC` repository secret. Keep the topic name private: anyone who knows it
-can read the notifications.
-
-**What the smoke test doesn't cover.** It doesn't boot the image, so a service
-that fails only at start-up, or a change in behaviour, isn't caught. Greenboot
-covers the services it requires, and the rollback covers the rest.
-
-### Weekly rebuild
-
-CI rebuilds the image every Thursday at 02:00 KST (Wednesday 17:00 UTC). This
-picks up Fedora package fixes even when nothing in the repo has changed.
-
-CI publishes only when the image contents changed. It fingerprints the image
-(every file and symlink on the root filesystem, plus the installed packages)
-and compares the result with the `org.homelab.image-fingerprint` label on the
-published `:stable`. It reads that label with `skopeo`, which fetches only the
-image's metadata, not the image. If they match, nothing is pushed, so the server
-sees no new image and doesn't reboot. The job summary shows the decision and the
-fingerprint.
-
-The check fails open. If the published image can't be read, or has no label, CI
-publishes. It only skips when the fingerprints match exactly.
-
-**Force a publish** from the Actions tab: run the workflow manually with
-`force` set to true.
-
-`scripts/image-fingerprint.sh` defines what's covered, and lists the excluded
-paths at the top. They're runtime and build noise, such as files Docker injects,
-dnf history and account-creation dates. Each build uploads the per-file list as
-an artifact, `fingerprint-files-<sha>`. If the fingerprint changes without a real
-change, download two lists and diff them to find the file that varies, then add
-it to the exclusions. The server applies new images in its weekly upgrade (see
-[Automatic upgrades](#automatic-upgrades)).
+**Publish notifications.** To get a phone notification for each publish, install the
+ntfy app, subscribe to a topic with a long, random name, and add that name as the
+`NTFY_TOPIC` repository secret. Keep the topic private: anyone who knows it can read
+the notifications.
 
 **Documentation changes don't build.** Pushes and pull requests that only change
 Markdown files skip CI, since they can't change the image.
 
-### Server OS upgrade
-
-Once a change is merged and `:stable` is published, the server picks it up in
-its next weekly upgrade. To apply it sooner, run `homelab-upgrade` (see
-[Upgrading by hand](#upgrading-by-hand)). If a boot fails, greenboot rolls back on its
-own; to roll back by hand, run `sudo bootc rollback` and reboot.
-
-### GitHub Actions
-
-The actions are pinned to commit SHAs, with the version in a comment. To update
-one, find the commit for the new tag, then change both the SHA and the comment:
+The GitHub Actions are pinned to commit SHAs, with the version in a comment. To
+update one, find the commit for the new tag, then change both the SHA and the
+comment:
 
 ```bash
 gh api repos/actions/checkout/commits/v7 --jq .sha
@@ -1325,53 +1243,19 @@ gh api repos/actions/checkout/commits/v7 --jq .sha
 
 ### Image signing
 
-CI signs both published images with a key pair that lives outside the repo. The
-private key is a GitHub secret. The public key is in the image, at
-`rootfs/etc/containers/homelab-image-signing.pub`, and the server uses it to check
-signatures. Each signature is made over the image's digest, not its tag, so it
-can't be moved to a different image.
+CI signs both published images with a key pair that lives outside the repo: the
+private key is a GitHub secret (`COSIGN_PRIVATE_KEY`, with `COSIGN_PASSWORD`), the
+public key is in the image at `rootfs/etc/containers/homelab-image-signing.pub`, and
+the server uses it to check signatures. Each signature is made over the image's
+digest, not its tag, so it can't be moved to a different image.
 
-The signature policy is in the image, at `rootfs/etc/containers/policy.json`. It
-rejects any image that isn't listed. It accepts `homelab-os` and
-`caddy-cloudflare` only when they're signed with this key, and accepts the
-Vaultwarden image (`docker.io/vaultwarden/server`) without a signature, since it
-isn't built here. Podman and `bootc` read
-the policy on every pull, so the server needs no setup beyond installing the image.
+The signature policy, `rootfs/etc/containers/policy.json`, rejects any image that
+isn't listed. It accepts `homelab-os` and `caddy-cloudflare` only when they're signed
+with this key, and the Vaultwarden image (`docker.io/vaultwarden/server`) without a
+signature, since it isn't built here. Podman and `bootc` read the policy on every
+pull, so the server needs no setup beyond installing the image.
 
-#### First-time setup
-
-These steps are done once. They're already complete for the current key.
-
-**Create the key.** On a workstation, in a folder outside the repo and outside any
-synced folder:
-
-```bash
-cosign generate-key-pair
-```
-
-It asks for a password, and writes `homelab-image-signing.key` (encrypted) and `homelab-image-signing.pub`. Then:
-
-1. Store `homelab-image-signing.key` and its password in your password manager, and delete the
-   files from disk.
-2. Add both as secrets to the `homelab-os` repo, from the repo folder:
-
-   ```bash
-   gh secret set COSIGN_PRIVATE_KEY < /path/to/homelab-image-signing.key
-   gh secret set COSIGN_PASSWORD
-   ```
-
-   The second command prompts for the password.
-3. Copy `homelab-image-signing.pub` to `rootfs/etc/containers/homelab-image-signing.pub`, and commit it.
-
-Don't run a build until both the secrets and the public key are in place. Without the
-key, the signing step fails. Without the key file, the policy can't be read, so every
-pull fails. The smoke test checks that the public key is in the image.
-
-**Sign the current images.** Images published before this key existed have no
-signature. After the key is in place, a push to `main` signs both images. Then verify
-them.
-
-**Verify an image.** From the repo folder, with `cosign` installed:
+Verify an image from the repo folder, with `cosign` installed:
 
 ```bash
 cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
@@ -1380,43 +1264,36 @@ cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shiv
 
 A signed image prints its signature details and exits with status 0. Anything else
 means the image wasn't signed with this key, and it shouldn't be installed or run.
+On the server, [Fresh installation](#fresh-installation) step 5 checks that the
+policy works.
 
-**Check the policy on the server.** Once the server is installed, follow
-[Fresh installation](#fresh-installation), step 5.
+Nothing needs doing for normal updates: CI signs each publish, and a failed signing
+step fails the publish, so an unsigned image never reaches the server. If an upgrade
+fails, check the signing step in that build's CI log.
 
-#### Ongoing
-
-Nothing needs doing for normal updates. CI signs each publish, and the server checks
-each pull against the policy. If a signing step fails, the publish fails with it, so
-an unsigned image never reaches the server. If an upgrade fails, check the signing
-step in the CI log for that build.
-
-#### Less common changes
-
-- **Adding an image to the policy.** Do this when a new service image comes from
-  another registry, or when you publish a new image of your own. Add an entry for
-  it to `policy.json`. Vaultwarden is already there: its official image isn't
-  signed by this repo, so the policy accepts it with `insecureAcceptAnything`. For
-  your own images, use the same key instead. Use `insecureAcceptAnything` only for
-  images you've checked yourself. Until an image is listed, the server rejects it.
-- **Renaming or moving an image.** Do this if you rename or transfer a repo, or
-  change the owner of a published image. The key still works, but the policy names
-  the image path, so update the scope in `policy.json` and every image reference in
-  the quadlets and the README in the same change.
-- **Restoring the key.** Do this if the `COSIGN_PRIVATE_KEY` secret is deleted or
-  overwritten. Re-add it from your password manager with `gh secret set`. The secret
-  can't be read back, so the password manager copy is the only backup.
-- **Rotating the key.** Do this if the key or its password may have leaked, or if
-  you lose the password and the key file. Generate a new pair, update both secrets
-  and `homelab-image-signing.pub`, and push to `main` so both images are re-signed. A server
-  keeps trusting the old key until it upgrades to an image with the new public key,
-  so rotate in one go.
-- **Updating cosign.** Do this when Dependabot opens a PR to update
-  `sigstore/cosign-installer`. Check the signing step in the next build's log before
-  you rely on that build. A major cosign release may change the key format.
-
-**If the policy blocks an upgrade.** The server stays on its current image, so
+**If the policy blocks an upgrade,** the server stays on its current image, so
 nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade again.
+
+Less common changes:
+
+- **Adding an image to the policy.** Add an entry to `policy.json`. Vaultwarden is
+  already there with `insecureAcceptAnything`, because its official image isn't built
+  here; use that only for images you've checked yourself, and the same key for your
+  own. Until an image is listed, the server rejects it.
+- **Renaming or moving an image.** The key still works, but the policy names the
+  image path, so update the scope in `policy.json` and every image reference in the
+  quadlets and the README in the same change.
+- **Restoring the key.** If the `COSIGN_PRIVATE_KEY` secret is deleted or
+  overwritten, re-add it from your password manager with `gh secret set`. The secret
+  can't be read back, so that copy is the only backup.
+- **Rotating the key.** If the key or its password may have leaked, generate a new
+  pair with `cosign generate-key-pair`, update both secrets and
+  `homelab-image-signing.pub`, and push to `main` so both images are re-signed. A
+  server keeps trusting the old key until it upgrades to an image with the new public
+  key, so rotate in one go.
+- **Updating cosign.** When Dependabot opens a PR for `sigstore/cosign-installer`,
+  check the signing step in the next build's log before you rely on that build; a
+  major cosign release may change the key format.
 
 ## Network, DNS and routing
 
@@ -1875,12 +1752,13 @@ carries a small `.export` file naming the repo and the commit it came from.
 
 - **Which repos.** Every owned repo with a `group-*` topic is exported, except the
   `archive` group. A copy whose repo later leaves the listing — deleted, renamed, or
-  added to an exclude file — stays in `Projects/` until you remove it by hand; the
-  export only removes archived repos' copies, the legacy group layout, and files a repo has dropped (see Removals below). The repos held back by name are listed in
-  `rootfs/usr/share/homelab/github-export-exclude` in this repo, which the laptop clone
-  also reads, so the server and the laptop agree. A host can add more names in
-  `/var/lib/homelab/config/github-export-exclude`. Either file takes one repo per line, as
-  `name` or `owner/name`.
+  excluded — stays in `Projects/` until you remove it by hand; the export only
+  removes archived repos' copies, the legacy group layout, and files a repo has
+  dropped (see Removals below). Repos held back by name are listed in
+  `rootfs/usr/share/homelab/github-export-exclude`, which the laptop clone also
+  reads, so server and laptop agree; a host can add more in
+  `/var/lib/homelab/config/github-export-exclude`. Either file takes one repo per
+  line, as `name` or `owner/name`.
 - **Removals.** The export never deletes a file just because the folder doesn't
   have it in the repo. For each repo it keeps a list of the files it wrote, in
   `/var/lib/github-export/<repo>.files`, and removes a file only when it's on that
@@ -1895,11 +1773,10 @@ carries a small `.export` file naming the repo and the commit it came from.
 - **Ownership.** Files are owned by the `docs-sync` service user, which also runs
   the export. The admin account is in its group, so it can read and manage the
   files.
-- **Migrating from the old `sync` name.** An image before this change declared a
-  service user called `sync`, which collided with Fedora's built-in `sync` account
-  (UID 5), so the jobs ran as that account. On a server that has run such an image,
-  do this once, after the upgraded image has booted. The `docs-sync` account is created
-  at boot, so the upgrade's reboot must come first:
+- **Migrating from the old `sync` name.** An older image declared a service user
+  `sync`, which collided with Fedora's built-in `sync` account (UID 5). On a server
+  that ran such an image, do this once, after the upgrade's reboot has created the
+  `docs-sync` account:
 
   ```bash
   getent passwd docs-sync
