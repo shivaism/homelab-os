@@ -89,9 +89,8 @@ The data disk is mounted by `var-srv-data.mount`, after an fsck. Then
 owners. It only runs once the disk is mounted, so it never creates them on the OS
 disk by mistake.
 
-Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) and
-`Scratch/` (photo uploads waiting to be dated, and the photo outbox for the Pixels). Never share
-`Apps/`, which holds service state and database dumps, including Vaultwarden's.
+Three of these directories are shared over Samba: `Documents/`, `Photos/` and
+`Scratch/`. See [Network shares](#network-shares).
 
 ```
 /var/srv/data/
@@ -122,15 +121,13 @@ Three directories are shared over Samba: `Documents/`, `Photos/` (the archive) a
     hourly backstop or your next edit.
   - `Projects/` is excluded from the watcher. It's exported on its own
     schedule, so it wouldn't trigger a sync.
-- **`Projects`** holds plain-file checkouts of each GitHub repo. It's exported
-  from Git, so edits made in Drive are overwritten on the next export. See
-  [GitHub project export](#github-project-export).
 - **Photos** follow the flow described in [Photos](#photos) below.
 
 ### Network shares
 
 Three folders are shared over SMB: `Documents` (read-write), `Photos` (the archive,
-read-write) and `Scratch` (the photo uploads and outbox, read-write). The config is
+read-write) and `Scratch` (the photo uploads and outbox, read-write). Never share `Apps/`,
+which holds service state and database dumps, including Vaultwarden's. The config is
 `rootfs/etc/samba/smb.conf` in the repo. Only the home network and the VPN can connect.
 The router is the firewall, since the host has none. Its zone forwarding (`lan` and `vpn`
 to `homelab`) controls who can reach the shares.
@@ -332,11 +329,6 @@ before it replaces the previous dump, and a success is recorded with `backup-suc
 so the health check alerts if the dump stops running. The live database is not what
 restic should back up; the dump is.
 
-| Target | Method |
-|---|---|
-| Backup Account (`<backup-account-email>`), `Backups` folder | Restic, nightly |
-| Oracle VM, over SFTP | A copy of the restic repository, run by hand (see below) |
-
 Retention keeps 7 daily, 4 weekly and 6 monthly snapshots. A `restic check` runs
 weekly.
 
@@ -421,9 +413,9 @@ repository is set up, each run skips — its unit checks for the credentials the
 creates, and does nothing while they're missing, so a not-yet-set-up server doesn't
 accumulate a failed unit and an alert every night.
 
-Container images and the rclone bisync cache aren't backed up. The photo library
-isn't in restic either. It's protected by the Pixel XL's Google Photos backups and
-by the library itself, as described under [Photos](#photos).
+Container images and the rclone bisync cache aren't backed up. The photo archive
+isn't in restic either; see [Known gaps](#known-gaps) for why, and [Photos](#photos)
+for what protects it instead.
 
 ## Photos
 
@@ -501,7 +493,9 @@ blank, it asks before saving midnight.
   `DateTimeOriginal`, or `CreateDate` or `MediaCreateDate` for videos, from 1990
   onward. Zero dates (`0000:00:00`) don't count. WhatsApp and WeChat files always
   need review, because their dates record when they were saved, and WeChat videos
-  can carry a date that isn't the capture time. Anything else stays in `Scratch/Photos/Inbox/`
+  can carry a date that isn't the capture time. The rule lives in both
+  `photos-ingest` and `photos-review`; if a kind of WeChat file turns out to
+  carry a reliable capture date, lift the exception in both. Anything else stays in `Scratch/Photos/Inbox/`
   and is listed as needing a date. The rule doesn't depend on the phone's make or
   model, so a new phone needs no changes.
 - A file whose original content has already been archived is removed from the
@@ -687,7 +681,12 @@ runs in a row before its alert, since one failed probe may be a blip.
 
 **Set up on the server:**
 
-1. Set the ntfy topic (see the SMART section).
+1. Set the ntfy topic, keeping it out of the repo:
+
+   ```bash
+   echo 'your-topic-name' | sudo tee /var/lib/homelab/alerting/ntfy-topic
+   ```
+
 2. Create a check at healthchecks.io with a 60-minute period and a 30-minute grace
    period. Store its ping URL outside the repo:
 
@@ -791,12 +790,7 @@ health check. A drive that disappears from the scan alerts, instead of quietly
 dropping out of the checks. The file lists `/dev/nvme0` and `/dev/sda`; check
 the names on your server with `lsblk` and change the file in the repo if yours
 differ. Drives found by the scan but not listed are still watched by `smartd`.
-
-To set the ntfy topic on the server, keep it out of the repo:
-
-```bash
-echo 'your-topic-name' | sudo tee /var/lib/homelab/alerting/ntfy-topic
-```
+The ntfy topic is set during [Monitoring and alerts](#monitoring-and-alerts) setup.
 
 Check the results after install, and after each long test:
 
@@ -910,15 +904,34 @@ go on: the policy or the key is wrong, so fix it before upgrading. See
 ### 6. Finish the one-time setup
 
 These steps need the server running, so they come after the install. Each one
-links to its own section.
+links to its own section. The image's jobs skip cleanly until their setup is
+done, so an unconfigured server doesn't fail everything at once — but the
+router backup alerts every night until step 5 is done.
 
-- **[Caddy](#caddy):** the Cloudflare token, the allow-list, DNS records, and port
-  forwards.
-- **[Monitoring and alerts](#monitoring-and-alerts):** the ntfy topic, the
-  healthchecks.io URL, and the Gmail app password for email alerts.
-- **[Photos](#photos):** the Samba share and the FolderSync profiles.
-- **[Drive health](#drive-health):** a long self-test on each drive, before
-  you store data on it.
+1. **[Drive health](#drive-health):** a long self-test on each drive, before
+   you store data on it.
+2. **[Network shares](#network-shares):** the Samba passwords for `shiva` and
+   `foldersync`, and start Samba.
+3. **[Drive sync](#drive-sync):** the rclone `personal` remote, its encrypted
+   credential, and the first resync.
+4. **[Setting up restic](#setting-up-restic):** the rclone `homelab` remote,
+   the repository password, and `restic init`.
+5. **[Router key](#router-key):** the server's key on both routers, and root's
+   SSH config. Until it's done, the nightly router backup fails.
+6. **[Monitoring and alerts](#monitoring-and-alerts):** the ntfy topic, the
+   healthchecks.io URL, and the Gmail app password for email alerts.
+7. **[Caddy](#caddy):** the Cloudflare token, the allow-list, and the DNS
+   records.
+8. **[Photos](#photos):** `photos-index` before the first ingest, and the
+   FolderSync profiles on the phone and the Pixel XL.
+9. **[GitHub project export](#github-project-export):** the fine-grained
+   token, and the timer.
+10. **[Google Photos upload (gotohp)](#google-photos-upload-gotohp):** the
+    gotohp credentials.
+11. **[Beszel](#beszel):** the hub account, the server agent's key and token,
+    and the routers' agents.
+12. **[Dynamic DNS](#dynamic-dns):** on the router — the Cloudflare token and
+    the updater.
 
 ## SSH access
 
@@ -1722,9 +1735,7 @@ Once the first account exists, the registration endpoint refuses new accounts, e
 if the create-account form still loads in the browser. Check the setting on the server
 with `cat /run/user/902/vaultwarden-signups.env`, which should show `SIGNUPS_ALLOWED=false`.
 
-**Backups.** A nightly dump at 01:30 KST writes a consistent copy of the database to
-`Apps/vaultwarden/dumps/db.sqlite3`. See [Backups](#backups). The live database
-isn't the backup.
+**Backups.** The database is dumped nightly for restic; see [Backups](#backups).
 
 ### GitHub project export
 
@@ -1822,25 +1833,15 @@ carries a small `.export` file naming the repo and the commit it came from.
   `vipsthumbnail` makes HEIC thumbnails, which video codecs `ffmpegthumbnailer`
   can read, that video dates land where Google Photos expects, and that the
   systemd sandbox doesn't block anything. Test with one file of each type first.
-- **Messenger files always need review.** WhatsApp and WeChat files are never
-  trusted automatically, even when they carry a date. If you later find that a
-  kind of WeChat file has a reliable capture date, the exception can be lifted in
-  `photos-ingest` and `photos-review`, which share the same rule.
-- **The review page has no login.** It's meant for the homelab network only.
-- **Cockpit accepts password logins.** See [Image contents](#image-contents).
 - **The Drive change check hasn't run on the server yet.** Its decisions are tested
   with stubs, and the Changes API was checked against the account with a probe. On
   the server, check that an edit made in Drive or the phone app starts a sync within
   about a minute: `journalctl -u homelab-drive-changes.service` shows each check, and
   `journalctl -u homelab-drive-sync.service` shows the run it starts.
-
 - **The photo archive isn't backed up.** `Photos/` (about 779 GB) isn't in restic, by
   choice for now: the Drive account has less free space than the archive needs. A disk failure
   on the server loses the archive. See [Recovery](#recovery) for what to do after a loss, and
   revisit once there's a second copy.
-- **The archive isn't indexed until `photos-index` runs.** Until it has run once, the ingest
-  can't tell a phone upload from a photo already in the archive, and files it twice. Run
-  `sudo photos-index --dry-run`, then `sudo photos-index`, before the first hourly ingest.
 
 ## Checklist
 
