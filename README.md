@@ -20,31 +20,41 @@ updates.
 
 | Path | Purpose |
 |---|---|
+| **Image** | |
 | `Containerfile` | The OS: base image, packages, services, users |
-| `rootfs/` | Files copied into the image: SSH policy, authorized keys, units, scripts and config |
-| `rootfs/usr/lib/sysusers.d/homelab.conf` | Service users, such as `photos`, created at boot |
-| `rootfs/etc/smartd.conf` | Drive health monitoring and self-test schedule |
-| `rootfs/usr/libexec/homelab/homelab-notify` | Sends one alert to the journal and to ntfy |
-| `rootfs/usr/libexec/homelab/homelab-upgrade` | Upgrades to `:stable`, checks the digest, finalises, and reboots |
-| `rootfs/usr/libexec/homelab/homelab-upgrade-verify` | After a reboot, checks that the expected image is running, and emails the result |
-| `rootfs/etc/systemd/system/boot.automount` | Masks the `/boot` automount, which drops staged upgrades |
-| `rootfs/usr/libexec/homelab/vaultwarden-dump` | Nightly consistent copy of the Vaultwarden database, for restic |
-| `rootfs/usr/libexec/homelab/homelab-health` | Checks disks, units, SMART, backups, certificates, services, and photos |
-| `rootfs/usr/libexec/homelab/smart-notify` | Passes smartd warnings to `homelab-notify` |
-| `rootfs/usr/share/homelab/health/expected-drives` | The drives `homelab-health` requires to be present and SMART-healthy |
-| `rootfs/etc/systemd/system/homelab-data-dirs.service` | Creates the data disk's directory layout, with owners, once it's mounted |
-| `.github/workflows/build.yml` | CI: builds on pull requests, publishes from `main` when the image changes, rebuilds weekly |
-| `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
-| `rootfs/usr/bin/photos-ingest` | Files dated photos from `Scratch/Photos/Inbox/` into the archive and `Scratch/Photos/Outbox/` |
-| `rootfs/usr/bin/photos-index` | Indexes the existing archive into the ingest manifest, and lists duplicates. Run once before the first ingest |
-| `rootfs/usr/bin/photos-review` | Web page for dating inbox photos and videos, and writing their EXIF |
+| `rootfs/usr/lib/sysusers.d/homelab.conf` | Service users, such as `photos`, created at boot (see [Image contents](#image-contents)) |
+| `rootfs/etc/ssh/` | The `sshd` policy and the authorized keys (see [SSH access](#ssh-access)) |
+| `rootfs/etc/containers/` | The signature policy and the image's public key (see [Image signing](#image-signing)) |
+| `rootfs/etc/greenboot/` | The boot health checks that can roll an upgrade back (see [Automatic upgrades](#automatic-upgrades)) |
+| `rootfs/etc/systemd/system/` | The units and timers for everything below, plus `var-srv-data.mount` and the masked `boot.automount` |
+| `rootfs/usr/libexec/homelab/` | The scripts the units run |
+| `rootfs/usr/lib/tmpfiles.d/` | Directories and symlinks created at boot, including `/var/lib/homelab/` |
+| **Storage and sync** | |
+| `rootfs/etc/samba/smb.conf` | The Samba shares (see [Network shares](#network-shares)) |
+| `rootfs/usr/libexec/homelab/drive-*` | The Drive sync: change check, bisync, watcher (see [Drive sync](#drive-sync)) |
+| `restic-backup`, `vaultwarden-dump`, `router-backup` | The backup jobs, in `rootfs/usr/libexec/homelab/` (see [Backups](#backups)) |
+| `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/`, with its timer and exclude list (see [GitHub project export](#github-project-export)) |
+| `rootfs/usr/libexec/homelab/router-drift` | Checks the routers' live config against the committed baseline, and alerts on drift (see [Router drift detection](#router-drift-detection)) |
+| **Photos** | |
+| `rootfs/usr/bin/photos-*` | Ingest, index, and the review page (see [Photos](#photos)) |
 | `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
-| `rootfs/usr/libexec/homelab/router-drift` | Checks the routers' live config against the committed baseline in the private `network-topology` repo, and alerts on drift |
-| `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/` |
-| `rootfs/etc/systemd/system/github-export.service` | The export job, run as the `docs-sync` user |
-| `rootfs/etc/systemd/system/github-export.timer` | Runs the export every day at 03:40 |
-| `rootfs/usr/libexec/homelab/gotohp-update` | Installs a newer gotohp-cli release, checked against its checksums |
-| `rootfs/usr/libexec/homelab/gotohp-upload` | Uploads the photo archive to Google Photos, as the `gotohp` user |
+| `rootfs/usr/libexec/homelab/gotohp-*` | The weekly upload of the archive to Google Photos (see [Google Photos upload (gotohp)](#google-photos-upload-gotohp)) |
+| **Monitoring and alerts** | |
+| `rootfs/usr/libexec/homelab/homelab-notify` | Sends one alert to the journal, to ntfy, and by email |
+| `rootfs/usr/libexec/homelab/homelab-health` | The hourly checks, driven by `rootfs/usr/share/homelab/health/` (see [Monitoring and alerts](#monitoring-and-alerts)) |
+| `rootfs/etc/smartd.conf`, `smart-notify` | Drive health monitoring and its alerts (see [Drive health](#drive-health)) |
+| `rootfs/usr/share/homelab/mail/msmtprc.example` | The email alert template |
+| **Upgrades** | |
+| `rootfs/usr/libexec/homelab/homelab-upgrade`, `homelab-upgrade-verify` | The upgrade helper, and the boot-time check that emails the result (see [Upgrading by hand](#upgrading-by-hand)) |
+| `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer` | The weekly upgrade timer, a full replacement for the stock one (see [Automatic upgrades](#automatic-upgrades)) |
+| **Services** | |
+| `rootfs/etc/containers/systemd/users/` | The quadlets for Caddy, Vaultwarden and Beszel (see [Services](#services)) |
+| `rootfs/usr/share/homelab/caddy/Caddyfile` | Caddy's config (see [Caddy](#caddy)) |
+| `rootfs/etc/sudoers.d/agent`, `agent-journal` | The automation account's rights (see [Automation account](#automation-account)) |
+| **CI** | |
+| `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Weekly rebuild](#weekly-rebuild)) |
+| `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
+| `scripts/smoke-test.sh`, `scripts/test-*.sh` | The checks CI runs on every build |
 
 ## Image contents
 
