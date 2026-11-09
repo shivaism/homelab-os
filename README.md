@@ -674,6 +674,27 @@ Keep an encrypted copy of the restic repository on an external drive, separate
 from the server. Keep your Vaultwarden vault synced to at least one device, and
 check that it includes the `credential.secret` attachment and the plaintext secret values.
 
+**The Vaultwarden copy of `credential.secret`.** Restic holds the key from the
+nightly backup on, so the vault is the copy for when restic itself is
+unreachable. Store it as a file attachment on a dedicated item, not pasted into
+notes — the file is binary, and attachments preserve the exact bytes. Record the
+file's size and SHA-256 in the item's notes, and verify a downloaded attachment
+against them before relying on the copy:
+
+```bash
+sudo sha256sum /var/lib/systemd/credential.secret    # on the server; note the hash
+```
+
+The file is root-only, so copy it off the server from a sudo session, upload the
+attachment, then shred the copy. To restore by hand, install the downloaded
+attachment at the default path and let the boot-time unit re-create the
+`secrets/` hard link:
+
+```bash
+sudo install -m 600 ./credential.secret /var/lib/systemd/credential.secret
+sudo systemctl start homelab-creds-key.service       # or just reboot
+```
+
 A rebuild goes in this order:
 
 1. Install the image, then mount the data disk.
