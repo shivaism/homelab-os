@@ -85,4 +85,14 @@ PHOTOS_SCRATCH="$work/Scratch" SERVICE_RESULT=exit-code sh "$status_script"
 get /api/ingest > /dev/null
 grep -q '"ok": false' "$work/body" || fail "a failed ingest was not shown as failed"
 
+# The ingest unit's run wrapper keeps the run's output in the log, and exits with its status.
+printf '#!/bin/sh\necho ingest-ran\necho ingest-warning >&2\nexit 3\n' > "$work/fake-ingest"
+chmod +x "$work/fake-ingest"
+rc=0
+PHOTOS_SCRATCH="$work/Scratch" PHOTOS_INGEST="$work/fake-ingest" \
+    sh "$repo/rootfs/usr/libexec/homelab/photos-ingest-run" || rc=$?
+[ "$rc" = 3 ] || fail "the wrapper exited $rc, not the run's status 3"
+grep -q "ingest-ran" "$work/Scratch/.ingest-log" || fail "the run's output is missing from the log"
+grep -q "ingest-warning" "$work/Scratch/.ingest-log" || fail "the run's error output is missing from the log"
+
 echo "photos-review serving: PASS"

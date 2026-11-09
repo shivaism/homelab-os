@@ -9,7 +9,7 @@ Type=oneshot
 # Runs as the unprivileged photos user, since it moves files sent by other people.
 # The script still drops to photos when run with sudo, so a manual run and this
 # unit behave the same, and the script's root block is simply skipped here.
-ExecStart=/usr/bin/photos-ingest
+ExecStart=/usr/libexec/homelab/photos-ingest-run
 User=photos
 Group=photos
 UMask=0002
@@ -26,8 +26,6 @@ TimeoutStartSec=2h
 ExecStartPre=-/usr/libexec/homelab/photos-ingest-status running
 ExecStartPre=/usr/bin/rm -f /var/srv/data/Scratch/Photos/.ingest-request
 ExecStopPost=/usr/libexec/homelab/photos-ingest-status
-# The last run's output, which the review page shows. Starting a run replaces it.
-StandardOutput=file:/var/srv/data/Scratch/Photos/.ingest-log
 
 # Sandboxing. Only the archive, the scratch area and the cache are writable.
 ProtectSystem=strict
