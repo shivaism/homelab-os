@@ -1,0 +1,35 @@
+#!/bin/bash
+# Keeps a copy of the systemd-creds host key in /var/lib/homelab/secrets, for the
+# nightly restic backup. systemd-creds insists on exactly the file it reads: a 0400
+# regular file with exactly one link. It refuses to follow a symlink (O_NOFOLLOW,
+# "Too many levels of symbolic links") and refuses a file with more than one link
+# ("Operation not permitted"), so no link or mount trick can alias the two paths —
+# this has to be a plain copy. When the two copies diverge the script fails instead
+# of picking one, so the health check alerts and a human decides; the Vaultwarden
+# copy is the tiebreaker. See the README, "Homelab state".
+set -euo pipefail
+
+sys=/var/lib/systemd/credential.secret
+sec=/var/lib/homelab/secrets/credential.secret
+
+# A usable key file: a regular file (not a symlink) with exactly one link, as
+# systemd-creds requires. nlink > 1 means a leftover hard link, and a symlink a
+# leftover of the earlier symlink-based setup; either gets replaced by a copy.
+plain() { [[ -f $1 && ! -L $1 ]] && [[ $(stat -c '%h' "$1") -eq 1 ]]; }
+
+for p in "$sys" "$sec"; do
+    if [[ -e $p || -L $p ]] && ! plain "$p"; then
+        rm -f "$p"
+    fi
+done
+if [[ -e $sys ]]; then chmod 400 "$sys"; fi
+if [[ -e $sec ]]; then chmod 400 "$sec"; fi
+
+if [[ -e $sys && ! -e $sec ]]; then
+    install -m 400 "$sys" "$sec"
+elif [[ -e $sec && ! -e $sys ]]; then
+    install -m 400 "$sec" "$sys"
+elif [[ -e $sys && -e $sec ]] && ! cmp -s "$sys" "$sec"; then
+    echo "credential.secret copies differ; resolve by hand (the Vaultwarden copy is the tiebreaker)" >&2
+    exit 1
+fi

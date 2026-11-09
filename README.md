@@ -271,7 +271,7 @@ these modes.
 /var/lib/homelab/
 ├── secrets/                     # 0700: keys and encrypted values
 │   ├── router_ed25519(.pub)         # the server's outbound key for the routers
-│   ├── credential.secret             # systemd-creds host key, hard-linked from /var/lib/systemd
+│   ├── credential.secret             # systemd-creds host key, copied here by homelab-creds-sync
 │   ├── rclone.conf                  # Google OAuth tokens, read via RCLONE_CONFIG
 │   ├── restic_password              # read via RESTIC_PASSWORD_FILE
 │   ├── gmail_app_password.cred      # systemd-creds encrypted, read by msmtp
@@ -293,29 +293,29 @@ these modes.
 ```
 
 The files in `secrets/` are put there by the setup steps in this README. The
-systemd-creds host key is there too, as a hard link: `homelab-creds-key.service`
-keeps `/var/lib/systemd/credential.secret` and the copy in `secrets/` the same
-inode, so the nightly restic backup captures the key while `systemd-creds` keeps
-reading its regular file at the default path. A symlink can't do this —
-`systemd-creds` refuses to follow one when reading the key, which fails with
-"Too many levels of symbolic links". A rebuild therefore restores decryption from
-restic alone: the boot-time unit links the restored copy back to the default path.
-The SSH host key is the exception: it lives at `/etc/ssh` and is regenerated when
-the OS disk is rebuilt. Keep a copy of `credential.secret` in Vaultwarden anyway
-(see [Recovery](#recovery)).
+systemd-creds host key is there too, as a plain copy: `homelab-creds-sync.service`
+keeps `/var/lib/systemd/credential.secret` and the copy in `secrets/` in step, so
+the nightly restic backup captures the key while `systemd-creds` keeps reading
+its own file at the default path. A link can't do this job: `systemd-creds`
+requires the key to be a `0400` regular file with exactly one link — it refuses
+to follow a symlink ("Too many levels of symbolic links") and refuses a file
+with more than one link ("Operation not permitted"). A rebuild therefore
+restores decryption from restic alone: the boot-time unit copies the restored
+file back to the default path. If the two copies ever diverge, the unit fails
+instead of picking one — resolve it by hand, with the Vaultwarden copy as the
+tiebreaker. The SSH host key is the exception: it lives at `/etc/ssh` and is
+regenerated when the OS disk is rebuilt. Keep a copy of `credential.secret` in
+Vaultwarden anyway (see [Recovery](#recovery)).
 
 On a server installed before that unit existed, do this once:
 
 ```bash
-sudo sh -c '[ -L /var/lib/systemd/credential.secret ] && rm /var/lib/systemd/credential.secret'
-sudo systemctl enable --now homelab-creds-key.service
-sudo systemd-creds decrypt /var/lib/homelab/secrets/restic_password.cred   # sanity check
+sudo systemctl enable --now homelab-creds-sync.service
+sudo systemd-creds decrypt --name=restic_password /var/lib/homelab/secrets/restic_password.cred   # sanity check
 ```
 
-The first line removes the symlink an earlier revision of this setup created —
-`systemd-creds` rejects it. The unit then hard-links whichever copy exists into
-the missing place; when both exist it leaves them alone unless they diverge, in
-which case the default path wins, since `systemd-creds` only ever writes there.
+The unit cleans up any symlink or hard link an earlier revision of this setup
+created, then copies whichever side exists onto the missing one.
 
 ### Backups
 
@@ -687,20 +687,23 @@ sudo sha256sum /var/lib/systemd/credential.secret    # on the server; note the h
 
 The file is root-only, so copy it off the server from a sudo session, upload the
 attachment, then shred the copy. To restore by hand, install the downloaded
-attachment at the default path and let the boot-time unit re-create the
-`secrets/` hard link:
+attachment at the default path and let the boot-time `homelab-creds-sync` unit
+make the `secrets/` copy:
 
 ```bash
-sudo install -m 600 ./credential.secret /var/lib/systemd/credential.secret
-sudo systemctl start homelab-creds-key.service       # or just reboot
+sudo install -m 400 ./credential.secret /var/lib/systemd/credential.secret
+sudo systemctl start homelab-creds-sync.service      # or just reboot
 ```
+
+The mode must be exactly `0400`: `systemd-creds` refuses a key with any other
+access mode, and refuses one that carries more than one hard link.
 
 A rebuild goes in this order:
 
 1. Install the image, then mount the data disk.
 2. Restore `/var/lib/homelab/` from restic, using the password from paper. The
    restored `credential.secret` decrypts the `.cred` files; the boot-time
-   `homelab-creds-key` unit links it back to `/var/lib/systemd/`.
+   `homelab-creds-sync` unit copies it back to `/var/lib/systemd/`.
 3. Restore the service data and dumps. Restore Vaultwarden first, if you use it.
 4. Start the services. The restored `.cred` files decrypt without re-entering values.
 
