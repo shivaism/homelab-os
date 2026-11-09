@@ -7,7 +7,7 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-static="$repo/rootfs/usr/share/photos-review"
+static="$repo/rootfs/usr/share/homelab/photos-review"
 port=$((18000 + RANDOM % 1000))
 host="photos.shiva.co"
 
@@ -29,7 +29,7 @@ echo "not a photo" > "$work/Scratch/Inbox/held.jpg"
 echo "not a photo" > "$work/Scratch/Outbox/copy.jpg"
 PHOTOS_SCRATCH="$work/Scratch" PHOTOS_REVIEW_STATIC="$static" \
     PHOTOS_REVIEW_CACHE="$work/cache" PHOTOS_REVIEW_PORT="$port" PHOTOS_REVIEW_HOSTS="$host" \
-    python3 "$repo/rootfs/usr/bin/photos-review" 2> "$work/log" &
+    python3 "$repo/rootfs/usr/libexec/homelab/photos-review" 2> "$work/log" &
 pid=$!
 for _ in $(seq 1 50); do
     curl -s -o /dev/null -H "Host: $host" "http://127.0.0.1:$port/" && break

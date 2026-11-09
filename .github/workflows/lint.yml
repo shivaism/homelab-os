@@ -49,13 +49,15 @@ jobs:
         # Every shell script in the repo. The .sh files come from git's file list,
         # so a new script directory is covered automatically; the extensionless
         # scripts live in these known places. photos-review and photos-index are
-        # Python, and would be rejected here, so they are not included.
+        # Python, and would be rejected here: photos-review sits in the libexec
+        # directory with the unit-run scripts, so the pathspec below excludes it
+        # by name, and photos-index stays out of the libexec listing entirely.
         run: |
-          git ls-files '*.sh' | xargs shellcheck \
-            rootfs/usr/libexec/homelab/* \
-            rootfs/usr/bin/photos-ingest \
-            rootfs/etc/greenboot/check/required.d/* \
-            rootfs/etc/greenboot/red.d/*
+          {
+            git ls-files '*.sh'
+            git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review'
+            printf '%s\n' rootfs/usr/bin/photos-ingest rootfs/etc/greenboot/check/required.d/* rootfs/etc/greenboot/red.d/*
+          } | xargs shellcheck
 
       - name: Photo intake rules
         # Runs photos-ingest on a temporary inbox and checks where each file ends up.
@@ -110,4 +112,4 @@ jobs:
         # old ruff.toml: 110 columns to match the scripts, and the E, F, W and B rule groups.
         run: |
           pip install -r .github/lint/requirements.txt
-          ruff check --line-length 110 --select E,F,W,B rootfs/usr/bin/photos-review rootfs/usr/bin/photos-index
+          ruff check --line-length 110 --select E,F,W,B rootfs/usr/libexec/homelab/photos-review rootfs/usr/bin/photos-index

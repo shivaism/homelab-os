@@ -38,7 +38,7 @@ INGEST_REQUEST = SCRATCH / ".ingest-request"
 INGEST_STATUS = SCRATCH / ".ingest-status"
 INGEST_LOG = SCRATCH / ".ingest-log"
 LIST_LIMIT = 1000
-STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/photos-review"))
+STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/homelab/photos-review"))
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit.
 CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE")
              or os.environ.get("CACHE_DIRECTORY")

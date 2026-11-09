@@ -142,8 +142,8 @@ check "caddy quadlet" check_quadlet
 # The photo scripts are installed and parse.
 check_scripts() {
     bash -n /usr/bin/photos-ingest
-    python3 -c 'import ast; ast.parse(open("/usr/bin/photos-review").read())'
-    test -f /usr/share/photos-review/index.html
+    python3 -c 'import ast; ast.parse(open("/usr/libexec/homelab/photos-review").read())'
+    test -f /usr/share/homelab/photos-review/index.html
 }
 check "photo scripts" check_scripts
 

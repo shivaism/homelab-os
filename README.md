@@ -18,6 +18,10 @@ updates.
 
 ## Repository layout
 
+The tree follows one rule: `/usr/libexec/homelab/` holds what systemd units run,
+`/usr/bin/` holds what you type at a shell (plus third-party binaries), and
+`/usr/share/homelab/` holds static data the image ships.
+
 | Path | Purpose |
 |---|---|
 | **Image** | |
@@ -37,8 +41,8 @@ updates.
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/`, with its timer and exclude list (see [GitHub project export](#github-project-export)) |
 | `rootfs/usr/libexec/homelab/router-drift` | Checks the routers' live config against the committed baseline, and alerts on drift (see [Router drift detection](#router-drift-detection)) |
 | **Photos** | |
-| `rootfs/usr/bin/photos-*` | Ingest, index, and the review page (see [Photos](#photos)) |
-| `rootfs/usr/share/photos-review/` | The review page's HTML and JavaScript |
+| `rootfs/usr/bin/photos-ingest`, `photos-index` | The ingest and index commands (see [Photos](#photos)) |
+| `rootfs/usr/libexec/homelab/photos-review` | The review page's server, with its HTML and JavaScript in `rootfs/usr/share/homelab/photos-review/` |
 | `rootfs/usr/libexec/homelab/gotohp-*` | The weekly upload of the archive to Google Photos (see [Google Photos upload (gotohp)](#google-photos-upload-gotohp)) |
 | **Monitoring and alerts** | |
 | `rootfs/usr/libexec/homelab/homelab-notify` | Sends one alert to the journal, to ntfy, and by email |
@@ -578,7 +582,8 @@ drops `.review` entries for files that have left the inbox.
 
 **The review tool.**
 
-- **Where it lives.** Code at `/usr/bin/photos-review` and `/usr/share/photos-review/`;
+- **Where it lives.** Code at `/usr/libexec/homelab/photos-review`, its pages at
+  `/usr/share/homelab/photos-review/`;
   data in `/var/srv/data/Scratch/Photos/` (the inbox, `.review` and `manifest`); the
   archive it files into is `/var/srv/data/Photos/`. The thumbnail cache is
   `/var/cache/photos-review/`, managed by systemd and never backed up; thumbnails

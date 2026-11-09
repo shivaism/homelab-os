@@ -10,7 +10,7 @@ Environment=PHOTOS_REVIEW_HOSTS=photos.shiva.co
 # Optional overrides, such as PHOTOS_REVIEW_BIND or PHOTOS_REVIEW_HOSTS. The file
 # doesn't have to exist. Set in the file, it replaces the value above.
 EnvironmentFile=-/var/lib/homelab/config/photos-review.env
-ExecStart=/usr/bin/photos-review
+ExecStart=/usr/libexec/homelab/photos-review
 Restart=on-failure
 
 # Runs as the unprivileged photos user, since it parses files sent by other people.
