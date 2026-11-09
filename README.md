@@ -9,12 +9,12 @@ Container Registry. The server installs from that image and follows it for
 updates.
 
 - Image: `ghcr.io/shivaism/homelab-os`
-- Tags: `:stable` (what the server tracks) and `:sha-<short>` (one per published
-  build, for pinning or rolling back). A commit that doesn't change the image
-  isn't published, so it has no `:sha-` tag. The weekly rebuild and a forced
-  re-publish publish under `:sha-<short>-<date>` instead: they rebuild the same
-  commit with different bytes (newer Fedora packages, or a newer Caddy), and
-  `:sha-<short>` keeps meaning what that commit published.
+
+| Tag | Meaning |
+|---|---|
+| `:stable` | What the server tracks |
+| `:sha-<short>` | One per published build, for pinning or rolling back. A commit that doesn't change the image isn't published, so it has no `:sha-` tag |
+| `:sha-<short>-<date>` | A rebuild of a commit whose image was already published, with different bytes — newer Fedora packages, or a newer Caddy — from the weekly rebuild or a forced re-publish. `:sha-<short>` keeps meaning what that commit first published |
 
 ## Repository layout
 
@@ -197,11 +197,10 @@ bisync. The sync runs as the `docs-sync` user and has three parts:
   deleting anything: `--max-delete 20` aborts a run that would delete more than 20 files.
   It's a file count, not a percentage, so moving a large folder looks like deletions and
   aborts too — raise the number deliberately before moving a big tree. The GitHub export
-  never trips the guard: it takes the same tree lock as the sync, so the two never run at
-  once, and the files it removes (an archived repo's copy, the legacy group layout, and files
-  a repo has dropped) are recorded, with the next sync raising its guard by exactly that count.
-  A lock file left by a run that was killed is cleared by the next run, once the process that
-  took it is gone. A lock held by a live process is never removed.
+  raises the guard for its own removals, so it never trips it (see
+  [GitHub project export](#github-project-export)). A lock file left by a run that was
+  killed is cleared by the next run, once the process that took it is gone; a lock held
+  by a live process is never removed.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
 stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
@@ -1091,7 +1090,6 @@ has nothing else running around it.
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Tuesday 05:00 | `homelab-gotohp-update.timer`: gotohp-cli update check | Weekly. Installs a newer release if there is one, before the upload (see [Google Photos upload](#google-photos-upload-gotohp)) |
 | Tuesday 05:30 | `homelab-gotohp-upload.timer`: photo archive upload to Google Photos | Weekly. Skips until the credentials are added (see [Google Photos upload](#google-photos-upload-gotohp)) |
-| Sunday 01:00 | RAID check | No RAID here, so it does nothing |
 | Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
 | Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
 | Thursday 04:00 (up to 10 minutes late) | `bootc-fetch-apply-updates.timer`: weekly upgrade | Reboots about 04:10 |
@@ -1395,7 +1393,7 @@ each pull against the policy. If a signing step fails, the publish fails with it
 an unsigned image never reaches the server. If an upgrade fails, check the signing
 step in the CI log for that build.
 
-#### Future actions
+#### Less common changes
 
 - **Adding an image to the policy.** Do this when a new service image comes from
   another registry, or when you publish a new image of your own. Add an entry for
@@ -1425,7 +1423,6 @@ nothing breaks. Roll back with `bootc rollback`, or fix the policy and upgrade a
 ## Services
 
 The network, DNS and routing layout is in [docs/network.md](docs/network.md). It uses placeholders for every address. The real values are in a private file outside the repo.
-
 
 ### Dynamic DNS
 
@@ -1645,7 +1642,7 @@ home network.
 1. **Create the Cloudflare token credential.** In Cloudflare, make an API token scoped
    to *Zone → DNS → Edit* for the `shiva.co` zone. Keep it separate from the router's
    DDNS token, so each can be revoked alone (the router's is at
-   [DDNS](#ddns)). Then encrypt it onto the server and delete the plaintext:
+   [Dynamic DNS](#dynamic-dns)). Then encrypt it onto the server and delete the plaintext:
 
    ```bash
    read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
@@ -1772,8 +1769,9 @@ carries a small `.export` file naming the repo and the commit it came from.
   `/var/lib/github-export/<repo>.files`, and removes a file only when it's on that
   list and the repo no longer has it. Any other file in the folder is kept, whatever
   its name. A repo's list starts on its first export after this change, so removals
-  for it begin then. The removals count toward the Drive sync's delete guard, with the
-  same ceiling of 1,000 files per run as the other removals.
+  for it begin then. The removals count toward the Drive sync's delete guard, which
+  the sync raises by exactly the count the export recorded; the export caps its own
+  removals at 1,000 files per run.
 - **What it costs.** Each repo records the `pushed_at` stamp from its last
   export, so an unchanged repo isn't cloned again. The stamps and the
   last-success time live in `/var/lib/github-export/`.
