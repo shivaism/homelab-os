@@ -1,0 +1,452 @@
+#!/bin/bash
+# Cold backup: copies the restic set — and optionally the photo archive — as plain, readable
+# files onto a USB drive plugged into the server. This is the one copy that opens without a
+# password or an account: the restic repository needs its password and Drive needs the Backup
+# Account, while this drive mounts on any macOS, Windows or Linux machine. Vaultwarden's dump
+# is the intended exception: it's encrypted with the master password, which lives on paper
+# with the drive. See the README, "Cold backup".
+#
+# What goes on the drive:
+#   /var/srv/data/Apps       service state and the nightly database dumps
+#   /var/srv/data/Documents  the documents
+#   /var/lib/homelab         secrets, alerting settings and host config, as state/
+#   /var/srv/data/Photos     the photo archive, only with --photos (~779 GB; the 2 TB SSD, not the stick)
+#
+# Each drive holds one plain copy, updated in place: the first run creates it, later runs
+# transfer only what changed. The two drives are the two generations — they're backed up at
+# different times, so they hold two ages of the data, and restic's snapshots reach back
+# further than either. The price of a plain mirror is that a deletion or corruption on the
+# server is copied on the next run too; after a bad month, the copy to trust is the older
+# drive and the restic history, not the newest one. The drive must be exFAT with the volume
+# label COLD-BACKUP: exFAT is readable everywhere with no extra software, and it stores no
+# permissions or symlinks, so everything lands world-readable and symlinks are skipped (the
+# manifest counts them). The script refuses a volume whose root holds anything it didn't
+# write, so --delete can never touch a wrong volume.
+#
+# Usage: sudo cold-backup [--photos] [--verify] [--dry-run]
+#   --photos   also copy the photo archive
+#   --verify   checksum-verify the photo archive too, after the copy. The small set is always
+#              verified; this pass re-reads both sides of the archive, so it takes about an hour.
+#   --dry-run  show what would change and write nothing.
+#
+# On success the drive is flushed and unmounted. On failure it stays mounted to inspect, and
+# homelab-notify sends an alert; the copy is then partly updated, and the next run finishes
+# it, because rsync transfers only what differs. The run is manual — homelab-health doesn't
+# watch it — so keep a calendar reminder. The COLD_* variables stand in for the real paths in
+# the tests.
+set -euo pipefail
+
+label="${COLD_LABEL:-COLD-BACKUP}"
+mnt="${COLD_MOUNT:-/mnt/cold-backup}"
+lock="${COLD_LOCK:-/run/cold-backup.lock}"
+apps="${COLD_APPS:-/var/srv/data/Apps}"
+docs="${COLD_DOCS:-/var/srv/data/Documents}"
+state="${COLD_STATE:-/var/lib/homelab}"
+photos="${COLD_PHOTOS:-/var/srv/data/Photos}"
+excludes="${COLD_EXCLUDES:-/usr/share/homelab/cold-backup-excludes}"
+tree_lock="${COLD_TREE_LOCK:-/var/lib/drive-sync/.tree.lock}"
+notify_cmd="${COLD_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
+
+dry_run=false
+want_photos=false
+want_verify=false
+failed=0
+tree_locked=0
+symlink_count=0
+scratch=""
+sources=()
+
+usage() {
+    echo "usage: cold-backup [--photos] [--verify] [--dry-run]" >&2
+}
+
+die() {
+    echo "cold-backup: $*" >&2
+    exit 1
+}
+
+warn() {
+    echo "cold-backup: $*" >&2
+}
+
+# An unconfigured channel is fine — the journal always gets the line. A failing one is only a
+# warning here, because the run itself has already succeeded or failed by then.
+notify() {
+    if ! "$notify_cmd" "$1" "$2" "$3"; then
+        warn "the alert could not be sent"
+    fi
+}
+
+host_name() {
+    if [ -r /proc/sys/kernel/hostname ]; then
+        cat /proc/sys/kernel/hostname
+    else
+        hostname 2>/dev/null || echo unknown
+    fi
+}
+
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --photos) want_photos=true ;;
+            --verify) want_verify=true ;;
+            --dry-run) dry_run=true ;;
+            --help | -h)
+                usage
+                exit 0
+                ;;
+            *)
+                usage
+                die "unknown option: $1"
+                ;;
+        esac
+        shift
+    done
+}
+
+# find_and_mount: locate the drive by volume label and mount it at $mnt if it isn't already.
+# Only one $label filesystem may be visible, so a second drive left plugged in can't silently
+# become the target. vfat is accepted beside exFAT, since both are readable everywhere; exFAT
+# is what the README says to format.
+find_and_mount() {
+    local devname fstype vlabel mpoint dev dev_fs
+    local -a devs=() mounts=()
+    while read -r devname fstype vlabel mpoint; do
+        [ "$vlabel" = "$label" ] || continue
+        case "$fstype" in
+            exfat | vfat) ;;
+            *) continue ;;
+        esac
+        if [ -n "$mpoint" ]; then
+            mounts+=("$mpoint")
+        else
+            devs+=("$devname")
+        fi
+    done < <(lsblk -rpn -o NAME,FSTYPE,LABEL,MOUNTPOINT)
+    if [ $((${#mounts[@]} + ${#devs[@]})) -eq 0 ]; then
+        die "no drive with the volume label $label found — plug it in and run again"
+    elif [ $((${#mounts[@]} + ${#devs[@]})) -gt 1 ]; then
+        die "more than one $label filesystem is visible (${mounts[*]:-} ${devs[*]:-}); unplug one"
+    fi
+    if [ "${#mounts[@]}" -eq 1 ]; then
+        mnt="${mounts[0]}"
+        echo "found $label already mounted at $mnt"
+    else
+        dev="${devs[0]}"
+        dev_fs="$(lsblk -rno FSTYPE "$dev" | head -n 1)"
+        mkdir -p "$mnt"
+        # uid/gid/umask decide the modes, since exFAT and vfat have no permissions of their
+        # own: files land world-readable, not world-writable, whoever copies them.
+        mount -t "$dev_fs" -o uid=0,gid=0,umask=022 "$dev" "$mnt"
+        echo "mounted $dev ($dev_fs) at $mnt"
+    fi
+    mountpoint -q "$mnt" || die "$mnt is not a mountpoint"
+}
+
+# The volume root must hold only what this script writes — the four transfer directories and
+# the two files — plus the noise macOS and Windows leave on removable drives, which is never
+# copied, because the transfers write into their own directories only. Anything else could be
+# someone's data: with --delete in the transfers, a wrong target has to stop here.
+check_layout() {
+    # '$RECYCLE.BIN' is the name's literal text, not an expansion.
+    # shellcheck disable=SC2016
+    find "$mnt" -mindepth 1 -maxdepth 1 \
+        ! -name Apps ! -name Documents ! -name state ! -name Photos \
+        ! -name RECOVER.txt ! -name manifest.txt \
+        ! -name .Trashes ! -name .Spotlight-V100 ! -name .fseventsd ! -name .DS_Store \
+        ! -name 'System Volume Information' ! -name '$RECYCLE.BIN' \
+        -print >"$scratch/layout"
+    if [ -s "$scratch/layout" ]; then
+        die "refusing: $mnt holds other files ($(head -n 3 "$scratch/layout" | tr '\n' ' ')) — a cold backup drive holds nothing but the backup it wrote"
+    fi
+}
+
+# prescan: exFAT stores regular files and directories only. Sockets, FIFOs and device nodes
+# can't be represented, so they stop the run here, before any copying — rsync would skip them
+# mid-run and exit 23, possibly an hour into the photo archive. Symlinks are not fatal: the
+# transfers don't preserve them (rsync without -l skips them, which is also why it can exit
+# 23), and generated trees such as Documents/Projects can legitimately hold them.
+prescan() {
+    local src
+    for src in "$@"; do
+        find "$src" \( -type s -o -type p -o -type b -o -type c \) -print >"$scratch/irregular"
+        if [ -s "$scratch/irregular" ]; then
+            die "these files can't live on exFAT; exclude them in the excludes file or remove them:
+$(head -n 10 "$scratch/irregular")"
+        fi
+        symlink_count=$(( symlink_count + $(find "$src" -type l | wc -l | tr -d ' ') ))
+    done
+    if [ "$symlink_count" -gt 0 ]; then
+        find "$@" -type l >"$scratch/symlinks"
+        warn "$symlink_count symlink(s) will be skipped (exFAT can't store them), for example:"
+        head -n 5 "$scratch/symlinks" | sed 's/^/  /' >&2
+    fi
+}
+
+# check_space: stop before copying when the drive clearly can't hold the result. The sums are
+# apparent sizes (du -sb), which is what the copy stores; the margin covers exFAT's cluster
+# rounding, which costs each file up to one cluster. The copy already on the drive is
+# subtracted, since an update rewrites it in place rather than beside it. If rsync still runs
+# out, it fails visibly, and the copy is finished on the next run.
+check_space() {
+    local src name need avail have_src=0 have_existing=0 margin
+    for src in "$@"; do
+        have_src=$(( have_src + $(du -sb "$src" | cut -f1) ))
+    done
+    for name in Apps Documents state Photos; do
+        if [ -d "$mnt/$name" ]; then
+            have_existing=$(( have_existing + $(du -sb "$mnt/$name" | cut -f1) ))
+        fi
+    done
+    avail="$(df -B1 --output=avail "$mnt" | tail -n 1)"
+    need=$(( have_src - have_existing ))
+    if [ "$need" -lt 0 ]; then need=0; fi
+    margin=$(( have_src / 10 + 2 * 1024 * 1024 * 1024 ))
+    if [ $(( avail - need )) -lt "$margin" ]; then
+        die "not enough space on the drive: the copy needs about $(( (need + margin) / 1024 / 1024 )) MB free, and the drive has $(( avail / 1024 / 1024 )) MB"
+    fi
+    echo "the copy needs about $(( (have_src + margin) / 1024 / 1024 )) MB; the drive has $(( avail / 1024 / 1024 )) MB free"
+}
+
+# The Documents copy takes the same tree lock the GitHub export waits on (see drive-sync and
+# github-export), so a bisync can't move the tree under the copy. It is held for the Documents
+# transfer only: the photo archive takes an hour, and Drive syncs shouldn't wait on it. A
+# missing lock directory means drive-sync isn't set up, so there is nothing to lock against.
+take_tree_lock() {
+    if [ -d "$(dirname "$tree_lock")" ]; then
+        exec 8>"$tree_lock"
+        if ! flock -w 300 8; then
+            exec 8>&-
+            die "a Drive sync held the tree lock for 5 minutes; try again later"
+        fi
+        tree_locked=1
+    fi
+}
+
+drop_tree_lock() {
+    if [ "$tree_locked" -eq 1 ]; then
+        exec 8>&-
+        tree_locked=0
+    fi
+}
+
+# run_rsync <src> <name>: one transfer into $mnt/<name>. Returns non-zero only on a real
+# failure. rsync's 23 and 24 are tolerated when the log holds nothing but skipped symlinks and
+# vanished files: both are expected on a live tree, neither loses anything that matters (a
+# vanished file was changing as it was read), and both are picked up by the next run.
+run_rsync() {
+    local src="$1" name="$2" rc skipped
+    local args=(-rt --delete --modify-window=2 --exclude-from="$excludes" --stats)
+    if [ "$dry_run" = true ]; then
+        args+=(--dry-run)
+    fi
+    if [ "$dry_run" = false ]; then
+        mkdir -p "$mnt/$name"
+    fi
+    echo "# source: $src" >"$scratch/stats-$name"
+    if rsync "${args[@]}" "$src/" "$mnt/$name/" \
+        >>"$scratch/stats-$name" 2>"$scratch/rsync-$name.err"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -eq 23 ] || [ "$rc" -eq 24 ]; then
+            # grep exits 1 when the filter leaves nothing, which is the good case here: only
+            # skips and vanished files, and rsync's own summary of them.
+            if ! grep -q -v -e 'skipping non-regular file' -e vanished \
+                -e 'rsync error: some files/attrs could not be transferred' \
+                "$scratch/rsync-$name.err"; then
+                skipped="$(grep -c -e 'skipping non-regular file' -e vanished "$scratch/rsync-$name.err" || true)"
+                warn "$name: $skipped file(s) skipped or vanished on the live tree; the next run picks them up"
+                return 0
+            fi
+        fi
+        echo "cold-backup: rsync failed for $name (exit $rc):" >&2
+        cat "$scratch/rsync-$name.err" >&2
+        return 1
+    fi
+}
+
+# verify_pair <src> <name>: a dry run with --checksum, so every file is read on both sides and
+# compared by content. Matching content prints nothing, so any listed file is a difference —
+# an incomplete copy, a flipped bit on the idle drive, a source file that changed since. Only
+# stdout is a difference; skipped symlinks and vanished files are warnings on stderr, the same
+# tolerated noise the copy reports, and must not read as a failed verify.
+verify_pair() {
+    local src="$1" name="$2"
+    if rsync -n -r -c -i --exclude-from="$excludes" "$src/" "$mnt/$name/" \
+        >"$scratch/verify-$name" 2>"$scratch/verify-$name.err"; then
+        :
+    else
+        echo "cold-backup: the verify pass failed for $name:" >&2
+        cat "$scratch/verify-$name" "$scratch/verify-$name.err" >&2
+        return 1
+    fi
+    if [ -s "$scratch/verify-$name.err" ]; then
+        warn "$name: $(grep -c -e 'skipping non-regular file' -e vanished "$scratch/verify-$name.err" || true) file(s) skipped or vanished during the verify"
+    fi
+    if [ -s "$scratch/verify-$name" ]; then
+        echo "cold-backup: verification failed for $name — these differ from the source:" >&2
+        head -n 20 "$scratch/verify-$name" >&2
+        return 1
+    fi
+}
+
+# The Vaultwarden dump is the one file on the drive that can't be replaced from elsewhere if
+# it's bad, so a stale one is worth shouting about: the dump job runs nightly, and an old dump
+# means the job has stopped.
+check_dump_age() {
+    local dump="$apps/vaultwarden/dumps/db.sqlite3"
+    if [ -e "$dump" ]; then
+        if [ -n "$(find "$dump" -mtime +2)" ]; then
+            warn "the Vaultwarden dump is older than 2 days — the dump job may have stopped"
+        fi
+    else
+        warn "no Vaultwarden dump found at $dump"
+    fi
+}
+
+write_recover_and_manifest() {
+    local started="$1" name
+    {
+        echo "Cold backup, last updated $(date -Is) on $(host_name) (run started $started)."
+        echo
+        echo "This drive holds plain copies of:"
+        echo "  Apps/       service state and the nightly database dumps  (from $apps)"
+        echo "  Documents/  the documents                                (from $docs)"
+        echo "  state/      secrets, alerting settings and host config   (from $state)"
+        if [ "$want_photos" = true ]; then
+            echo "  Photos/     the photo archive                            (from $photos)"
+        fi
+        echo "A second cold drive is backed up at other times, so it holds a different age of"
+        echo "the data. restic's snapshots reach back further than both."
+        echo
+        echo "Excluded on purpose:"
+        echo "  - the live Vaultwarden database: only the nightly dump in Apps/vaultwarden/dumps/"
+        echo "    is consistent, and that dump is what a restore uses"
+        echo "  - state/secrets/credential.secret: the systemd-creds host key stays in the"
+        echo "    Vaultwarden vault, so the .cred files here are ciphertext until it is fetched"
+        echo
+        echo "How to use this drive:"
+        echo "  - Mount it on any macOS, Windows or Linux machine. Nothing here is encrypted"
+        echo "    except the Vaultwarden dump, which opens only with the Vaultwarden master"
+        echo "    password — it is on the paper sheet kept with this drive, along with the"
+        echo "    restic repository password."
+        echo "  - Vaultwarden: the database to restore is Apps/vaultwarden/dumps/db.sqlite3."
+        echo "    Put it in place of the live db.sqlite3 in Vaultwarden's data directory and"
+        echo "    start the container. The 2FA secrets are in that database (the twofactor"
+        echo "    table), so logins keep working."
+        echo "  - Vaultwarden also opens away from the server: on any machine with Docker,"
+        echo "    make a folder holding the dump renamed to db.sqlite3 and a copy of the"
+        echo "    attachments/ folder beside it, run"
+        echo "    'docker run -d -p 8080:80 -v \$PWD/data:/data vaultwarden/server:latest',"
+        echo "    and open http://localhost:8080. The master password (and 2FA, or its"
+        echo "    paper recovery codes) is all the login needs — the server and its .cred"
+        echo "    files are not involved. The attachments folder is what carries file"
+        echo "    attachments such as credential.secret; the dump alone holds the logins."
+        echo "  - The full runbook is the Recovery section of the homelab-os README."
+    } >"$mnt/RECOVER.txt"
+
+    {
+        echo "cold-backup manifest"
+        echo "run started: $started"
+        echo "run finished: $(date -Is)"
+        echo "host: $(host_name)"
+        echo "photos included: $want_photos"
+        echo "excludes: $excludes"
+        echo "symlinks skipped: $symlink_count"
+        echo
+        for name in Apps Documents state Photos; do
+            if [ -s "$scratch/stats-$name" ]; then
+                echo "--- $name ---"
+                cat "$scratch/stats-$name"
+                echo
+            fi
+        done
+    } >"$mnt/manifest.txt"
+}
+
+main() {
+    parse_args "$@"
+    if [ "$(id -u)" -ne 0 ]; then
+        die "run it with sudo: it reads /var/lib/homelab and mounts the drive"
+    fi
+
+    # Only one run at a time. The lock dies with the process, so a killed run leaves nothing behind.
+    exec 9>"$lock"
+    if ! flock -n 9; then
+        die "another cold backup is already running"
+    fi
+    started="$(date -Is)"
+
+    scratch="$(mktemp -d)"
+    trap 'rm -rf "$scratch"' EXIT
+
+    find_and_mount
+    check_layout
+
+    # A drive that holds Photos was written with --photos: copying the small set over it would
+    # --delete the archive out of the copy. Refuse, and say which flag the drive expects.
+    if [ "$want_photos" = false ] && [ -d "$mnt/Photos" ]; then
+        die "this drive holds Photos; run with --photos, or move the archive off it first"
+    fi
+
+    sources=("$apps" "$docs" "$state")
+    if [ "$want_photos" = true ]; then
+        sources+=("$photos")
+    fi
+    prescan "${sources[@]}"
+    check_space "${sources[@]}"
+    check_dump_age
+
+    if ! run_rsync "$apps" Apps; then failed=1; fi
+    take_tree_lock
+    if ! run_rsync "$docs" Documents; then failed=1; fi
+    drop_tree_lock
+    if ! run_rsync "$state" state; then failed=1; fi
+    if [ "$want_photos" = true ]; then
+        echo "copying the photo archive; this takes a while"
+        if ! run_rsync "$photos" Photos; then failed=1; fi
+    fi
+
+    if [ "$failed" -eq 0 ] && [ "$dry_run" = false ]; then
+        echo "verifying the copy (checksums)"
+        if ! verify_pair "$apps" Apps; then failed=1; fi
+        if ! verify_pair "$docs" Documents; then failed=1; fi
+        if ! verify_pair "$state" state; then failed=1; fi
+        if [ "$want_verify" = true ]; then
+            echo "verifying the photo archive too; this reads both sides and takes a while"
+            if ! verify_pair "$photos" Photos; then failed=1; fi
+        fi
+    fi
+
+    if [ "$failed" -ne 0 ]; then
+        notify high "Cold backup failed" "the copy to the $label drive did not complete; the drive is still mounted at $mnt"
+        die "the backup failed; the drive is left mounted at $mnt to inspect — the copy is partly updated, and the next run finishes it"
+    fi
+
+    if [ "$dry_run" = true ]; then
+        sync
+        if umount "$mnt"; then
+            echo "dry run complete: nothing was written, and the drive can be unplugged"
+        else
+            warn "the drive could not be unmounted — run: sudo umount $mnt"
+        fi
+        return 0
+    fi
+
+    write_recover_and_manifest "$started"
+    sync
+    if umount "$mnt"; then
+        echo "done: the $label drive is updated and verified, and the drive can be unplugged"
+    else
+        warn "the backup succeeded but the drive could not be unmounted — run: sudo umount $mnt"
+    fi
+    notify low "Cold backup finished" "the $label drive updated and verified"
+}
+
+# Run only when executed. A test that sources this file gets the functions without a backup.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi

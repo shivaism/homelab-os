@@ -1,0 +1,15 @@
+# Paths the cold backup skips, one pattern per line. rsync anchors a pattern that contains a
+# slash to each transfer's root, so this one file serves every source: the first pattern only
+# matches under Apps/, the second only under the homelab state. See the README, "Cold backup".
+
+# The live Vaultwarden database. Its consistent nightly copy is in dumps/, written before the
+# restic backup runs, and that dump is what a restore should use. The live file can be torn: a
+# copy taken between writes may pair a database state with a WAL that doesn't match it. This
+# is the same exclusion restic has (rootfs/usr/share/homelab/restic-excludes); keep the two
+# lists in step.
+vaultwarden/db.sqlite3*
+
+# The systemd-creds host key. With it, every .cred file on the drive would decrypt: the rclone
+# tokens, the restic password, the mail password. It stays only in the Vaultwarden vault (see
+# the README, "Recovery"), so the .cred files on the drive are ciphertext until it is fetched.
+secrets/credential.secret

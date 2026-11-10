@@ -56,7 +56,8 @@ jobs:
           {
             git ls-files '*.sh'
             git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review'
-            printf '%s\n' rootfs/usr/bin/photos-ingest rootfs/etc/greenboot/check/required.d/* rootfs/etc/greenboot/red.d/*
+            printf '%s\n' rootfs/usr/bin/photos-ingest rootfs/usr/bin/cold-backup \
+              rootfs/etc/greenboot/check/required.d/* rootfs/etc/greenboot/red.d/*
           } | xargs shellcheck
 
       - name: Photo intake rules
@@ -101,6 +102,11 @@ jobs:
         # Checks the install, skip, upgrade and refusal decisions in gotohp-update, with the
         # releases as local files.
         run: scripts/test-gotohp-update.sh
+
+      - name: Cold backup decisions
+        # Checks the volume gating, transfer and verification decisions in cold-backup,
+        # with the drive, rsync and the system tools stubbed out.
+        run: scripts/test-cold-backup.sh
 
       - name: actionlint
         run: |
