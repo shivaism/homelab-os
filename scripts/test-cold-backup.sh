@@ -45,6 +45,11 @@ for a in "$@"; do
     esac
 done
 if [ "$verify" = 1 ]; then
+    # rsync 3.5.x prints the skip lines on stdout during a dry run, not stderr.
+    if [ -f "$RSYNC_23" ]; then
+        echo 'skipping non-regular file "some/link"'
+        exit 23
+    fi
     if [ -f "$VERIFY_FAIL" ]; then
         echo ">f+++++++++ differing/file.txt"
     fi
@@ -360,6 +365,24 @@ else
 fi
 grep -q "skipped or vanished" "$work/out" || fail "the skips were not reported"
 [ -f "$work/drive/manifest.txt" ] || fail "a run with tolerated skips wrote no manifest"
+rm -f "$RSYNC_23"
+
+# --- the verify treats its own skip noise as noise: with -i, rsync prints the skipped
+# --- symlinks on stdout, which is also the stream the differences are read from ---
+reset_drive
+make_sources
+: >"$RSYNC_23"
+if run_backup; then
+    :
+else
+    cat "$work/out" >&2
+    fail "a run whose verify printed skip lines on stdout failed"
+fi
+grep -q "skipped or vanished during the verify" "$work/out" || fail "the verify skips were not reported"
+if grep -q "verification failed" "$work/out"; then
+    fail "the verify read its own skip noise as differences"
+fi
+[ -f "$work/drive/manifest.txt" ] || fail "a run with verify-only skip noise wrote no manifest"
 rm -f "$RSYNC_23"
 
 # --- the space check runs before any copying ---

@@ -270,26 +270,33 @@ run_rsync() {
 
 # verify_pair <src> <name>: a dry run with --checksum, so every file is read on both sides and
 # compared by content. Matching content prints nothing, so any listed file is a difference —
-# an incomplete copy, a flipped bit on the idle drive, a source file that changed since. Only
-# stdout is a difference; skipped symlinks and vanished files are warnings on stderr, the same
-# tolerated noise the copy reports, and must not read as a failed verify.
+# an incomplete copy, a flipped bit on the idle drive, a source file that changed since. The
+# tolerated noise the copy reports shows up here too, and with -i rsync prints the skipped
+# symlinks on stdout — the same stream the differences come from — where a bare "is the output
+# non-empty" check reads them as differences and fails every run; rsync 3.5.x also exits 23
+# for them. Both captures are sorted into noise and the rest, and only the rest can fail the
+# verify, the same tolerance run_rsync applies.
 verify_pair() {
-    local src="$1" name="$2"
+    local src="$1" name="$2" rc
     if rsync -n -r -c -i --exclude-from="$excludes" "$src/" "$mnt/$name/" \
         >"$scratch/verify-$name" 2>"$scratch/verify-$name.err"; then
-        :
+        rc=0
     else
-        echo "cold-backup: the verify pass failed for $name:" >&2
-        cat "$scratch/verify-$name" "$scratch/verify-$name.err" >&2
-        return 1
+        rc=$?
     fi
-    if [ -s "$scratch/verify-$name.err" ]; then
-        warn "$name: $(grep -c -e 'skipping non-regular file' -e vanished "$scratch/verify-$name.err" || true) file(s) skipped or vanished during the verify"
-    fi
-    if [ -s "$scratch/verify-$name" ]; then
+    cat "$scratch/verify-$name" "$scratch/verify-$name.err" >"$scratch/verify-$name.all"
+    grep -e 'skipping non-regular file' -e vanished "$scratch/verify-$name.all" \
+        >"$scratch/verify-$name.skips" || true
+    grep -v -e 'skipping non-regular file' -e vanished \
+        -e 'rsync error: some files/attrs could not be transferred' \
+        "$scratch/verify-$name.all" >"$scratch/verify-$name.diff" || true
+    if [ -s "$scratch/verify-$name.diff" ]; then
         echo "cold-backup: verification failed for $name — these differ from the source:" >&2
-        head -n 20 "$scratch/verify-$name" >&2
+        head -n 20 "$scratch/verify-$name.diff" >&2
         return 1
+    fi
+    if [ -s "$scratch/verify-$name.skips" ]; then
+        warn "$name: $(wc -l <"$scratch/verify-$name.skips" | tr -d ' ') file(s) skipped or vanished during the verify"
     fi
 }
 
