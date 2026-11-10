@@ -38,6 +38,7 @@ The tree follows one rule: `/usr/libexec/homelab/` holds what systemd units run,
 | `rootfs/etc/samba/smb.conf` | The Samba shares (see [Network shares](#network-shares)) |
 | `rootfs/usr/libexec/homelab/drive-*` | The Drive sync: change check, bisync, watcher (see [Drive sync](#drive-sync)) |
 | `restic-backup`, `vaultwarden-dump`, `router-backup` | The backup jobs, in `rootfs/usr/libexec/homelab/` (see [Backups](#backups)) |
+| `rootfs/usr/bin/cold-backup` | The manual cold backup to a USB drive, with its exclude list (see [Cold backup](#cold-backup)) |
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/`, with its timer and exclude list (see [GitHub project export](#github-project-export)) |
 | `rootfs/usr/libexec/homelab/router-drift` | Checks the routers' live config against the committed baseline, and alerts on drift (see [Router drift detection](#router-drift-detection)) |
 | **Photos** | |
@@ -409,6 +410,87 @@ healthchecks.io heartbeat, so a VM that stops running — and with it the restic
 copy and the mirrors — is noticed from the outside. That's the piece
 `homelab-health` can't cover from in here.
 
+### Cold backup
+
+The two automated copies both need something to open: the restic repository
+needs its password, and the VM copy lives behind the VM. The cold backup is the
+copy that opens without either: a manual, occasional rsync onto a USB drive
+plugged into the server, kept at home. Its contents are plain files — mount the
+drive on any macOS, Windows or Linux machine and read them. Only the
+Vaultwarden dump is encrypted, and that by the Vaultwarden master password,
+which is on paper with the drive (see [Recovery](#recovery)).
+
+Two drives share the job:
+
+- **The 32 GB flash stick** holds the restic set: `Apps/`, `Documents/` and the
+  homelab state (as `state/`). Run `sudo cold-backup`.
+- **The 2 TB SSD** holds the same plus the photo archive. Run
+  `sudo cold-backup --photos`, and add `--verify` to checksum-check the archive
+  too — it reads both sides, so it takes about an hour.
+
+The script finds the drive by its volume label `COLD-BACKUP` and refuses
+anything else, so a wrong drive can never be the target. The backup is manual
+by design — `homelab-health` doesn't watch it — so keep a calendar reminder,
+roughly monthly.
+
+Each drive holds one plain copy, updated in place: the first run creates it,
+and later runs transfer only what changed, so an update of the small set takes
+minutes. The two drives are the two generations — you back them up at different
+times, so they hold two ages of the data, and restic's snapshots reach back
+further than either. The price of a plain mirror: a deletion or corruption on
+the server is copied on the next run too, so after a bad month the copy to
+trust is the older drive or the restic history, not the newest one.
+
+Excluded on purpose, matching the restic excludes:
+
+- The live Vaultwarden database: only the nightly dump in
+  `Apps/vaultwarden/dumps/` is consistent, and that dump is what a restore uses.
+- `state/secrets/credential.secret`, the systemd-creds host key. With it, the
+  drive would decrypt every `.cred` file it holds; it stays in the Vaultwarden
+  vault (see [Recovery](#recovery)), so the `.cred` files on the drive are
+  ciphertext until it is fetched from there.
+
+Every successful run also rewrites `RECOVER.txt` — what's here, what's
+excluded, how to restore, including the Vaultwarden steps — and `manifest.txt`
+with the dates, the rsync stats and the skipped symlinks, written for a future
+reader who has neither this README nor the server.
+
+The drives are exFAT: it mounts everywhere with no extra software, which is the
+point of a cold copy, and it stores no permissions or symlinks — everything
+lands world-readable, and symlinks are skipped and counted in the manifest.
+
+**First-time setup for a new drive.**
+
+1. On the Mac, format the drive exFAT with a GUID partition map and the volume
+   label `COLD-BACKUP` (this erases the whole disk; adjust the identifier):
+
+   ```bash
+   diskutil eraseDisk ExFAT COLD-BACKUP GPT disk4
+   ```
+
+2. Plug it into the server and start with a dry run. It mounts the drive,
+   checks the space and the volume's layout, and shows what would be copied
+   without writing anything:
+
+   ```bash
+   sudo cold-backup --dry-run
+   ```
+
+3. Run the first backup. It creates the copy on the empty drive. On the SSD,
+   the first run should also verify the archive:
+
+   ```bash
+   sudo cold-backup                     # the flash stick
+   sudo cold-backup --photos --verify   # the SSD; the archive copy takes a while
+   ```
+
+After that, a run is just `sudo cold-backup` (or `sudo cold-backup --photos` on
+the SSD): plug the drive in, run it, and wait for the "drive can be unplugged"
+line. A failed run alerts through `homelab-notify` and leaves the drive mounted
+to inspect. Test a restore from the drive occasionally, like the restic
+restore test in [Recovery](#recovery): mount it on the Mac, restore the
+Vaultwarden dump into a throwaway container, and open a couple of documents.
+
 ### Setting up restic
 
 The repository lives in a `Backups` folder at the top of the Backup Account's Google Drive.
@@ -481,8 +563,9 @@ creates, and does nothing while they're missing, so a not-yet-set-up server does
 accumulate a failed unit and an alert every night.
 
 Container images and the rclone bisync cache aren't backed up. The photo archive
-isn't in restic either; see [Known gaps](#known-gaps) for why, and [Photos](#photos)
-for what protects it instead.
+isn't in restic either; see [Known gaps](#known-gaps) for why. The cold backup
+SSD holds its second copy (see [Cold backup](#cold-backup)), and
+[Photos](#photos) covers what protects it otherwise.
 
 ## Photos
 
@@ -703,9 +786,11 @@ Keep these on paper, in a safe, away from the server:
 - The Vaultwarden master password
 - The 2FA recovery codes for each account (Google, the domain registrar, the DNS provider)
 
-Keep an encrypted copy of the restic repository on an external drive, separate
-from the server. Keep your Vaultwarden vault synced to at least one device, and
-check that it includes the `credential.secret` attachment and the plaintext secret values.
+Keep a cold backup drive current: a plain-file copy on a USB drive, separate
+from the server, readable without any password (see [Cold backup](#cold-backup)).
+The restic repository itself stays protected by its paper password. Keep your
+Vaultwarden vault synced to at least one device, and check that it includes the
+`credential.secret` attachment and the plaintext secret values.
 
 **The Vaultwarden copy of `credential.secret`.** Restic holds the key from the
 nightly backup on, so the vault is the copy for when restic itself is
@@ -760,10 +845,23 @@ A rebuild goes in this order:
 3. Restore the service data and dumps. Restore Vaultwarden first, if you use it.
 4. Start the services. The restored `.cred` files decrypt without re-entering values.
 
-The photo library isn't in restic. If the server is lost, rebuild `Photos/YYYY/MM/`
-from Google Takeout — the Main Account holds everything the Pixel XL has backed up,
-and the Mirror Account holds the archive that gotohp uploaded. Anything still on the
-phone or in Google Photos on the Pixel XL is also a source.
+The vault also opens away from the server, which is the point of the plain
+cold copy: the drive's `Apps/vaultwarden/` holds the nightly dump and the
+attachments folder, and together they are a complete Vaultwarden data
+directory. On any machine with Docker, rename the dump to `db.sqlite3`, put
+the `attachments/` folder beside it, and run `vaultwarden/server` with that
+folder mounted at `/data`; the web vault opens on localhost, and the master
+password — plus 2FA, or its paper recovery codes — is all the login needs.
+Neither the server nor any `.cred` file is involved. This is the fastest way
+to fetch `credential.secret` when the server is gone.
+
+The photo library isn't in restic. If the server is lost, the first-choice
+source is the cold backup SSD (see [Cold backup](#cold-backup)): a plain,
+faithful copy of `Photos/YYYY/MM/`. If that's unavailable, rebuild from Google
+Takeout — the Main Account holds everything the Pixel XL has backed up, and the
+Mirror Account holds the archive that gotohp uploaded — noting that a Google
+library is a managed copy, not a file archive. Anything still on the phone or
+in Google Photos on the Pixel XL is also a source.
 
 Gmail and Contacts aren't in restic at all; their only second copy is the VM's
 nightly mirror into the Mirror Account (see
@@ -1952,7 +2050,8 @@ carries a small `.export` file naming the repo and the commit it came from.
   the server, check that an edit made in Drive or the phone app starts a sync within
   about a minute: `journalctl -u homelab-drive-changes.service` shows each check, and
   `journalctl -u homelab-drive-sync.service` shows the run it starts.
-- **The photo archive isn't backed up.** `Photos/` (about 779 GB) isn't in restic, by
-  choice for now: the Drive account has less free space than the archive needs. A disk failure
-  on the server loses the archive. See [Recovery](#recovery) for what to do after a loss, and
-  revisit once there's a second copy.
+- **The photo archive has no offsite copy.** `Photos/` (about 779 GB) isn't in restic, by
+  choice for now: the Drive account has less free space than the archive needs. The cold
+  backup SSD holds a second copy at home (see [Cold backup](#cold-backup)), so a disk failure
+  on the server no longer loses the archive — but a fire or theft would take both. See
+  [Recovery](#recovery) for what to do after a loss, and revisit once there's an offsite copy.
