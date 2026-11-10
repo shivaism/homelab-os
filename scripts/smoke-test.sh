@@ -35,7 +35,7 @@ check() {
 
 # Every tool the server or the photo workflow runs.
 for tool in sshd chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
-            sqlite3 podman sudo python3 jq git curl tar bootc msmtp gotohp-cli; do
+            sqlite3 podman sudo python3 jq git curl tar bootc msmtp gotohp-cli mkfs.exfat; do
     check "tool $tool" command -v "$tool"
 done
 

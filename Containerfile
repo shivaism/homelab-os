@@ -13,7 +13,7 @@ FROM quay.io/fedora/fedora-bootc:latest
 # Photos: perl-Image-ExifTool (capture dates), python3 (photos-review),
 #         vips-tools and vips-heif (photo and HEIC thumbnails),
 #         ffmpegthumbnailer (video thumbnails, for codecs Fedora's ffmpeg can decode)
-# Storage: e2fsprogs, smartmontools, nvme-cli
+# Storage: e2fsprogs, smartmontools, nvme-cli, exfatprogs (mkfs.exfat for cold-backup drives)
 # Sharing: samba, samba-client
 # Remote access: openssh-server
 # Hardware: pciutils, usbutils
@@ -36,6 +36,7 @@ RUN dnf install -y \
         e2fsprogs \
         smartmontools \
         nvme-cli \
+        exfatprogs \
         samba \
         samba-client \
         rsync \

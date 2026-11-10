@@ -461,12 +461,19 @@ lands world-readable, and symlinks are skipped and counted in the manifest.
 
 **First-time setup for a new drive.**
 
-1. On the Mac, format the drive exFAT with a GUID partition map and the volume
-   label `COLD-BACKUP` (this erases the whole disk; adjust the identifier):
+1. Plug the drive into the server and identify it by size and `TRAN=usb` in
+   `lsblk -d -o NAME,SIZE,MODEL,TRAN`. Formatting erases the whole disk and,
+   unlike cold-backup itself, has no guards, so check twice that `sdX` is the
+   drive you mean. Partition it GPT and label it exFAT on the server itself —
+   bringing a drive into service should not need any other machine:
 
    ```bash
-   diskutil eraseDisk ExFAT COLD-BACKUP GPT disk4
+   printf 'label: gpt\ntype=linux\n' | sudo sfdisk /dev/sdX
+   sudo mkfs.exfat -L COLD-BACKUP /dev/sdX1
    ```
+
+   `mkfs.exfat` comes from `exfatprogs`, which is in the image; `sfdisk`
+   comes with util-linux. The label is the exact 11 characters exFAT allows.
 
 2. Plug it into the server and start with a dry run. It mounts the drive,
    checks the space and the volume's layout, and shows what would be copied
