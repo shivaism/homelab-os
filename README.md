@@ -441,10 +441,15 @@ further than either. The price of a plain mirror: a deletion or corruption on
 the server is copied on the next run too, so after a bad month the copy to
 trust is the older drive or the restic history, not the newest one.
 
-Excluded on purpose, matching the restic excludes:
+Excluded on purpose:
 
 - The live Vaultwarden database: only the nightly dump in
   `Apps/vaultwarden/dumps/` is consistent, and that dump is what a restore uses.
+  This matches the restic excludes.
+- The live beszel database: the hub writes to it constantly, so any copy of it is
+  torn and would fail the backup's checksum verify on every run. Beszel has no
+  nightly dump, and its metrics history is replaceable — restic still snapshots
+  it best-effort, so this exclusion is the cold backup's own.
 - `state/secrets/credential.secret`, the systemd-creds host key. With it, the
   drive would decrypt every `.cred` file it holds; it stays in the Vaultwarden
   vault (see [Recovery](#recovery)), so the `.cred` files on the drive are

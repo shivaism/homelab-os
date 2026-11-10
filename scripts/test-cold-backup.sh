@@ -243,6 +243,7 @@ grep -q " low " "$work/notify.log" || fail "no success notification was sent"
 
 # The excludes file's two patterns are the contract with the drive's contents.
 grep -q '^vaultwarden/db.sqlite3\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the Vaultwarden pattern"
+grep -q '^beszel/data.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel pattern"
 grep -q '^secrets/credential.secret$' "$COLD_EXCLUDES" || fail "the excludes file lost the credential.secret exclusion"
 
 # The tree lock is taken for the Documents transfer.

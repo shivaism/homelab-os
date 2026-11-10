@@ -13,3 +13,10 @@ vaultwarden/db.sqlite3*
 # tokens, the restic password, the mail password. It stays only in the Vaultwarden vault (see
 # the README, "Recovery"), so the .cred files on the drive are ciphertext until it is fetched.
 secrets/credential.secret
+
+# The live beszel database: the hub writes to it constantly, so a copy is torn and its
+# checksum will not match by the time the run verifies it — the verify would fail on every
+# run. Beszel has no nightly dump, but its metrics history is replaceable, and restic still
+# snapshots it best-effort, so this stays out of the cold copy only; restic-excludes keeps
+# vaultwarden/db.sqlite3* as its only database exclusion.
+beszel/data.db*
