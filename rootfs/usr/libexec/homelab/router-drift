@@ -57,7 +57,9 @@ extract_device() {
     if [ ! -d "$snap" ]; then
         log "no snapshot for $alias yet"
         rc=1
-    elif ! tar -xzf "$snap/settings.tar.gz" -C "$tmp"; then
+    # --no-same-owner: the snapshot holds files owned by other uids (beszel-agent's uid 1001), and the
+    # unit can't give them away. Only the file contents are compared, so ownership isn't needed.
+    elif ! tar -xzf "$snap/settings.tar.gz" --no-same-owner -C "$tmp"; then
         log "unreadable snapshot for $alias"
         rc=1
     fi
