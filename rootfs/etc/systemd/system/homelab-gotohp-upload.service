@@ -19,8 +19,11 @@ LoadCredentialEncrypted=gotohp.config:/var/lib/homelab/secrets/gotohp.config.cre
 RuntimeDirectory=gotohp
 RuntimeDirectoryMode=0700
 ExecStart=/usr/libexec/homelab/gotohp-upload
-# A first upload of the whole archive takes a long time. Later runs only check and add the new files.
-TimeoutStartSec=12h
+# A first upload of the whole archive takes days on a home uplink, and stopping a run loses
+# nothing: the CLI skips files the account already has, so the next run continues where this
+# one left off. Instead of a run-time limit, homelab-health alerts when an active run has
+# completed no file for 3 hours (it reads the status file gotohp-upload writes).
+TimeoutStartSec=infinity
 Nice=10
 IOSchedulingClass=idle
 

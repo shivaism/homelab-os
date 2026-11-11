@@ -103,6 +103,11 @@ jobs:
         # releases as local files.
         run: scripts/test-gotohp-update.sh
 
+      - name: gotohp upload visibility
+        # Checks the status file, heartbeat and notification decisions in gotohp-upload, with
+        # the CLI, the clock and the notifications stubbed out.
+        run: scripts/test-gotohp-upload.sh
+
       - name: Cold backup decisions
         # Checks the volume gating, transfer and verification decisions in cold-backup,
         # with the drive, rsync and the system tools stubbed out.

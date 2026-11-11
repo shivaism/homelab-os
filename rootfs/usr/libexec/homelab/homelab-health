@@ -229,6 +229,37 @@ check_photos() {
     fi
 }
 
+# The photo upload to Google Photos. A weekly job has no 26-hour expectation to check, but
+# while a run is active it writes a status file (see gotohp-upload), and a run that completes
+# no file for 3 hours is stuck: whole-archive uploads take days, so quiet hours are normal
+# and must not alert. homelab-health reads the file as root; the gotohp user writes it.
+check_gotohp() {
+    local status=/var/lib/gotohp/state/upload-status.json updated up_s age_m files_done files_total
+    systemctl is-active --quiet homelab-gotohp-upload.service || return
+    if [ ! -r "$status" ]; then
+        note "photo upload: running, no status yet"
+        return
+    fi
+    # The status file is one JSON line that gotohp-upload wrote itself, so the shell's own
+    # parameter expansion reads it: strip up to the key, then the value's terminator.
+    s="$(cat "$status")"
+    updated="${s##*\"updated\":\"}"; updated="${updated%%\"*}"
+    if [ -z "$updated" ]; then
+        note "photo upload: running, status unreadable"
+        return
+    fi
+    up_s="$(date -d "$updated" +%s 2>/dev/null || echo "$now")"
+    age_m=$(( (now - up_s) / 60 ))
+    files_done="${s##*\"files_done\":}"; files_done="${files_done%%[!0-9]*}"; files_done="${files_done:-0}"
+    files_total="${s##*\"files_total\":}"; files_total="${files_total%%[!0-9]*}"; files_total="${files_total:-0}"
+    if [ "$age_m" -ge 180 ]; then
+        raise gotohp-stalled high "The photo upload has completed no file for ${age_m} minutes (at $files_done of $files_total files)"
+        note "photo upload: no progress for ${age_m} min (at $files_done/$files_total files)"
+    else
+        note "photo upload: $files_done/$files_total files, last one $age_m min ago"
+    fi
+}
+
 # Sends new alerts, and repeats an alert daily until it clears. A failed send isn't
 # recorded, so the next run retries it.
 send_alerts() {
@@ -276,6 +307,7 @@ check_exports
 check_cert
 check_probes
 check_photos
+check_gotohp
 send_alerts
 write_status
 

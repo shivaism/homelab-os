@@ -7,24 +7,170 @@
 # CLI may write its config, so it runs from a writable copy in $RUNTIME_DIRECTORY, which is RAM
 # and is removed when the run ends. Nothing here is written to disk in plaintext.
 # gotohp-cli skips files the account already has, so each run only uploads what's new.
+#
+# Visibility. Without a terminal the CLI is silent until it finishes: its progress events feed
+# a UI that is only rendered on a terminal. With --log-level debug it also writes one line per
+# processed file to stderr, so this script reads that stream through a pipe, counts the files
+# and throws the lines away — nothing per-file reaches the journal or the disk. What the
+# journal gets is one line at the start, a heartbeat every 5 minutes (progress, run time, how
+# long since a file last completed, and an ETA once the rate allows one), and the final counts.
+# The status file homelab-health reads for progress and stall alerts is small and always
+# rewritten in place, so nothing here can grow over time.
+#
+# Test overrides (see scripts/test-gotohp-upload.sh): GOTOHP_UPLOAD_BIN, GOTOHP_UPLOAD_SOURCE,
+# GOTOHP_UPLOAD_STATUS and GOTOHP_UPLOAD_NOTIFY replace the fixed paths, and
+# GOTOHP_UPLOAD_HEARTBEAT shortens the heartbeat interval.
 set -uo pipefail
 
-source_dir=/var/srv/data/Photos
+source_dir="${GOTOHP_UPLOAD_SOURCE:-/var/srv/data/Photos}"
+status_file="${GOTOHP_UPLOAD_STATUS:-/var/lib/gotohp/state/upload-status.json}"
+notify="${GOTOHP_UPLOAD_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
+heartbeat="${GOTOHP_UPLOAD_HEARTBEAT:-300}"
+
 config="$RUNTIME_DIRECTORY/gotohp.config"
+live_status="$RUNTIME_DIRECTORY/upload-status.json"
+summary="$RUNTIME_DIRECTORY/summary.json"
 
 install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
 
 # The updater's copy wins once it has downloaded one. The image's copy is the fallback.
-bin=/var/lib/gotohp/bin/gotohp-cli
+bin="${GOTOHP_UPLOAD_BIN:-/var/lib/gotohp/bin/gotohp-cli}"
 [ -x "$bin" ] || bin=/usr/bin/gotohp-cli
 
-# --no-tui: this runs without a terminal, so the progress UI is off. The summary (JSON) goes
-# to the journal. A non-zero exit means at least one file failed.
-"$bin" --config "$config" upload "$source_dir" --recursive --threads 5 --no-tui
+now() { date +%Y-%m-%dT%H:%M:%S; }
+
+# Seconds as a compact duration: a multi-day upload should not print "394560s".
+human_secs() {
+    local s="$1"
+    if [ "$s" -ge 86400 ]; then
+        printf '%dd%02dh' $(( s / 86400 )) $(( s % 86400 / 3600 ))
+    elif [ "$s" -ge 3600 ]; then
+        printf '%dh%02dm' $(( s / 3600 )) $(( s % 3600 / 60 ))
+    else
+        printf '%dm%02ds' $(( s / 60 )) $(( s % 60 ))
+    fi
+}
+
+# One line of JSON, always rewritten in place: the status holds the current run, not its
+# history, so this file cannot grow. A temporary file and a rename keep a reader from seeing
+# a half-written line.
+write_status() {
+    # <target> <state> <started> <updated> <files_done> <files_total>
+    printf '{"state":"%s","started":"%s","updated":"%s","files_done":%s,"files_total":%s}\n' \
+        "$2" "$3" "$4" "$5" "$6" > "$1.tmp"
+    mv -f "$1.tmp" "$1"
+}
+
+# The heartbeat's text, read back from the live status: how many files are done, how long the
+# run has taken, how long since a file last completed — the gap that grows when a run is
+# stuck — and, once the rate so far allows one, an ETA. The status JSON is written by this
+# script itself, so the shell's parameter expansion reads it; no JSON parser or sed dialect
+# is involved.
+progress_line() {
+    local s files_done files_total started updated now_s start_s up_s elapsed since pct remain eta
+    s="$(cat "$live_status" 2>/dev/null || true)"
+    files_done="${s##*\"files_done\":}"; files_done="${files_done%%[!0-9]*}"
+    files_total="${s##*\"files_total\":}"; files_total="${files_total%%[!0-9]*}"
+    started="${s##*\"started\":\"}"; started="${started%%\"*}"
+    updated="${s##*\"updated\":\"}"; updated="${updated%%\"*}"
+    now_s="$(date +%s)"
+    start_s="$(date -d "$started" +%s 2>/dev/null || echo "$now_s")"
+    up_s="$(date -d "$updated" +%s 2>/dev/null || echo "$now_s")"
+    elapsed=$(( now_s - start_s )); [ "$elapsed" -ge 0 ] || elapsed=0
+    since=$(( now_s - up_s )); [ "$since" -ge 0 ] || since=0
+    if [ "$files_done" -le 0 ]; then
+        printf '%s files queued, running %s, none finished yet' "$files_total" "$(human_secs "$elapsed")"
+        return
+    fi
+    pct=0
+    [ "$files_total" -gt 0 ] && pct=$(( files_done * 100 / files_total ))
+    eta=""
+    if [ "$elapsed" -gt 0 ] && [ "$files_total" -gt "$files_done" ]; then
+        remain=$(( (files_total - files_done) * elapsed / files_done ))
+        eta=", eta about $(date -d "@$(( now_s + remain ))" '+%m-%d %H:%M' 2>/dev/null || echo unknown)"
+    fi
+    printf '%s/%s files (%d%%), running %s, last file %s ago%s' \
+        "$files_done" "$files_total" "$pct" "$(human_secs "$elapsed")" "$(human_secs "$since")" "$eta"
+}
+
+# Reads the CLI's stderr. With --log-level debug it carries one line per processed file —
+# uploads, skips and failures alike. Only the count is kept; every line is dropped, which is
+# what keeps per-file noise out of the journal and off the disk.
+count_progress() {
+    local started="$1" total="$2" line done=0
+    while IFS= read -r line; do
+        case "$line" in
+            *'msg="upload success"'*|*'msg="upload error"'*)
+                done=$(( done + 1 ))
+                write_status "$live_status" running "$started" "$(now)" "$done" "$total"
+                ;;
+        esac
+    done
+}
+
+mkdir -p "${status_file%/*}"
+
+# The denominator for the progress: every file under the archive. The uploader skips
+# unsupported types, so its own count can come out a few files smaller; close enough for a
+# heartbeat.
+total="$(find "$source_dir" -type f | wc -l | tr -d ' ')"
+started="$(now)"
+
+write_status "$live_status" running "$started" "$started" 0 "$total"
+echo "gotohp-upload: starting: $total files in $source_dir"
+
+# The final JSON summary is kept in RAM only, and the stderr stream goes to the counter, so
+# the journal never sees a per-file line.
+"$bin" --config "$config" upload "$source_dir" --recursive --threads 5 --no-tui --log-level debug \
+    >"$summary" \
+    2> >(count_progress "$started" "$total") &
+cli_pid=$!
+
+# A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
+# noticed within a minute and a failed one is notified without waiting out the interval.
+tick=$(( heartbeat / 5 )); [ "$tick" -ge 1 ] || tick=1
+beats=$(( heartbeat / tick ))
+ticks=0
+while kill -0 "$cli_pid" 2>/dev/null; do
+    sleep "$tick"
+    kill -0 "$cli_pid" 2>/dev/null || break
+    ticks=$(( ticks + 1 ))
+    [ $(( ticks % beats )) -eq 0 ] || continue
+    echo "gotohp-upload: $(progress_line)"
+    cp "$live_status" "$status_file.tmp" && mv -f "$status_file.tmp" "$status_file"
+done
+wait "$cli_pid"
 rc=$?
 
-if [ "$rc" -ne 0 ]; then
-    /usr/libexec/homelab/homelab-notify high "Photo upload failed" \
-        "gotohp-cli exited $rc. See: journalctl -u homelab-gotohp-upload" || true
+# The final JSON carries the exact outcome — and every per-file result, which is why it is
+# reduced to three numbers before it reaches the journal or a notification.
+summary_num() {
+    # <key>
+    grep -m1 -o "\"$1\": *[0-9]*" "$summary" 2>/dev/null | grep -o '[0-9]*' || true
+}
+uploaded="$(summary_num succeeded)"
+skipped="$(summary_num skipped)"
+failed="$(summary_num failed)"
+uploaded="${uploaded:-unknown}"; skipped="${skipped:-unknown}"; failed="${failed:-unknown}"
+
+finished="$(now)"
+dur=$(( $(date -d "$finished" +%s 2>/dev/null || echo 0) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
+[ "$dur" -ge 0 ] || dur=0
+
+if [ "$rc" -eq 0 ]; then ok=true; else ok=false; fi
+# The counts are quoted so the file stays valid JSON even when a killed run left no summary
+# and the outcome is "unknown".
+printf '{"state":"done","ok":%s,"started":"%s","finished":"%s","files_total":%s,"uploaded":"%s","skipped":"%s","failed":"%s"}\n' \
+    "$ok" "$started" "$finished" "$total" "$uploaded" "$skipped" "$failed" > "$status_file.tmp"
+mv -f "$status_file.tmp" "$status_file"
+
+if [ "$rc" -eq 0 ]; then
+    echo "gotohp-upload: finished: uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur")"
+    "$notify" low "Photo upload finished" \
+        "uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur")" || true
+else
+    echo "gotohp-upload: failed: exit $rc after $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed"
+    "$notify" high "Photo upload failed" \
+        "gotohp-cli exited $rc after $(human_secs "$dur"). See: journalctl -u homelab-gotohp-upload" || true
 fi
 exit "$rc"

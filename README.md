@@ -750,7 +750,15 @@ run uploads everything, which can take a long time.
   checksums only. The release has no signature, so a compromised release would pass. Each
   update sends a low-priority ntfy alert.
 - **Uploads.** `homelab-gotohp-upload.timer` runs `gotohp-upload` as the `gotohp` user, which
-  can read the archive through the `photos` group. A failed run sends a high-priority alert.
+  can read the archive through the `photos` group. A failed run sends a high-priority alert,
+  and a successful one a low-priority summary with the counts.
+- **Visibility.** The CLI is silent without a terminal, so the wrapper counts its per-file
+  debug stream and reports for it: the journal gets a heartbeat every 5 minutes (progress,
+  run time, how long since a file last completed, an ETA), and the wrapper keeps a small
+  status file at `/var/lib/gotohp/state/upload-status.json` that `homelab-health` reads —
+  the progress shows up in the digest, and a run that completes no file for 3 hours raises a
+  high alert. There is no run-time limit: a stopped or killed run loses nothing, because the
+  next one skips what the account already has.
 - **Credentials.** They're encrypted with the host key, in
   `/var/lib/homelab/secrets/gotohp.config.cred`, the same way as the restic and rclone secrets.
   systemd decrypts them into RAM for each run. The CLI runs from a RAM copy, which is removed
@@ -780,6 +788,10 @@ until they exist. Do this on the server, with a sign-in done on another machine.
    sudo systemctl start homelab-gotohp-upload.service
    journalctl -u homelab-gotohp-upload.service -f
    ```
+
+   The run prints a heartbeat every 5 minutes. A first full upload can run for days; the
+   heartbeats — and the growing "last file" gap, which the health check alerts on after 3
+   hours — are how you tell progress from a stall.
 
 **Notes.**
 
@@ -1259,7 +1271,7 @@ has nothing else running around it.
 | Daily 02:30 | `homelab-router-drift.timer`: router drift check | Alerts when a router's config diverges from the committed baseline (see [Router drift detection](#router-drift-detection)) |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Tuesday 05:00 | `homelab-gotohp-update.timer`: gotohp-cli update check | Weekly. Installs a newer release if there is one, before the upload (see [Google Photos upload](#google-photos-upload-gotohp)) |
-| Tuesday 05:30 | `homelab-gotohp-upload.timer`: photo archive upload to Google Photos | Weekly. Skips until the credentials are added (see [Google Photos upload](#google-photos-upload-gotohp)) |
+| Tuesday 05:30 | `homelab-gotohp-upload.timer`: photo archive upload to Google Photos | Weekly. Skips until the credentials are added; no run-time limit, a stalled run is caught by the health check (see [Google Photos upload](#google-photos-upload-gotohp)) |
 | Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
 | Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
 | Thursday 04:00 (up to 10 minutes late) | `bootc-fetch-apply-updates.timer`: weekly upgrade | Reboots about 04:10 |

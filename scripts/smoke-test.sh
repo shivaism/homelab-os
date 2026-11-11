@@ -298,6 +298,8 @@ check "router drift" bash -n /usr/libexec/homelab/router-drift
 check "drive sync" bash -n /usr/libexec/homelab/drive-sync
 check "drive watch" bash -n /usr/libexec/homelab/drive-watch
 check "drive changes" bash -n /usr/libexec/homelab/drive-changes
+check "gotohp upload" bash -n /usr/libexec/homelab/gotohp-upload
+check "gotohp update" bash -n /usr/libexec/homelab/gotohp-update
 check "cold backup" bash -n /usr/bin/cold-backup
 check "photo index" test -x /usr/bin/photos-index
 check "inotify" command -v inotifywait
