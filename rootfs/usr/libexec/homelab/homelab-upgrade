@@ -23,9 +23,10 @@ say "Step 1/4: finding the target"
 say "Booted now: $(booted)"
 # Both curls have a time limit: a hung connection would otherwise sit here forever, and
 # the weekly upgrade would silently never happen. A timeout exits and reports, like the
-# other failures below.
+# other failures below. The JSON parses keep stderr quiet: curl's own stderr names the
+# cause (a timeout, a refusal), and the guards below are the report.
 token="$(curl -fsS -m 30 'https://ghcr.io/token?scope=repository:shivaism/homelab-os:pull' |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')" || {
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null)" || {
     say "Could not get a registry token. Nothing changed."; exit 1; }
 index="$(curl -fsS -m 60 -H "Authorization: Bearer $token" \
     -H 'Accept: application/vnd.oci.image.index.v1+json' \
@@ -34,7 +35,7 @@ index="$(curl -fsS -m 60 -H "Authorization: Bearer $token" \
 want="$(printf '%s' "$index" | python3 -c '
 import json, sys
 print(next(m["digest"] for m in json.load(sys.stdin)["manifests"]
-           if m["platform"]["architecture"] == "amd64"))')" || {
+           if m["platform"]["architecture"] == "amd64"))' 2>/dev/null)" || {
     say "No amd64 image in :stable. Nothing changed."; exit 1; }
 say "Target (amd64 image in :stable): $want"
 
