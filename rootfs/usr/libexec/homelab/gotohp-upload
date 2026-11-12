@@ -20,6 +20,15 @@
 # last-full-walk stamp is missing (remove it to force one), the run ignores the ledger entirely
 # and re-checks the whole archive against the account.
 #
+# Failure is per-file, not per-run. The CLI exits 1 when any file in a call failed, and the
+# failures are mostly transient — one batch lost 206 of its 15240 files to a burst of API
+# errors, and every one of them uploaded fine when it was retried — so a failed batch does not
+# stop the remaining batches, and the last-full-walk stamp is written whenever the walk
+# covered the archive, failed files included. What keeps the book honest is that the ledger
+# only holds confirmations: a file that failed is absent from it, so the next run — a short
+# incremental one — feeds exactly the files that failed, and they get their retry without
+# another full walk. The run still exits nonzero and alerts when files failed.
+#
 # The weekly report. The final status JSON carries the run's counts — uploaded, skipped, the
 # archive total, how many the ledger confirmed, and how many files vanished from the archive
 # — and a successful monthly full walk writes the account-side deletion count to the
@@ -28,13 +37,15 @@
 #
 # Visibility. Without a terminal the CLI is silent until it finishes: its progress events feed
 # a UI that is only rendered on a terminal. With --log-level debug it also writes one line per
-# processed file to stderr, so this script reads that stream through a pipe, counts the files
-# and throws the lines away — nothing per-file reaches the journal. The one per-file data on
-# disk is the ledger, and it holds no more than the paths, sizes and mtimes the archive itself
-# already has. What the journal gets is one line at the start, a heartbeat every 5 minutes
-# (progress, run time, how long since a file last completed, and an ETA once the rate allows
-# one), and the final counts. The status file homelab-health reads for progress and stall
-# alerts is small and always rewritten in place, so nothing here can grow over time.
+# processed file to stderr, so this script reads that stream through a pipe and counts the
+# files. Success lines are thrown away; error lines are kept — their reasons are tallied into
+# the journal at the end, and the lines themselves, which hold no more than paths the archive
+# already has plus the error text, survive the run in the state directory as last-errors.log,
+# overwritten or removed by the following run. What the journal gets is one line at the start,
+# a heartbeat every 5 minutes (progress, run time, how long since a file last completed, how
+# many have failed so far, and an ETA once the rate allows one), and the final counts. The
+# status file homelab-health reads for progress and stall alerts is small and always rewritten
+# in place, so nothing here can grow over time.
 #
 # Test overrides (see scripts/test-gotohp-upload.sh): GOTOHP_UPLOAD_BIN, GOTOHP_UPLOAD_SOURCE,
 # GOTOHP_UPLOAD_STATUS and GOTOHP_UPLOAD_NOTIFY replace the fixed paths, GOTOHP_UPLOAD_HEARTBEAT
@@ -54,7 +65,9 @@ config="$RUNTIME_DIRECTORY/gotohp.config"
 live_status="$RUNTIME_DIRECTORY/upload-status.json"
 summary="$RUNTIME_DIRECTORY/summary.json"
 count_file="$RUNTIME_DIRECTORY/done-count"
+err_file="$RUNTIME_DIRECTORY/err-count"
 confirmed_raw="$RUNTIME_DIRECTORY/confirmed-paths"
+errors_raw="$RUNTIME_DIRECTORY/error-lines"
 stderr_done="$RUNTIME_DIRECTORY/stderr-drained"
 walk_raw="$RUNTIME_DIRECTORY/walk-records"
 dropped_raw="$RUNTIME_DIRECTORY/dropped-paths"
@@ -63,6 +76,7 @@ state_dir="${status_file%/*}"
 ledger="$state_dir/upload-ledger"
 full_stamp="$state_dir/last-full-walk"
 mirror_file="$state_dir/mirror-deletions"
+last_errors="$state_dir/last-errors.log"
 full_walk_days=30
 
 install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
@@ -89,9 +103,9 @@ human_secs() {
 # history, so this file cannot grow. A temporary file and a rename keep a reader from seeing
 # a half-written line.
 write_status() {
-    # <target> <state> <started> <updated> <files_done> <files_total>
-    printf '{"state":"%s","started":"%s","updated":"%s","files_done":%s,"files_total":%s}\n' \
-        "$2" "$3" "$4" "$5" "$6" > "$1.tmp"
+    # <target> <state> <started> <updated> <files_done> <files_total> <files_failed>
+    printf '{"state":"%s","started":"%s","updated":"%s","files_done":%s,"files_total":%s,"files_failed":%s}\n' \
+        "$2" "$3" "$4" "$5" "$6" "$7" > "$1.tmp"
     mv -f "$1.tmp" "$1"
 }
 
@@ -101,10 +115,11 @@ write_status() {
 # script itself, so the shell's parameter expansion reads it; no JSON parser or sed dialect
 # is involved.
 progress_line() {
-    local s files_done files_total started updated now_s start_s up_s elapsed since pct remain eta
+    local s files_done files_total files_failed started updated now_s start_s up_s elapsed since pct remain eta failed_note
     s="$(cat "$live_status" 2>/dev/null || true)"
     files_done="${s##*\"files_done\":}"; files_done="${files_done%%[!0-9]*}"
     files_total="${s##*\"files_total\":}"; files_total="${files_total%%[!0-9]*}"
+    files_failed="${s##*\"files_failed\":}"; files_failed="${files_failed%%[!0-9]*}"; files_failed="${files_failed:-0}"
     started="${s##*\"started\":\"}"; started="${started%%\"*}"
     updated="${s##*\"updated\":\"}"; updated="${updated%%\"*}"
     now_s="$(date +%s)"
@@ -123,8 +138,10 @@ progress_line() {
         remain=$(( (files_total - files_done) * elapsed / files_done ))
         eta=", eta about $(date -d "@$(( now_s + remain ))" '+%m-%d %H:%M' 2>/dev/null || echo unknown)"
     fi
-    printf '%s/%s files (%d%%), running %s, last file %s ago%s' \
-        "$files_done" "$files_total" "$pct" "$(human_secs "$elapsed")" "$(human_secs "$since")" "$eta"
+    failed_note=""
+    [ "$files_failed" -gt 0 ] && failed_note=", $files_failed failed so far"
+    printf '%s/%s files (%d%%), running %s, last file %s ago%s%s' \
+        "$files_done" "$files_total" "$pct" "$(human_secs "$elapsed")" "$(human_secs "$since")" "$eta" "$failed_note"
 }
 
 # --- the ledger ---
@@ -179,13 +196,14 @@ walk_archive() {
 }
 
 # Reads the CLI's stderr. With --log-level debug it carries one line per processed file —
-# uploads, skips and failures alike. The line itself is always dropped; what is kept is the
-# count, and from a success line the path it confirmed, for the ledger. The count is read and
-# written under a lock, because it is cumulative across the run's CLI calls and a reader from
-# one call may still be draining when the next one starts — the status must never move
-# backwards between batches.
+# uploads, skips and failures alike. What is kept is the count, from a success line the path
+# it confirmed for the ledger, and from an error line the line itself: the reasons are
+# tallied into the journal at the end, and the lines survive the run in last-errors.log. The
+# counts are read and written under a lock, because they are cumulative across the run's CLI
+# calls and a reader from one call may still be draining when the next one starts — the
+# status must never move backwards between batches.
 read_cli_stderr() {
-    local started="$1" total="$2" line marker count rest
+    local started="$1" total="$2" line marker count errs rest is_err
     marker='msg="upload success" path='
     while IFS= read -r line; do
         # A success line means the account confirmed the content, by skip or by upload. The
@@ -205,13 +223,22 @@ read_cli_stderr() {
             *'msg="upload success"'*|*'msg="upload error"'*) ;;
             *) continue ;;
         esac
+        is_err=0
+        case "$line" in *'msg="upload error"'*) is_err=1 ;; esac
         {
             flock 9
             count="$(cat "$count_file" 2>/dev/null || true)"
             case "$count" in ''|*[!0-9]*) count=0 ;; esac
             count=$(( count + 1 ))
             printf '%s\n' "$count" > "$count_file"
-            write_status "$live_status" running "$started" "$(now)" "$count" "$total"
+            errs="$(cat "$err_file" 2>/dev/null || true)"
+            case "$errs" in ''|*[!0-9]*) errs=0 ;; esac
+            if [ "$is_err" -eq 1 ]; then
+                errs=$(( errs + 1 ))
+                printf '%s\n' "$errs" > "$err_file"
+                printf '%s\n' "$line" >> "$errors_raw"
+            fi
+            write_status "$live_status" running "$started" "$(now)" "$count" "$total" "$errs"
         } 9>> "$count_file.lock"
     done
     # Tells the main script the stream is drained, so the ledger is not read before the last
@@ -335,8 +362,10 @@ count_removed() {
 # Rewrites the ledger from this run: every walked file the ledger already confirmed with the
 # same stat, plus every file the CLI confirmed this run. Entries for files that are gone, or
 # whose size or mtime no longer match, drop out. The rewrite is a temporary file renamed into
-# place, so a run killed mid-write leaves the previous ledger intact. It is only safe after a
-# walk that succeeded: a partial walk would prune files it never saw.
+# place, so a run killed mid-write leaves the previous ledger intact. It is safe after any
+# completed walk — which is the only way this script reaches it, since a failed walk exits
+# above — because a partial walk would prune files it never saw. A batch that failed only
+# means fewer confirmed paths, never an unsafe prune.
 write_ledger() {
     local tmp rec size mtime p
     tmp="$ledger.tmp"
@@ -389,10 +418,17 @@ else
 fi
 
 if [ "$fed" -gt 0 ]; then
-    write_status "$live_status" running "$started" "$started" 0 "$fed"
-    : > "$count_file"
+    write_status "$live_status" running "$started" "$started" 0 "$fed" 0
     rm -f "$dropped_raw"
 fi
+
+# The per-run counters start empty on every run, not only ones that feed files: the
+# end-of-run error report reads error-lines even on a run that fed nothing, and a stale file
+# would re-report the previous run's failures. On the server the runtime directory is fresh
+# every run anyway; this makes a reused one behave the same.
+: > "$count_file"
+: > "$err_file"
+: > "$errors_raw"
 
 # A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
 # noticed within a minute and a failed one is notified without waiting out the interval.
@@ -415,16 +451,23 @@ while [ "$i" -lt "$fed" ]; do
         bytes=$(( bytes + len ))
         i=$(( i + 1 ))
     done
+    # A failed batch does not stop the remaining ones. The CLI exits 1 when any file in a
+    # call failed, and per-file failures are mostly transient — a burst of API errors cost
+    # 206 of 15240 files in one batch and all of them uploaded fine on the next attempt —
+    # so stopping here would throw away the rest of the walk over files the next run will
+    # get anyway. The failed files are simply absent from the ledger, which is what makes
+    # the next run pick them up.
     run_batch "${batch[@]}"
     rc=$?
     if [ "$rc" -ne 0 ]; then
         final_rc=$rc
-        break
     fi
 done
 
 # The final JSON carries the exact outcome — and every per-file result, which is why it is
-# reduced to three numbers before it reaches the journal or a notification.
+# reduced to three numbers before it reaches the journal or a notification. The per-file
+# error detail is not lost with it: the stderr error lines kept by the reader are what the
+# failure report below summarizes and persists.
 finished="$(now)"
 dur=$(( $(date -d "$finished" +%s 2>/dev/null || echo 0) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
 [ "$dur" -ge 0 ] || dur=0
@@ -439,16 +482,17 @@ classify_dropped
 count_removed
 archive_total=$(( fed + confirmed ))
 
-# Files the account has lost, from a successful full walk: a fed file the ledger still
-# confirmed comes back either skipped (the account still has it) or uploaded (the account
-# lost it), and new or changed files never skip, so the skips are exactly the
-# still-present confirmed files. The stamp's guards apply: a failed or partial walk must
-# not report deletions. A hash-check error uploads without asking, which counts here as a
-# deletion — rare, and the monthly cadence keeps it visible. A negative raw value means the
-# counters disagreed, or the ledger is younger than the account — the first run after
+# Files the account has lost, from a completed full walk: a fed file the ledger still
+# confirmed comes back either skipped (the account still has it), uploaded (the account
+# lost it) or failed (unknown — not evidence either way, and subtracted so it is not
+# counted as a deletion), and new or changed files never skip, so the skips are exactly
+# the still-present confirmed files. A walk that was killed mid-way exits above and
+# reports nothing. A hash-check error uploads without asking, which counts here as a
+# deletion — rare, and the monthly cadence keeps it visible. A negative raw value means
+# the counters disagreed, or the ledger is younger than the account — the first run after
 # adoption skips everything against an empty ledger and deletes nothing — and clamps to 0.
-if [ "$full" -eq 1 ] && [ "$final_rc" -eq 0 ] && [ "$have_skipped" -eq 1 ]; then
-    mirror_deleted=$(( matched_in_walk - matched_dropped - sum_skipped ))
+if [ "$full" -eq 1 ] && [ "$have_skipped" -eq 1 ] && [ "$have_failed" -eq 1 ]; then
+    mirror_deleted=$(( matched_in_walk - matched_dropped - sum_skipped - sum_failed ))
     [ "$mirror_deleted" -ge 0 ] || mirror_deleted=0
     printf '%s\t%s\n' "$(date +%s)" "$mirror_deleted" > "$mirror_file"
 fi
@@ -461,8 +505,25 @@ mv -f "$status_file.tmp" "$status_file"
 
 write_ledger
 
-if [ "$full" -eq 1 ] && [ "$final_rc" -eq 0 ]; then
+# The stamp marks a walk that covered the whole archive, not a run that lost no file: the
+# per-file failures are transient, and the ledger — which only ever holds confirmations —
+# is what makes the next run pick the failed files up. Requiring a loss-free walk here is
+# what wedged the job: with a low per-file failure rate, some batch always fails, so the
+# stamp was never written, every run stayed a full walk, and no progress accumulated.
+if [ "$full" -eq 1 ]; then
     date +%s > "$full_stamp"
+fi
+
+# The per-file failure lines, kept for diagnosis: the reasons with their counts go to the
+# journal now, and the lines themselves — path and error text — survive the run in the
+# state directory, overwritten by the next run that has failures and removed by the next
+# one that has none.
+if [ -s "$errors_raw" ]; then
+    echo "gotohp-upload: failure reasons, most common first:"
+    grep -o 'error=.*' "$errors_raw" | sort | uniq -c | sort -rn | head -5 | sed 's/^/gotohp-upload:   /'
+    cp "$errors_raw" "$last_errors"
+else
+    rm -f "$last_errors"
 fi
 
 if [ "$fed" -eq 0 ]; then
@@ -476,6 +537,6 @@ elif [ "$final_rc" -eq 0 ]; then
 else
     echo "gotohp-upload: failed: exit $final_rc after $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed"
     "$notify" high "Photo upload failed" \
-        "gotohp-cli exited $final_rc after $(human_secs "$dur"). See: journalctl -u homelab-gotohp-upload" || true
+        "gotohp-cli exited $final_rc after $(human_secs "$dur"), $failed file(s) failed. Per-file errors: $last_errors. See: journalctl -u homelab-gotohp-upload" || true
 fi
 exit "$final_rc"
