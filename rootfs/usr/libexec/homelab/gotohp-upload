@@ -6,30 +6,56 @@
 # The credentials come from $CREDENTIALS_DIRECTORY, decrypted by systemd for this run only. The
 # CLI may write its config, so it runs from a writable copy in $RUNTIME_DIRECTORY, which is RAM
 # and is removed when the run ends. Nothing here is written to disk in plaintext.
-# gotohp-cli skips files the account already has, so each run only uploads what's new.
+#
+# The ledger keeps the weekly run short. The CLI's own skip is a hash check against the
+# account, which is what makes a stopped or killed run lose nothing — but it costs a full read
+# of the archive, because every file must be hashed before Google can be asked about it. This
+# script records, for each file the account has confirmed, its size, mtime and path in the
+# state directory; a file whose stat still matches is never handed to the CLI at all. A record
+# is written only for a file the CLI itself reported success for, so the ledger never claims
+# more than Google confirmed: "skipped" means the account answered "already here", "uploaded"
+# means it accepted the file — either way the content is in the account. Everything else falls
+# back to the CLI's hash check, so a lost ledger, a changed file or a restored backup costs one
+# full walk, like every run before the ledger existed. Once a month, or whenever the
+# last-full-walk stamp is missing (remove it to force one), the run ignores the ledger entirely
+# and re-checks the whole archive against the account.
 #
 # Visibility. Without a terminal the CLI is silent until it finishes: its progress events feed
 # a UI that is only rendered on a terminal. With --log-level debug it also writes one line per
 # processed file to stderr, so this script reads that stream through a pipe, counts the files
-# and throws the lines away — nothing per-file reaches the journal or the disk. What the
-# journal gets is one line at the start, a heartbeat every 5 minutes (progress, run time, how
-# long since a file last completed, and an ETA once the rate allows one), and the final counts.
-# The status file homelab-health reads for progress and stall alerts is small and always
-# rewritten in place, so nothing here can grow over time.
+# and throws the lines away — nothing per-file reaches the journal. The one per-file data on
+# disk is the ledger, and it holds no more than the paths, sizes and mtimes the archive itself
+# already has. What the journal gets is one line at the start, a heartbeat every 5 minutes
+# (progress, run time, how long since a file last completed, and an ETA once the rate allows
+# one), and the final counts. The status file homelab-health reads for progress and stall
+# alerts is small and always rewritten in place, so nothing here can grow over time.
 #
 # Test overrides (see scripts/test-gotohp-upload.sh): GOTOHP_UPLOAD_BIN, GOTOHP_UPLOAD_SOURCE,
-# GOTOHP_UPLOAD_STATUS and GOTOHP_UPLOAD_NOTIFY replace the fixed paths, and
-# GOTOHP_UPLOAD_HEARTBEAT shortens the heartbeat interval.
+# GOTOHP_UPLOAD_STATUS and GOTOHP_UPLOAD_NOTIFY replace the fixed paths, GOTOHP_UPLOAD_HEARTBEAT
+# shortens the heartbeat interval, and GOTOHP_UPLOAD_ARG_BYTES shrinks the per-call argument
+# budget so one run exercises several CLI invocations.
 set -uo pipefail
 
 source_dir="${GOTOHP_UPLOAD_SOURCE:-/var/srv/data/Photos}"
 status_file="${GOTOHP_UPLOAD_STATUS:-/var/lib/gotohp/state/upload-status.json}"
 notify="${GOTOHP_UPLOAD_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 heartbeat="${GOTOHP_UPLOAD_HEARTBEAT:-300}"
+# The byte budget for one CLI call's path arguments. The kernel caps a single exec's argument
+# list, so a full walk of tens of thousands of paths is split into calls under this budget.
+arg_bytes="${GOTOHP_UPLOAD_ARG_BYTES:-900000}"
 
 config="$RUNTIME_DIRECTORY/gotohp.config"
 live_status="$RUNTIME_DIRECTORY/upload-status.json"
 summary="$RUNTIME_DIRECTORY/summary.json"
+count_file="$RUNTIME_DIRECTORY/done-count"
+confirmed_raw="$RUNTIME_DIRECTORY/confirmed-paths"
+stderr_done="$RUNTIME_DIRECTORY/stderr-drained"
+walk_raw="$RUNTIME_DIRECTORY/walk-records"
+
+state_dir="${status_file%/*}"
+ledger="$state_dir/upload-ledger"
+full_stamp="$state_dir/last-full-walk"
+full_walk_days=30
 
 install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
 
@@ -93,84 +119,298 @@ progress_line() {
         "$files_done" "$files_total" "$pct" "$(human_secs "$elapsed")" "$(human_secs "$since")" "$eta"
 }
 
-# Reads the CLI's stderr. With --log-level debug it carries one line per processed file —
-# uploads, skips and failures alike. Only the count is kept; every line is dropped, which is
-# what keeps per-file noise out of the journal and off the disk.
-count_progress() {
-    local started="$1" total="$2" line done=0
-    while IFS= read -r line; do
-        case "$line" in
-            *'msg="upload success"'*|*'msg="upload error"'*)
-                done=$(( done + 1 ))
-                write_status "$live_status" running "$started" "$(now)" "$done" "$total"
-                ;;
-        esac
-    done
+# --- the ledger ---
+
+declare -A ledger_state=() walked=() success_paths=()
+ledger_count=0
+
+# Loads the ledger into ledger_state[path] = "size<TAB>mtime". A missing or unreadable ledger
+# is an empty one: every file then goes to the CLI's hash check, which is all a run did before
+# the ledger existed.
+read_ledger() {
+    local size mtime path
+    [ -r "$ledger" ] || return 0
+    while IFS=$'\t' read -r -d '' size mtime path; do
+        ledger_state["$path"]="$size"$'\t'"$mtime"
+    done < "$ledger"
 }
 
-mkdir -p "${status_file%/*}"
+# True when the run must ignore the ledger and feed every file to the CLI: the stamp is gone
+# (first run, or someone removed it to force a re-check) or older than full_walk_days. The
+# full walk is the backstop that bounds whatever a stale ledger could miss.
+full_due() {
+    local last
+    last="$(cat "$full_stamp" 2>/dev/null || true)"
+    case "$last" in ''|*[!0-9]*) return 0 ;; esac
+    [ $(( $(date +%s) - last )) -ge $(( full_walk_days * 86400 )) ]
+}
 
-# The denominator for the progress: every file under the archive. The uploader skips
-# unsupported types, so its own count can come out a few files smaller; close enough for a
-# heartbeat.
-total="$(find "$source_dir" -type f | wc -l | tr -d ' ')"
+confirmed=0
+todo=()
+
+# Reads the walk's records into walked[path] = "size<TAB>mtime", and splits the archive into
+# files the ledger still confirms (counted, not fed) and everything else (fed to the CLI). The
+# path is the record's last field, so a path containing a tab survives the split; the NUL is
+# what actually ends a record.
+walk_archive() {
+    local size mtime path
+    while IFS=$'\t' read -r -d '' size mtime path; do
+        walked["$path"]="$size"$'\t'"$mtime"
+        if [ "$full" -eq 0 ] && [ "${ledger_state["$path"]:-}" = "$size"$'\t'"$mtime" ]; then
+            confirmed=$(( confirmed + 1 ))
+        else
+            todo+=("$path")
+        fi
+    done < "$walk_raw"
+}
+
+# Reads the CLI's stderr. With --log-level debug it carries one line per processed file —
+# uploads, skips and failures alike. The line itself is always dropped; what is kept is the
+# count, and from a success line the path it confirmed, for the ledger. The count is read and
+# written under a lock, because it is cumulative across the run's CLI calls and a reader from
+# one call may still be draining when the next one starts — the status must never move
+# backwards between batches.
+read_cli_stderr() {
+    local started="$1" total="$2" line marker count rest
+    marker='msg="upload success" path='
+    while IFS= read -r line; do
+        # A success line means the account confirmed the content, by skip or by upload. The
+        # path is slog's last attribute; it is quoted only when the path needs quoting. A path
+        # that cannot be parsed cleanly yields a value no real file has, and the ledger's
+        # walk check drops it — a missed confirmation just costs one re-check next run.
+        case "$line" in
+            *"$marker"*)
+                rest="${line##*"$marker"}"
+                case "$rest" in
+                    '"'*'"') rest="${rest#\"}"; rest="${rest%\"}" ;;
+                esac
+                printf '%s\0' "$rest" >> "$confirmed_raw"
+                ;;
+        esac
+        case "$line" in
+            *'msg="upload success"'*|*'msg="upload error"'*) ;;
+            *) continue ;;
+        esac
+        {
+            flock 9
+            count="$(cat "$count_file" 2>/dev/null || true)"
+            case "$count" in ''|*[!0-9]*) count=0 ;; esac
+            count=$(( count + 1 ))
+            printf '%s\n' "$count" > "$count_file"
+            write_status "$live_status" running "$started" "$(now)" "$count" "$total"
+        } 9>> "$count_file.lock"
+    done
+    # Tells the main script the stream is drained, so the ledger is not read before the last
+    # confirmations have landed in it.
+    : > "$stderr_done"
+}
+
+sum_uploaded=0; sum_skipped=0; sum_failed=0
+have_uploaded=1; have_skipped=1; have_failed=1
+
+# One number out of the CLI's final JSON; empty when the summary is missing (a killed run).
+summary_num() {
+    # <key>
+    grep -m1 -o "\"$1\": *[0-9]*" "$summary" 2>/dev/null | grep -o '[0-9]*' || true
+}
+
+# Adds one batch's summary counts to the run's totals. A summary that lacks a key marks that
+# count unknown for the whole run: adding up partial knowledge would dress an incomplete run
+# up as a complete one.
+add_summary() {
+    local u s f
+    u="$(summary_num succeeded)"
+    s="$(summary_num skipped)"
+    f="$(summary_num failed)"
+    if [ -n "$u" ]; then sum_uploaded=$(( sum_uploaded + u )); else have_uploaded=0; fi
+    if [ -n "$s" ]; then sum_skipped=$(( sum_skipped + s )); else have_skipped=0; fi
+    if [ -n "$f" ]; then sum_failed=$(( sum_failed + f )); else have_failed=0; fi
+}
+
+# Runs one CLI call over a batch of paths: drops paths that vanished since the walk, starts
+# the CLI with its stderr reader, heartbeats until it exits, waits for the reader to drain,
+# and adds the batch's summary counts to the run's totals. Returns the CLI's exit code.
+run_batch() {
+    local rc dropped=0 p n tries
+    local batch=()
+    for p in "$@"; do
+        if [ -e "$p" ]; then
+            batch+=("$p")
+        else
+            dropped=$(( dropped + 1 ))
+        fi
+    done
+    if [ "$dropped" -gt 0 ]; then
+        echo "gotohp-upload: $dropped file(s) vanished since the walk; they are left for the next run"
+    fi
+    n=${#batch[@]}
+    [ "$n" -ge 1 ] || return 0
+    rm -f "$stderr_done"
+    "$bin" --config "$config" upload "${batch[@]}" --recursive --threads 5 --no-tui --log-level debug \
+        >"$summary" \
+        2> >(read_cli_stderr "$started" "$fed") &
+    cli_pid=$!
+
+    # A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
+    # noticed within a minute and a failed one is notified without waiting out the interval.
+    while kill -0 "$cli_pid" 2>/dev/null; do
+        sleep "$tick"
+        kill -0 "$cli_pid" 2>/dev/null || break
+        ticks=$(( ticks + 1 ))
+        [ $(( ticks % beats )) -eq 0 ] || continue
+        echo "gotohp-upload: $(progress_line)"
+        cp "$live_status" "$status_file.tmp" && mv -f "$status_file.tmp" "$status_file"
+    done
+    wait "$cli_pid"
+    rc=$?
+
+    # The reader drains the last lines shortly after the CLI exits; give it a moment, so the
+    # ledger sees every confirmation this batch produced.
+    tries=0
+    while [ ! -e "$stderr_done" ] && [ "$tries" -lt 20 ]; do
+        sleep 0.1
+        tries=$(( tries + 1 ))
+    done
+    add_summary
+    return "$rc"
+}
+
+# Picks the confirmed paths out of the reader's harvest: only paths this run's walk actually
+# saw get a record, so a value mangled in parsing is left out and simply re-checked next run.
+load_successes() {
+    local p
+    [ -e "$confirmed_raw" ] || return 0
+    while IFS= read -r -d '' p; do
+        [ -n "${walked[$p]+x}" ] || continue
+        success_paths["$p"]=1
+    done < "$confirmed_raw"
+}
+
+# Rewrites the ledger from this run: every walked file the ledger already confirmed with the
+# same stat, plus every file the CLI confirmed this run. Entries for files that are gone, or
+# whose size or mtime no longer match, drop out. The rewrite is a temporary file renamed into
+# place, so a run killed mid-write leaves the previous ledger intact. It is only safe after a
+# walk that succeeded: a partial walk would prune files it never saw.
+write_ledger() {
+    local tmp rec size mtime p
+    tmp="$ledger.tmp"
+    : > "$tmp"
+    ledger_count=0
+    for p in "${!walked[@]}"; do
+        rec="${walked[$p]}"
+        if [ "${ledger_state[$p]:-}" = "$rec" ] || [ -n "${success_paths[$p]:-}" ]; then
+            size="${rec%%$'\t'*}"
+            mtime="${rec#*$'\t'}"
+            printf '%s\t%s\t%s\0' "$size" "$mtime" "$p" >> "$tmp"
+            ledger_count=$(( ledger_count + 1 ))
+        fi
+    done
+    mv -f "$tmp" "$ledger"
+}
+
+mkdir -p "$state_dir"
+
+read_ledger
+full=0
+full_due && full=1
+
+# The walk is one stat pass over the archive: size, mtime and path, no contents. It goes to a
+# RAM file first, because a NUL-separated stream cannot pass through a shell variable. A walk
+# that fails fails the run: feeding the CLI nothing and calling that success would silently
+# skip the whole archive.
+if ! find "$source_dir" -type f -printf '%s\t%T@\t%p\0' > "$walk_raw"; then
+    echo "gotohp-upload: could not walk $source_dir; nothing was uploaded" >&2
+    "$notify" high "Photo upload failed" \
+        "could not walk $source_dir. See: journalctl -u homelab-gotohp-upload" || true
+    exit 1
+fi
+walk_archive
+
+# A stable order makes the batches reproducible: the same files land in the same CLI calls.
+if [ "${#todo[@]}" -gt 0 ]; then
+    mapfile -d '' -t todo < <(printf '%s\0' "${todo[@]}" | sort -z)
+fi
+fed=${#todo[@]}
+total_files=$(( fed + confirmed ))
 started="$(now)"
 
-write_status "$live_status" running "$started" "$started" 0 "$total"
-echo "gotohp-upload: starting: $total files in $source_dir"
+if [ "$fed" -eq 0 ]; then
+    echo "gotohp-upload: nothing to upload: all $total_files archive files are already confirmed by the ledger"
+elif [ "$full" -eq 1 ]; then
+    echo "gotohp-upload: starting: $fed files to upload of $total_files in $source_dir (full walk: the ledger is ignored and rebuilt from the result)"
+else
+    echo "gotohp-upload: starting: $fed files to upload of $total_files in $source_dir ($confirmed confirmed by the ledger)"
+fi
 
-# The final JSON summary is kept in RAM only, and the stderr stream goes to the counter, so
-# the journal never sees a per-file line.
-"$bin" --config "$config" upload "$source_dir" --recursive --threads 5 --no-tui --log-level debug \
-    >"$summary" \
-    2> >(count_progress "$started" "$total") &
-cli_pid=$!
+if [ "$fed" -gt 0 ]; then
+    write_status "$live_status" running "$started" "$started" 0 "$fed"
+    : > "$count_file"
+fi
 
 # A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
 # noticed within a minute and a failed one is notified without waiting out the interval.
 tick=$(( heartbeat / 5 )); [ "$tick" -ge 1 ] || tick=1
 beats=$(( heartbeat / tick ))
 ticks=0
-while kill -0 "$cli_pid" 2>/dev/null; do
-    sleep "$tick"
-    kill -0 "$cli_pid" 2>/dev/null || break
-    ticks=$(( ticks + 1 ))
-    [ $(( ticks % beats )) -eq 0 ] || continue
-    echo "gotohp-upload: $(progress_line)"
-    cp "$live_status" "$status_file.tmp" && mv -f "$status_file.tmp" "$status_file"
+
+final_rc=0
+i=0
+while [ "$i" -lt "$fed" ]; do
+    batch=()
+    bytes=0
+    while [ "$i" -lt "$fed" ]; do
+        p="${todo[$i]}"
+        len=$(( ${#p} + 2 ))
+        if [ "${#batch[@]}" -gt 0 ] && [ $(( bytes + len )) -gt "$arg_bytes" ]; then
+            break
+        fi
+        batch+=("$p")
+        bytes=$(( bytes + len ))
+        i=$(( i + 1 ))
+    done
+    run_batch "${batch[@]}"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        final_rc=$rc
+        break
+    fi
 done
-wait "$cli_pid"
-rc=$?
 
 # The final JSON carries the exact outcome — and every per-file result, which is why it is
 # reduced to three numbers before it reaches the journal or a notification.
-summary_num() {
-    # <key>
-    grep -m1 -o "\"$1\": *[0-9]*" "$summary" 2>/dev/null | grep -o '[0-9]*' || true
-}
-uploaded="$(summary_num succeeded)"
-skipped="$(summary_num skipped)"
-failed="$(summary_num failed)"
-uploaded="${uploaded:-unknown}"; skipped="${skipped:-unknown}"; failed="${failed:-unknown}"
-
 finished="$(now)"
 dur=$(( $(date -d "$finished" +%s 2>/dev/null || echo 0) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
 [ "$dur" -ge 0 ] || dur=0
 
-if [ "$rc" -eq 0 ]; then ok=true; else ok=false; fi
+if [ "$final_rc" -eq 0 ]; then ok=true; else ok=false; fi
+uploaded="$sum_uploaded"; [ "$have_uploaded" -eq 1 ] || uploaded=unknown
+skipped="$sum_skipped"; [ "$have_skipped" -eq 1 ] || skipped=unknown
+failed="$sum_failed"; [ "$have_failed" -eq 1 ] || failed=unknown
+
 # The counts are quoted so the file stays valid JSON even when a killed run left no summary
 # and the outcome is "unknown".
 printf '{"state":"done","ok":%s,"started":"%s","finished":"%s","files_total":%s,"uploaded":"%s","skipped":"%s","failed":"%s"}\n' \
-    "$ok" "$started" "$finished" "$total" "$uploaded" "$skipped" "$failed" > "$status_file.tmp"
+    "$ok" "$started" "$finished" "$fed" "$uploaded" "$skipped" "$failed" > "$status_file.tmp"
 mv -f "$status_file.tmp" "$status_file"
 
-if [ "$rc" -eq 0 ]; then
-    echo "gotohp-upload: finished: uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur")"
+load_successes
+write_ledger
+
+if [ "$full" -eq 1 ] && [ "$final_rc" -eq 0 ]; then
+    date +%s > "$full_stamp"
+fi
+
+if [ "$fed" -eq 0 ]; then
+    echo "gotohp-upload: finished: nothing to upload in $(human_secs "$dur") ($ledger_count files in the ledger)"
+    "$notify" low "Photo upload finished" \
+        "nothing to upload: all $total_files archive files are already confirmed by the ledger" || true
+elif [ "$final_rc" -eq 0 ]; then
+    echo "gotohp-upload: finished: uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur") (ledger holds $ledger_count files)"
     "$notify" low "Photo upload finished" \
         "uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur")" || true
 else
-    echo "gotohp-upload: failed: exit $rc after $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed"
+    echo "gotohp-upload: failed: exit $final_rc after $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed"
     "$notify" high "Photo upload failed" \
-        "gotohp-cli exited $rc after $(human_secs "$dur"). See: journalctl -u homelab-gotohp-upload" || true
+        "gotohp-cli exited $final_rc after $(human_secs "$dur"). See: journalctl -u homelab-gotohp-upload" || true
 fi
-exit "$rc"
+exit "$final_rc"

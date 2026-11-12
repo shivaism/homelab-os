@@ -748,7 +748,8 @@ photo archive (`/var/srv/data/Photos`, recursively) once a week, to the Mirror A
 is the Mirror Account's copy of the photos: the Pixel XL backs up to the Main Account only
 (see [Photos](#photos)), and this weekly upload stands in for the second backup it used to
 make. It skips files the account already has, so each run only adds what's new. The first
-run uploads everything, which can take a long time.
+run uploads everything, which can take a long time; the wrapper's ledger keeps every run
+after that short (see The ledger below).
 
 - **Image.** The image ships gotohp-cli at `/usr/bin/gotohp-cli`, downloaded from the latest
   release at build time and checked against the release's `SHA256SUMS.txt`.
@@ -759,6 +760,18 @@ run uploads everything, which can take a long time.
 - **Uploads.** `homelab-gotohp-upload.timer` runs `gotohp-upload` as the `gotohp` user, which
   can read the archive through the `photos` group. A failed run sends a high-priority alert,
   and a successful one a low-priority summary with the counts.
+- **The ledger.** The CLI's skip asks Google, for each file, whether that content is already
+  in the account — which means a full read of the archive, because every file must be hashed
+  before the question can be asked. The wrapper keeps a ledger in the state directory of
+  files the account has confirmed, keyed by size, mtime and path; a file whose stat still
+  matches is not handed to the CLI at all, so a week with nothing new takes minutes instead
+  of hours. A record is written only for a file the CLI reported success for, so the ledger
+  never claims more than Google confirmed, and anything else falls back to the hash check: a
+  lost ledger, a changed file or a restored backup costs one full walk, nothing more. Once a
+  month the run ignores the ledger and re-checks the whole archive, and removing
+  `/var/lib/gotohp/state/last-full-walk` forces the same on the next run. One behavior
+  change to know: a photo deleted from the Mirror Account used to come back with the next
+  weekly run; now it comes back at the monthly full walk.
 - **Visibility.** The CLI is silent without a terminal, so the wrapper counts its per-file
   debug stream and reports for it: the journal gets a heartbeat every 5 minutes (progress,
   run time, how long since a file last completed, an ETA), and the wrapper keeps a small

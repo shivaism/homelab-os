@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Checks the visibility decisions in gotohp-upload: the status file the run keeps and mirrors
-# for homelab-health, the heartbeat lines it writes to the journal, that the per-file debug
-# stream is counted and dropped rather than logged or stored, and that success and failure
-# are notified with the CLI's final counts. The CLI, the clock, sleep and the notifications
-# are stubbed.
+# Checks the visibility decisions in gotohp-upload, and the ledger: that a run keeps and
+# mirrors the status file for homelab-health, that the per-file debug stream is counted and
+# dropped rather than logged or stored, that success and failure are notified with the CLI's
+# counts, that confirmed files are ledgered and then not fed to the CLI again, that a changed
+# or failed file is re-fed, that a removed stamp forces a full walk, and that a long archive
+# is split into several CLI calls with the counts summed across them. The CLI, the clock,
+# sleep and the notifications are stubbed.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,27 +19,55 @@ mkdir -p "$work/bin" "$work/runtime" "$work/creds" "$work/state" "$work/photos/2
 printf 'token\n' >"$work/creds/gotohp.config"
 for i in 1 2 3 4 5; do printf 'photo %d\n' "$i" >"$work/photos/2026/01/p$i.jpg"; done
 : >"$work/notify.log"
+: >"$work/args.log"
 
-# The stub CLI imitates the real one's --log-level debug stream: one line per processed file,
-# uploads and skips alike, on stderr. It holds until $RELEASE appears, so a heartbeat can
-# happen while it runs, then prints the summary JSON the real CLI ends with and exits with
-# $EXIT_CODE.
+# The stub CLI imitates the real one: one --log-level debug line per file it was handed on
+# stderr — success, or error for the last file when $EXIT_CODE is nonzero — and the summary
+# JSON the real CLI ends with. A success line for a path with a space is quoted, the way slog
+# quotes a value that needs it; other paths stay unquoted. It records how many paths each
+# call carried, holds until $RELEASE appears so a heartbeat can happen while it runs, and can
+# delete a file mid-run to exercise the vanished-path handling in a later batch. An unset
+# $SUMMARY means the summary is computed from the call; an empty one means no summary at all,
+# like a run killed before it could print one.
 cat >"$work/bin/gotohp-cli" <<'EOF'
-#!/bin/bash
-for i in 1 2 3 4 5; do
-    printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path="/photos/p%d.jpg"\n' "$i" >&2
+#!/usr/bin/env bash
+collect=0; skip=0
+paths=()
+for a in "$@"; do
+    if [ "$skip" -eq 1 ]; then skip=0; continue; fi
+    case "$a" in
+        --config) skip=1 ;;
+        upload) collect=1 ;;
+        --*) collect=0 ;;
+        *) if [ "$collect" -eq 1 ]; then paths+=("$a"); fi ;;
+    esac
 done
+echo "${#paths[@]} paths" >>"$ARGS_LOG"
+for i in "${!paths[@]}"; do
+    p="${paths[$i]}"
+    if [ "$EXIT_CODE" != 0 ] && [ "$i" -eq $(( ${#paths[@]} - 1 )) ]; then
+        printf 'time=2026-11-11T05:30:00+09:00 level=ERROR msg="upload error" path=%s error="stub failure"\n' "$p" >&2
+    elif [[ "$p" == *" "* ]]; then
+        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path="%s"\n' "$p" >&2
+    else
+        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s\n' "$p" >&2
+    fi
+done
+[ -n "${DELETE_ONE:-}" ] && rm -f "$DELETE_ONE"
 while [ ! -e "$RELEASE" ]; do
     sleep 1
 done
-if [ -n "$SUMMARY" ]; then
+if [ -n "${SUMMARY+x}" ]; then
     printf '%s\n' "$SUMMARY"
+else
+    f=0; [ "$EXIT_CODE" != 0 ] && f=1
+    printf '{"total":%d,"succeeded":%d,"failed":%d,"skipped":2}\n' "${#paths[@]}" "$(( ${#paths[@]} - f ))" "$f"
 fi
 exit "$EXIT_CODE"
 EOF
 
 # Small sleeps really sleep; the wrapper's long heartbeat ticks become instant, so the test
-# does not take minutes. Fractional arguments (the test's own polls) sleep too.
+# does not take minutes. Fractional arguments (the wrapper's drain poll) sleep too.
 cat >"$work/bin/sleep" <<'EOF'
 #!/bin/bash
 case "${1:-0}" in *[!0-9]*) exec /bin/sleep "$@" ;; esac
@@ -64,11 +94,27 @@ cat >"$work/bin/notify" <<'EOF'
 echo "notify $*" >>"$NOTIFY_LOG"
 EOF
 
+# The tests are single-writer, so the lock is a no-op; on the server this is util-linux flock.
+printf '#!/bin/bash\nexit 0\n' >"$work/bin/flock"
+
+# The wrapper's walk needs GNU find's -printf. CI and the server have it; a Mac may only have
+# bfs or findutils, and its own find may be a shell function the wrapper cannot inherit, so a
+# shim to the first one available is added when plain PATH lookup cannot do it.
+if ! env find . -maxdepth 0 -printf '' >/dev/null 2>&1; then
+    gnu="$(command -v gfind || command -v bfs || true)"
+    if [ -z "$gnu" ]; then
+        echo "FAIL: no GNU find (gfind) or bfs in PATH for the -printf walk" >&2
+        exit 1
+    fi
+    printf '#!/bin/sh\nexec %s "$@"\n' "$gnu" >"$work/bin/find"
+fi
+
 # The stubs must be executable, or exec skips them and the real tools answer instead.
 chmod +x "$work/bin"/*
 
 export PATH="$work/bin:$PATH"
 export NOTIFY_LOG="$work/notify.log"
+export ARGS_LOG="$work/args.log"
 export RELEASE="$work/release"
 export CREDENTIALS_DIRECTORY="$work/creds"
 export RUNTIME_DIRECTORY="$work/runtime"
@@ -80,11 +126,18 @@ export GOTOHP_UPLOAD_HEARTBEAT=1
 
 status="$GOTOHP_UPLOAD_STATUS"
 live="$RUNTIME_DIRECTORY/upload-status.json"
+ledger="$work/state/upload-ledger"
+stamp="$work/state/last-full-walk"
+
+ledger_lines() { tr '\0' '\n' <"$ledger" | wc -l | tr -d ' '; }
+last_call() { tail -n 1 "$ARGS_LOG"; }
+calls() { wc -l <"$ARGS_LOG" | tr -d ' '; }
 
 # --- a full run: heartbeats while it works, counts at the end, no per-file noise ---
+# No ledger and no stamp yet, so every file is fed and the run is a full walk.
 rm -f "$RELEASE"
 export EXIT_CODE=0
-export SUMMARY='{"total":5,"succeeded":3,"failed":0,"skipped":2}'
+unset SUMMARY
 bash "$script" >"$work/out" 2>&1 &
 wpid=$!
 
@@ -100,37 +153,129 @@ grep -q 'gotohp-upload:' "$work/out" || fail "no heartbeat reached the journal"
 touch "$RELEASE"
 wait "$wpid" || { cat "$work/out"; fail "the upload run failed"; }
 
-grep -q "starting: 5 files" "$work/out" || fail "the start line is missing"
+grep -q "starting: 5 files to upload of 5" "$work/out" || fail "the start line is missing"
+grep -q "(full walk" "$work/out" || fail "the first run is not marked as a full walk"
 if grep -q 'upload success' "$work/out"; then
     fail "per-file debug output leaked into the journal"
 fi
 grep -q '5/5 files (100%)' "$work/out" || fail "the heartbeat did not report the progress"
 grep -q '"state":"done","ok":true,"started":"2026-11-11T05:30:00"' "$status" \
     || { cat "$status" >&2; fail "the final status does not record the success"; }
-grep -q '"uploaded":"3","skipped":"2","failed":"0"' "$status" \
+grep -q '"files_total":5,"uploaded":"5","skipped":"2","failed":"0"' "$status" \
     || fail "the final status does not hold the CLI's counts"
 grep -q "notify low Photo upload finished" "$work/notify.log" \
     || fail "the success was not notified"
-grep -q "uploaded 3, skipped 2, failed 0" "$work/notify.log" \
+grep -q "uploaded 5, skipped 2, failed 0" "$work/notify.log" \
     || fail "the success notification lacks the counts"
+[ "$(calls)" = 1 ] || fail "the first run made $(calls) CLI calls, not 1"
+[ "$(last_call)" = "5 paths" ] || fail "the first call carried \"$(last_call)\", not 5 paths"
+[ -e "$stamp" ] || fail "a completed full walk did not write the full-walk stamp"
+[ "$(ledger_lines)" = 5 ] || fail "the ledger holds $(ledger_lines) records, not 5"
+tr '\0' '\n' <"$ledger" | grep -q '/photos/2026/01/p1.jpg' || fail "the ledger lost p1"
 
-# --- a failing run: notified high, the status records it, the counts still reported ---
+# --- a quiet week: everything is ledger-confirmed, so the CLI is not called at all ---
+bash "$script" >"$work/out2" 2>&1
+grep -q "nothing to upload: all 5 archive files are already confirmed" "$work/out2" \
+    || fail "the quiet run did not say the archive was already confirmed"
+[ "$(calls)" = 1 ] || fail "the quiet run called the CLI again"
+[ "$(ledger_lines)" = 5 ] || fail "the quiet run changed the ledger's size"
+grep -q '"files_total":0,"uploaded":"0","skipped":"0","failed":"0"' "$status" \
+    || fail "the quiet run's final status is not an empty success"
+grep -q "notify low Photo upload finished" "$work/notify.log" \
+    || fail "the quiet run was not notified"
+grep -q "nothing to upload: all 5 archive files" "$work/notify.log" \
+    || fail "the quiet run's notification lacks the reason"
+
+# --- a new file with a space in its name: fed alone, confirmed, ledgered quoted ---
+printf 'photo six\n' >"$work/photos/2026/01/p six.jpg"
+bash "$script" >"$work/out3" 2>&1
+grep -q "starting: 1 files to upload of 6" "$work/out3" \
+    || fail "the incremental run did not feed only the new file"
+grep -q "(5 confirmed by the ledger)" "$work/out3" \
+    || fail "the incremental run did not name the ledger's confirmed count"
+[ "$(calls)" = 2 ] || fail "the incremental run made $(calls) CLI calls, not 2"
+[ "$(last_call)" = "1 paths" ] || fail "the incremental call carried \"$(last_call)\", not 1 path"
+[ "$(ledger_lines)" = 6 ] || fail "the ledger holds $(ledger_lines) records, not 6"
+tr '\0' '\n' <"$ledger" | grep -qF 'p six.jpg' || fail "the ledger lost the file with a space in its name"
+grep -q '"files_total":1,"uploaded":"1"' "$status" \
+    || fail "the incremental run's final status is wrong"
+
+# --- a failing upload: notified high, and the failed file stays out of the ledger ---
+printf 'photo 6\n' >"$work/photos/2026/01/p6.jpg"
 export EXIT_CODE=1
-export SUMMARY='{"total":5,"succeeded":3,"failed":2,"skipped":0}'
-if bash "$script" >"$work/out2" 2>&1; then
+if bash "$script" >"$work/out4" 2>&1; then
     fail "a failing upload run succeeded"
 fi
-grep -q "failed: exit 1" "$work/out2" || fail "the failure was not reported in the journal"
+grep -q "failed: exit 1" "$work/out4" || fail "the failure was not reported in the journal"
 grep -q "notify high Photo upload failed" "$work/notify.log" || fail "the failure was not notified high"
 grep -q '"ok":false' "$status" || fail "the status does not record the failure"
+grep -q '"failed":"1"' "$status" || fail "the status does not hold the failure count"
+[ "$(calls)" = 3 ] || fail "the failing run made $(calls) CLI calls, not 3"
+[ "$(ledger_lines)" = 6 ] || fail "a failed file entered the ledger ($(ledger_lines) records)"
 
-# --- a run killed before any summary: still notified, and it exits with the CLI's code ---
+# --- a killed CLI: the successes it did confirm are ledgered, the rest is not ---
+# p6 failed last run, so it is fed again next to the new p7; the stub confirms p6 and fails
+# on p7, then exits 143 without a summary.
+printf 'photo 7\n' >"$work/photos/2026/01/p7.jpg"
 export EXIT_CODE=143
 export SUMMARY=''
 rc=0
-bash "$script" >"$work/out3" 2>&1 || rc=$?
+bash "$script" >"$work/out5" 2>&1 || rc=$?
 [ "$rc" -eq 143 ] || fail "the wrapper exited $rc, not the CLI's 143"
 grep -q "notify high Photo upload failed" "$work/notify.log" || fail "the killed run was not notified high"
 grep -q '"uploaded":"unknown"' "$status" || fail "the missing summary was not recorded as unknown"
+[ "$(ledger_lines)" = 7 ] || fail "the killed run's success did not enter the ledger ($(ledger_lines) records)"
+if tr '\0' '\n' <"$ledger" | grep -q 'p7.jpg'; then
+    fail "the file the CLI failed on entered the ledger"
+fi
+unset SUMMARY
+
+# --- the retry: only the file that never got confirmed is fed again ---
+export EXIT_CODE=0
+bash "$script" >"$work/out6" 2>&1
+grep -q "starting: 1 files to upload of 8" "$work/out6" \
+    || fail "the retry did not feed exactly the unconfirmed file"
+[ "$(last_call)" = "1 paths" ] || fail "the retry call carried \"$(last_call)\", not 1 path"
+[ "$(ledger_lines)" = 8 ] || fail "the ledger holds $(ledger_lines) records after the retry, not 8"
+
+# --- a changed file: the stat no longer matches, so it is fed again ---
+touch "$work/photos/2026/01/p2.jpg"
+bash "$script" >"$work/out7" 2>&1
+grep -q "starting: 1 files to upload of 8" "$work/out7" \
+    || fail "a changed file was not re-fed"
+[ "$(last_call)" = "1 paths" ] || fail "the changed file's call carried \"$(last_call)\", not 1 path"
+[ "$(ledger_lines)" = 8 ] || fail "the ledger's size changed when a file was re-confirmed"
+
+# --- a removed stamp forces a full walk, which rewrites the ledger and re-stamps ---
+rm -f "$stamp"
+bash "$script" >"$work/out8" 2>&1
+grep -q "starting: 8 files to upload of 8" "$work/out8" \
+    || fail "the forced full walk did not feed every file"
+grep -q "(full walk" "$work/out8" || fail "the forced full walk is not marked as one"
+[ "$(last_call)" = "8 paths" ] || fail "the full walk call carried \"$(last_call)\", not 8 paths"
+[ "$(ledger_lines)" = 8 ] || fail "the full walk left $(ledger_lines) ledger records, not 8"
+[ -e "$stamp" ] || fail "the completed full walk did not write the stamp again"
+
+# --- a long archive is split across CLI calls, and the counts are summed across them ---
+# The stamp goes first: after the full walk above every file is ledger-confirmed again, and a
+# quiet run would call the CLI zero times. The budget fits exactly two of these paths per
+# call — two of the longest plus a small margin, but never three — so the batches are two
+# files each whatever the temp directory is named. The stub deletes p6 during its first call,
+# so the batch that would have carried it drops it instead.
+rm -f "$stamp"
+longest="$work/photos/2026/01/p six.jpg"
+export GOTOHP_UPLOAD_ARG_BYTES=$(( (${#longest} + 2) * 2 + 5 ))
+export DELETE_ONE="$work/photos/2026/01/p6.jpg"
+bash "$script" >"$work/out9" 2>&1
+grep -q "1 file(s) vanished since the walk" "$work/out9" \
+    || fail "the vanished file was not reported"
+[ "$(calls)" = 11 ] || fail "the budgeted run made $(calls) CLI calls in total, not 11 (7 earlier + 4 batches)"
+[ "$(last_call)" = "1 paths" ] || fail "the last batch carried \"$(last_call)\", not 1 path"
+grep -q '"files_total":8,"uploaded":"7","skipped":"8","failed":"0"' "$status" \
+    || fail "the counts were not summed across the batches"
+[ "$(ledger_lines)" = 8 ] || fail "the budgeted run left $(ledger_lines) ledger records, not 8"
+grep -q "notify low Photo upload finished" "$work/notify.log" \
+    || fail "the budgeted run was not notified"
+unset GOTOHP_UPLOAD_ARG_BYTES DELETE_ONE
 
 echo "PASS gotohp-upload"
