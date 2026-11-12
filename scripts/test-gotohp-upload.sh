@@ -392,6 +392,30 @@ grep -q '"files_total":8,"archive_total":8,"confirmed":0,"archive_removed":0,"up
 [ "$(calls)" = 13 ] || fail "the clamped run made $(calls) CLI calls in total, not 13"
 unset SUMMARY
 
+# --- a full walk that sees no skips writes no mirror-deletion report ---
+# The skip count is what tells a re-offer of confirmed content from a lost file: while the
+# account's hash check answers nothing, every confirmed file comes back as an upload that
+# dedups against the item already there, and the deletion arithmetic would report the whole
+# ledger as gone. The stub's account is emptied, so every file comes back as an upload and
+# no skip is seen: the walk still completes and stamps, but the previous report — marked
+# here with a sentinel value — must survive untouched.
+rm -f "$stamp"
+mv "$STUB_REMOTE" "$work/remote.saved"
+: > "$STUB_REMOTE"
+printf '999\t42\n' >"$mirror"
+export EXIT_CODE=0
+bash "$script" >"$work/out13b" 2>&1
+grep -q "starting: 8 files to upload of 8" "$work/out13b" \
+    || fail "the zero-skip walk did not feed every file"
+grep -q '"files_total":8,"archive_total":8,"confirmed":0,"archive_removed":0,"uploaded":"8","skipped":"0","failed":"0"' "$status" \
+    || fail "the zero-skip walk's final status is wrong"
+[ "$(cat "$mirror")" = "$(printf '999\t42')" ] \
+    || fail "the zero-skip walk wrote a mirror-deletion report"
+[ -e "$stamp" ] || fail "the zero-skip walk did not write the stamp"
+[ "$(ledger_lines)" = 8 ] || fail "the zero-skip walk changed the ledger's size ($(ledger_lines) records)"
+mv "$work/remote.saved" "$STUB_REMOTE"
+[ "$(calls)" = 14 ] || fail "the zero-skip walk made $(calls) CLI calls in total, not 14"
+
 # --- a failed batch does not stop the remaining batches, and the stamp survives failures ---
 # The stamp is removed so this is a full walk, and the budget is shrunk so the eight files
 # split into four batches of two. The stub fails the last path of every call, so every batch
@@ -412,7 +436,7 @@ grep -q "starting: 8 files to upload of 8" "$work/out14" \
 grep -q "failure reasons, most common first" "$work/out14" \
     || fail "the failed full walk did not tally the failure reasons"
 grep -q 'error="stub failure"' "$work/out14" || fail "the error reason did not reach the journal"
-[ "$(calls)" = 17 ] || fail "the failed full walk made $(calls) CLI calls in total, not 17 (13 earlier + 4 batches)"
+[ "$(calls)" = 18 ] || fail "the failed full walk made $(calls) CLI calls in total, not 18 (14 earlier + 4 batches)"
 [ "$(last_call)" = "2 paths" ] || fail "the last batch did not run: it carried \"$(last_call)\", not 2 paths"
 grep -q '"files_total":8,"archive_total":8,"confirmed":0,"archive_removed":0,"uploaded":"0","skipped":"4","failed":"4"' "$status" \
     || fail "the failed full walk's final status is wrong"
@@ -432,7 +456,7 @@ export EXIT_CODE=0
 bash "$script" >"$work/out15" 2>&1
 grep -q "nothing to upload: all 8 archive files are already confirmed" "$work/out15" \
     || fail "the run after the failed walk re-fed files the ledger still confirmed"
-[ "$(calls)" = 17 ] || fail "the quiet run after the failed walk called the CLI"
+[ "$(calls)" = 18 ] || fail "the quiet run after the failed walk called the CLI"
 if [ -e "$work/state/last-errors.log" ]; then
     fail "the clean run left last-errors.log behind"
 fi
@@ -455,7 +479,7 @@ grep -q "starting: 10 files to upload of 10" "$work/out16" \
     || fail "the failed walk with new files did not feed every file"
 grep -q '"files_total":10,"archive_total":10,"confirmed":0,"archive_removed":0,"uploaded":"0","skipped":"8","failed":"2"' "$status" \
     || fail "the failed walk with new files' final status is wrong"
-[ "$(calls)" = 18 ] || fail "the failed walk with new files made $(calls) CLI calls in total, not 18"
+[ "$(calls)" = 19 ] || fail "the failed walk with new files made $(calls) CLI calls in total, not 19"
 [ "$(ledger_lines)" = 8 ] || fail "a failed never-confirmed file entered the ledger ($(ledger_lines) records)"
 [ -e "$stamp" ] || fail "the failed walk with new files did not write the stamp"
 [ "$(cat "$mirror")" = "$(printf '1762839000\t0')" ] \
@@ -468,7 +492,7 @@ grep -q "starting: 2 files to upload of 10" "$work/out17" \
     || fail "the retry after the failed walk did not feed exactly the two failed files"
 grep -q '"files_total":2,"archive_total":10,"confirmed":8,"archive_removed":0,"uploaded":"2","skipped":"0","failed":"0"' "$status" \
     || fail "the retry's final status is wrong"
-[ "$(calls)" = 19 ] || fail "the retry made $(calls) CLI calls in total, not 19"
+[ "$(calls)" = 20 ] || fail "the retry made $(calls) CLI calls in total, not 20"
 [ "$(ledger_lines)" = 10 ] || fail "the ledger holds $(ledger_lines) records after the retry, not 10"
 if [ -e "$work/state/last-errors.log" ]; then
     fail "the clean retry left last-errors.log behind"

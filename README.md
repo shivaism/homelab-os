@@ -787,8 +787,12 @@ after that short (see The ledger below).
   check's age. The full walk derives the mirror count from the CLI's skip count: a
   ledger-confirmed file comes back skipped when the account still holds it, re-uploaded
   when it doesn't, and failed when the attempt failed — failures are subtracted, so an
-  upload that failed is not counted as a deletion. It is written to
-  `/var/lib/gotohp/state/mirror-deletions` with its epoch,
+  upload that failed is not counted as a deletion. The count is only written when the walk
+  either saw at least one skip or had nothing ledger-confirmed to re-offer: while the
+  account's hash check answers nothing, a re-offer of confirmed content is
+  indistinguishable from a loss, and reporting every re-offer as a deletion would mark the
+  whole ledger gone; until then the last count simply ages. It is
+  written to `/var/lib/gotohp/state/mirror-deletions` with its epoch,
   so the count and its age survive the three incremental weeks between full walks.
 - **Visibility.** The CLI is silent without a terminal, so the wrapper counts its per-file
   debug stream and reports for it: the journal gets a heartbeat every 5 minutes (progress,

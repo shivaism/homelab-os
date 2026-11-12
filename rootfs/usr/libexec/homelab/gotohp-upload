@@ -486,12 +486,17 @@ archive_total=$(( fed + confirmed ))
 # confirmed comes back either skipped (the account still has it), uploaded (the account
 # lost it) or failed (unknown — not evidence either way, and subtracted so it is not
 # counted as a deletion), and new or changed files never skip, so the skips are exactly
-# the still-present confirmed files. A walk that was killed mid-way exits above and
-# reports nothing. A hash-check error uploads without asking, which counts here as a
-# deletion — rare, and the monthly cadence keeps it visible. A negative raw value means
-# the counters disagreed, or the ledger is younger than the account — the first run after
-# adoption skips everything against an empty ledger and deletes nothing — and clamps to 0.
-if [ "$full" -eq 1 ] && [ "$have_skipped" -eq 1 ] && [ "$have_failed" -eq 1 ]; then
+# the still-present confirmed files. That reading only holds while the account's hash
+# check answers: when it answers nothing, every confirmed file comes back as an upload
+# that dedups against the item already there, and the arithmetic would report the whole
+# ledger as deleted. So the report is only written by a walk that either saw at least one
+# skip or had nothing ledger-confirmed to re-offer, and until the check works again the
+# previous count simply ages. A walk that was killed mid-way exits above and reports
+# nothing. A hash-check error uploads without asking, which counts here as a deletion —
+# rare, and the monthly cadence keeps it visible. A negative raw value means the counters
+# disagreed, and clamps to 0.
+if [ "$full" -eq 1 ] && [ "$have_skipped" -eq 1 ] && [ "$have_failed" -eq 1 ] \
+    && { [ "$sum_skipped" -gt 0 ] || [ "$matched_in_walk" -eq 0 ]; }; then
     mirror_deleted=$(( matched_in_walk - matched_dropped - sum_skipped - sum_failed ))
     [ "$mirror_deleted" -ge 0 ] || mirror_deleted=0
     printf '%s\t%s\n' "$(date +%s)" "$mirror_deleted" > "$mirror_file"
