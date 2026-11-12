@@ -759,7 +759,10 @@ after that short (see The ledger below).
   update sends a low-priority ntfy alert.
 - **Uploads.** `homelab-gotohp-upload.timer` runs `gotohp-upload` as the `gotohp` user, which
   can read the archive through the `photos` group. A failed run sends a high-priority alert,
-  and a successful one a low-priority summary with the counts.
+  and a successful one a low-priority summary with the counts. Per-file upload failures are
+  mostly transient (a burst of API errors once cost 206 of 15,240 files in a batch, and every
+  one uploaded fine when retried), so a batch that loses files does not stop the batches after
+  it: the run walks the whole archive, reports the failures at the end, and exits nonzero.
 - **The ledger.** The CLI's skip asks Google, for each file, whether that content is already
   in the account — which means a full read of the archive, because every file must be hashed
   before the question can be asked. The wrapper keeps a ledger in the state directory of
@@ -769,27 +772,41 @@ after that short (see The ledger below).
   never claims more than Google confirmed, and anything else falls back to the hash check: a
   lost ledger, a changed file or a restored backup costs one full walk, nothing more. Once a
   month the run ignores the ledger and re-checks the whole archive, and removing
-  `/var/lib/gotohp/state/last-full-walk` forces the same on the next run. One behavior
-  change to know: a photo deleted from the Mirror Account used to come back with the next
-  weekly run; now it comes back at the monthly full walk.
+  `/var/lib/gotohp/state/last-full-walk` forces the same on the next run. The full-walk stamp
+  marks a walk that covered the archive, not one that lost no file — a file that failed and
+  was never confirmed is simply absent from the ledger, so the next run, a short incremental
+  one, feeds exactly the files that failed. A file the ledger already confirmed keeps its
+  entry when a re-offer of it fails: the account has the content, and the monthly walk is
+  what re-checks that. One behavior change to know: a photo deleted from the Mirror Account
+  used to come back with the next weekly run; now it comes back at the monthly full walk.
 - **Weekly report.** The Thursday email's mirror-job line carries the last finished run's
   outcome: how many files were uploaded, how many were skipped as already backed up (out of
   the archive total), how many vanished from the archive since the previous run — a data-loss
   canary for the copy of record, expected to read zero every week — and, from the monthly
   full walk, how many files the Mirror Account had lost and the run re-uploaded, with that
   check's age. The full walk derives the mirror count from the CLI's skip count: a
-  ledger-confirmed file comes back skipped when the account still holds it, and re-uploaded
-  when it doesn't. It is written to `/var/lib/gotohp/state/mirror-deletions` with its epoch,
+  ledger-confirmed file comes back skipped when the account still holds it, re-uploaded
+  when it doesn't, and failed when the attempt failed — failures are subtracted, so an
+  upload that failed is not counted as a deletion. The count is only written when the walk
+  either saw at least one skip or had nothing ledger-confirmed to re-offer: while the
+  account's hash check answers nothing, a re-offer of confirmed content is
+  indistinguishable from a loss, and reporting every re-offer as a deletion would mark the
+  whole ledger gone; until then the last count simply ages. It is
+  written to `/var/lib/gotohp/state/mirror-deletions` with its epoch,
   so the count and its age survive the three incremental weeks between full walks.
 - **Visibility.** The CLI is silent without a terminal, so the wrapper counts its per-file
   debug stream and reports for it: the journal gets a heartbeat every 5 minutes (progress,
-  run time, how long since a file last completed, an ETA), and the wrapper keeps a small
-  status file at `/var/lib/gotohp/state/upload-status.json` that `homelab-health` reads —
-  while a run is active it holds the progress, which shows up in the digest, and a run that
-  completes no file for 3 hours raises a high alert; once the run ends it holds the outcome:
-  uploaded, skipped, the archive total, how many the ledger confirmed, and how many files
-  vanished from the archive. There is no run-time limit: a stopped or killed run loses
-  nothing, because the next one skips what the account already has.
+  run time, how long since a file last completed, how many have failed so far, an ETA), and
+  the wrapper keeps a small status file at `/var/lib/gotohp/state/upload-status.json` that
+  `homelab-health` reads — while a run is active it holds the progress, which shows up in
+  the digest, and a run that completes no file for 3 hours raises a high alert; once the run
+  ends it holds the outcome: uploaded, skipped, the archive total, how many the ledger
+  confirmed, and how many files vanished from the archive. When a run had failures, its
+  per-file error lines — path and error text, nothing the archive doesn't already say — are
+  kept at `/var/lib/gotohp/state/last-errors.log`, with the most common reasons tallied into
+  the journal, until the next run without failures removes the file. There is no run-time
+  limit: a stopped or killed run loses nothing, because the next one skips what the account
+  already has.
 - **Credentials.** They're encrypted with the host key, in
   `/var/lib/homelab/secrets/gotohp.config.cred`, the same way as the restic and rclone secrets.
   systemd decrypts them into RAM for each run. The CLI runs from a RAM copy, which is removed
