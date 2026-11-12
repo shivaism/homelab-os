@@ -164,8 +164,8 @@ The shares are in the image, but the server needs these steps once.
 
 2. **Check the router's zone forwarding.** The `lan` zone must forward to `homelab` (under
    Network → Firewall → Zones). The `vpn` zone doesn't forward to `homelab` as a whole. Its
-   traffic reaches the server only through explicit rules: HTTPS, DNS, and Samba (TCP 445) from the
-   two phones, each limited to that phone's address.
+   traffic reaches the server only through explicit rules: HTTPS, DNS, and Samba (TCP 445) from any
+   VPN client.
 
 3. **Start Samba:**
 
@@ -1534,7 +1534,7 @@ you run a command, and never copy them into this repo.
   the VM, which forwards their traffic over a WireGuard tunnel to the router. The router's `vpn`
   interface is that tunnel. Clients keep their own source address, so the server's allow-list
   sees the client subnet `<vpn-client-subnet>`. The router accepts only DNS, web (the router's own
-  interface and the server's HTTPS), Samba for the two phones, and SSH to the server for the
+  interface and the server's HTTPS), Samba for any VPN client, and SSH to the server for the
   laptop, and the VM forwards only that. Full-tunnel clients reach the
   internet through the VM, which NATs them out its public interface. The network-values file has the addresses.
   Adding or removing a VPN client is done on the VM; the steps are in the
