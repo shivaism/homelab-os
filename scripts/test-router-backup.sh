@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks the snapshot pruning in router-backup. Only the newest snapshots are kept, and the
-# latest link and in-progress .tmp- folders are left alone. Needs GNU find, so it runs on Linux.
+# Checks the snapshot pruning and the unreachable-device skip decision in router-backup.
+# Only the newest snapshots are kept, and the latest link and in-progress .tmp- folders are
+# left alone. Needs GNU find, so it runs on Linux.
 #
 # Usage: scripts/test-router-backup.sh
 set -euo pipefail
@@ -57,4 +58,25 @@ make_snapshots "$short" 3
 prune_snapshots "$short" 7
 [ "$(count_snapshots "$short")" = 3 ] || fail "snapshots were removed below the limit"
 
-echo "router-backup pruning: PASS"
+# A powered-off device is a normal state, so the signatures of an unreachable device skip
+# it, and anything else — a denied key, a broken ssh service, no error at all — does not.
+for msg in \
+    'ssh: connect to host 192.168.1.2 port 22: Connection refused' \
+    'ssh: connect to host 192.168.1.2 port 22: Connection timed out' \
+    'ssh: connect to host 192.168.1.2 port 22: No route to host' \
+    'ssh: connect to host 192.168.1.2 port 22: Network is unreachable' \
+    'ssh: connect to host 192.168.1.2 port 22: Host is down'
+do
+    unreachable "$msg" || fail "an unreachable device was not skipped: $msg"
+done
+if unreachable 'ubuntu@192.168.1.2: Permission denied (publickey)'; then
+    fail "an auth failure was treated as unreachable"
+fi
+if unreachable 'kex_exchange_identification: Connection closed by remote host'; then
+    fail "a broken ssh service was treated as unreachable"
+fi
+if unreachable ''; then
+    fail "an empty ssh error was treated as unreachable"
+fi
+
+echo "router-backup: PASS"

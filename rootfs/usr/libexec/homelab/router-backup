@@ -8,6 +8,11 @@
 # Snapshots go to /var/lib/homelab/backups/routers/<alias>/<stamp>, and restic backs them up.
 # It uses root's SSH config aliases, router and wifi, and the homelab-router key. Runs before
 # the restic backup. See the README, "Backups".
+#
+# A device that is powered off or unplugged is skipped, not failed: ssh's not-reachable
+# errors are recognised, the run still backs up the rest, and the skip is said in the
+# journal. Only a device that answers and then fails, or a device whose SSH is broken in
+# some other way, fails the run.
 set -euo pipefail
 
 base=/var/lib/homelab/backups/routers
@@ -16,8 +21,24 @@ keep=7
 failed=0
 
 # ssh with no prompts, so a device that needs a password fails here, rather than waiting.
+# ConnectTimeout keeps an off-but-blackholing device from eating minutes of TCP retries
+# per call: the skip decision below is made in seconds.
 remote() {
-    ssh -o BatchMode=yes "$@"
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$@"
+}
+
+# True when ssh could not reach the device at all. ssh exits 255 for connection errors and
+# auth failures alike, so this reads the stderr instead, and only of the signatures that
+# mean "not on the network". Anything else — a denied key, a changed host key — stays a
+# failure, and an unknown message fails rather than silently skipping a real problem.
+unreachable() {
+    # <ssh stderr>
+    case "$1" in
+        *"Connection refused"*|*"Connection timed out"*|*"No route to host"*|*"Network is unreachable"*|*"Host is down"*)
+            return 0
+            ;;
+    esac
+    return 1
 }
 
 backup_device() {
@@ -26,8 +47,19 @@ backup_device() {
     tmp="$(mktemp -d "$dir/.tmp-XXXXXX")" || return 1
     # Settings are copied out of the device's /tmp, which is cleaned up on the device either
     # way. The cleanup is grouped with cat, so a failed sysupgrade doesn't leave a remote
-    # exit code of 0 and an empty archive behind.
-    remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null && { cat /tmp/homelab-settings.tar.gz; rm -f /tmp/homelab-settings.tar.gz; }' > "$tmp/settings.tar.gz" || { rm -rf "$tmp"; return 1; }
+    # exit code of 0 and an empty archive behind. The first contact decides whether the
+    # device is there at all, so its stderr is what the skip decision reads; a device that
+    # drops later in the run still fails it.
+    if ! remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null && { cat /tmp/homelab-settings.tar.gz; rm -f /tmp/homelab-settings.tar.gz; }' > "$tmp/settings.tar.gz" 2> "$tmp/ssh.err"; then
+        if unreachable "$(cat "$tmp/ssh.err")"; then
+            rm -rf "$tmp"
+            echo "$alias: unreachable, skipped"
+            return 2
+        fi
+        rm -rf "$tmp"
+        return 1
+    fi
+    rm -f "$tmp/ssh.err"
     remote "$alias" 'cat /etc/openwrt_release' > "$tmp/openwrt_release" || { rm -rf "$tmp"; return 1; }
     remote "$alias" 'cat /etc/board.json' > "$tmp/board.json" || { rm -rf "$tmp"; return 1; }
     remote "$alias" 'cat /etc/apk/world' > "$tmp/world" || { rm -rf "$tmp"; return 1; }
@@ -64,16 +96,23 @@ sweep_tmp() {
 }
 
 main() {
-    local alias
+    local alias rc backed_up=0
     sweep_tmp
     for alias in router wifi; do
-        if ! backup_device "$alias"; then
-            echo "backup failed: $alias" >&2
-            failed=1
-        fi
+        rc=0
+        backup_device "$alias" || rc=$?
+        case "$rc" in
+            0) backed_up=$(( backed_up + 1 )) ;;
+            2) ;; # unreachable: already said in the journal
+            *) echo "backup failed: $alias" >&2; failed=1 ;;
+        esac
     done
 
     [ "$failed" -eq 0 ] || exit 1
+    # Stamp only when something was actually backed up. If every device is unreachable the
+    # server has lost its network: the run itself is not broken, so it stays green, but the
+    # 26-hour staleness check must fire.
+    [ "$backed_up" -ge 1 ] || { echo "no device was reachable, nothing backed up" >&2; exit 0; }
     /usr/libexec/homelab/backup-succeeded routers
 }
 

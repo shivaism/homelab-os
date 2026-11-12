@@ -353,7 +353,10 @@ restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
 and the access point (`router` and `wifi` in root's SSH config, using the router key), it
 saves each device's `sysupgrade -b` archive, the release and board details, and the list of
 packages the user chose. Snapshots go to `/var/lib/homelab/backups/routers/<alias>/<stamp>`,
-the newest 7 are kept locally, and restic covers the rest. The archives hold the settings,
+the newest 7 are kept locally, and restic covers the rest. A device that is powered off — the
+access point while travelling, say — is skipped with a line in the journal rather than failing
+the night's run; a run where no device is reachable backs nothing up, and the staleness check
+alerts on it after 26 hours. The archives hold the settings,
 the keys and the Wi-Fi and VPN secrets, so they stay encrypted in the restic repository.
 The image rebuild script, which turns a snapshot into a flashable image, is not written yet.
 
