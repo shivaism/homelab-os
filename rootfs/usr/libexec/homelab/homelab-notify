@@ -5,7 +5,7 @@
 # Channels, each used only when configured. Config files are kept out of the image,
 # since the image is public.
 #   ntfy:  /var/lib/homelab/alerting/ntfy-topic. Every priority.
-#   email: /var/lib/homelab/alerting/alert-email and /var/lib/homelab/alerting/msmtprc. urgent, high and default (the daily digest).
+#   email: /var/lib/homelab/alerting/alert-email and /var/lib/homelab/alerting/msmtprc. urgent, high and default (the weekly digest).
 # Exits non-zero if a configured channel fails, so callers can retry. A retry can
 # resend a message that already reached one channel.
 set -u
@@ -57,7 +57,7 @@ case "$priority" in
             elif [ -z "$sender" ]; then
                 echo "homelab-notify: no from address in msmtprc; not sending" >&2
                 failed=1
-            elif ! { printf 'To: %s\nFrom: Homelab <%s>\nSubject: %s\n\n%s\n' \
+            elif ! { printf 'To: %s\nFrom: Homelab <%s>\nSubject: %s\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\n%s\n' \
                 "$to" "$sender" "$title" "$message" | msmtp -C /var/lib/homelab/alerting/msmtprc -t; }; then
                 failed=1
             fi

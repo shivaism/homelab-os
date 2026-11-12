@@ -20,6 +20,12 @@
 # last-full-walk stamp is missing (remove it to force one), the run ignores the ledger entirely
 # and re-checks the whole archive against the account.
 #
+# The weekly report. The final status JSON carries the run's counts — uploaded, skipped, the
+# archive total, how many the ledger confirmed, and how many files vanished from the archive
+# — and a successful monthly full walk writes the account-side deletion count to the
+# mirror-deletions file with its epoch. homelab-health turns both into the weekly status
+# email's mirror-job line; nothing here sends mail itself.
+#
 # Visibility. Without a terminal the CLI is silent until it finishes: its progress events feed
 # a UI that is only rendered on a terminal. With --log-level debug it also writes one line per
 # processed file to stderr, so this script reads that stream through a pipe, counts the files
@@ -51,10 +57,12 @@ count_file="$RUNTIME_DIRECTORY/done-count"
 confirmed_raw="$RUNTIME_DIRECTORY/confirmed-paths"
 stderr_done="$RUNTIME_DIRECTORY/stderr-drained"
 walk_raw="$RUNTIME_DIRECTORY/walk-records"
+dropped_raw="$RUNTIME_DIRECTORY/dropped-paths"
 
 state_dir="${status_file%/*}"
 ledger="$state_dir/upload-ledger"
 full_stamp="$state_dir/last-full-walk"
+mirror_file="$state_dir/mirror-deletions"
 full_walk_days=30
 
 install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
@@ -122,7 +130,8 @@ progress_line() {
 # --- the ledger ---
 
 declare -A ledger_state=() walked=() success_paths=()
-ledger_count=0
+ledger_count=0 matched_in_walk=0 removed=0
+matched_dropped=0 unmatched_dropped=0
 
 # Loads the ledger into ledger_state[path] = "size<TAB>mtime". A missing or unreadable ledger
 # is an empty one: every file then goes to the CLI's hash check, which is all a run did before
@@ -149,18 +158,23 @@ confirmed=0
 todo=()
 
 # Reads the walk's records into walked[path] = "size<TAB>mtime", and splits the archive into
-# files the ledger still confirms (counted, not fed) and everything else (fed to the CLI). The
-# path is the record's last field, so a path containing a tab survives the split; the NUL is
-# what actually ends a record.
+# files the ledger still confirms (counted, not fed on a normal run) and everything else (fed
+# to the CLI). On a full walk everything is fed, and matched_in_walk is what later tells a
+# re-check that skipped (the account still has the file) from one that re-uploaded (the
+# account lost it). The path is the record's last field, so a path containing a tab survives
+# the split; the NUL is what actually ends a record.
 walk_archive() {
     local size mtime path
     while IFS=$'\t' read -r -d '' size mtime path; do
         walked["$path"]="$size"$'\t'"$mtime"
-        if [ "$full" -eq 0 ] && [ "${ledger_state["$path"]:-}" = "$size"$'\t'"$mtime" ]; then
-            confirmed=$(( confirmed + 1 ))
-        else
-            todo+=("$path")
+        if [ "${ledger_state["$path"]:-}" = "$size"$'\t'"$mtime" ]; then
+            matched_in_walk=$(( matched_in_walk + 1 ))
+            if [ "$full" -eq 0 ]; then
+                confirmed=$(( confirmed + 1 ))
+                continue
+            fi
         fi
+        todo+=("$path")
     done < "$walk_raw"
 }
 
@@ -238,6 +252,10 @@ run_batch() {
             batch+=("$p")
         else
             dropped=$(( dropped + 1 ))
+            # Kept for the mirror-deletion arithmetic: a dropped file was never fed,
+            # so it can be neither skipped nor re-uploaded, and the deletion count
+            # must not count it either way.
+            printf '%s\0' "$p" >> "$dropped_raw"
         fi
     done
     if [ "$dropped" -gt 0 ]; then
@@ -284,6 +302,34 @@ load_successes() {
         [ -n "${walked[$p]+x}" ] || continue
         success_paths["$p"]=1
     done < "$confirmed_raw"
+}
+
+# Splits the paths that vanished between the walk and their batch into files the ledger
+# still confirmed and the rest. Both counts enter the mirror-deletion arithmetic: a matched
+# one was not fed, so it belongs to the confirmed total without having been re-checked, and
+# an unmatched one was never in the account to begin with, so its vanishing is not a mirror
+# deletion either.
+classify_dropped() {
+    local p
+    [ -e "$dropped_raw" ] || return 0
+    while IFS= read -r -d '' p; do
+        if [ -n "${walked[$p]+x}" ] && [ "${ledger_state[$p]:-}" = "${walked[$p]}" ]; then
+            matched_dropped=$(( matched_dropped + 1 ))
+        else
+            unmatched_dropped=$(( unmatched_dropped + 1 ))
+        fi
+    done < "$dropped_raw"
+}
+
+# Counts ledger entries this walk no longer saw: files gone from the archive since the
+# previous run. The walk is complete (a failed walk exits before this), so the count is an
+# exact canary for the copy of record, not a sample. The first-ever run has an empty ledger
+# and counts zero.
+count_removed() {
+    local p
+    for p in "${!ledger_state[@]}"; do
+        [ -n "${walked[$p]+x}" ] || removed=$(( removed + 1 ))
+    done
 }
 
 # Rewrites the ledger from this run: every walked file the ledger already confirmed with the
@@ -345,6 +391,7 @@ fi
 if [ "$fed" -gt 0 ]; then
     write_status "$live_status" running "$started" "$started" 0 "$fed"
     : > "$count_file"
+    rm -f "$dropped_raw"
 fi
 
 # A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
@@ -387,13 +434,31 @@ uploaded="$sum_uploaded"; [ "$have_uploaded" -eq 1 ] || uploaded=unknown
 skipped="$sum_skipped"; [ "$have_skipped" -eq 1 ] || skipped=unknown
 failed="$sum_failed"; [ "$have_failed" -eq 1 ] || failed=unknown
 
+load_successes
+classify_dropped
+count_removed
+archive_total=$(( fed + confirmed ))
+
+# Files the account has lost, from a successful full walk: a fed file the ledger still
+# confirmed comes back either skipped (the account still has it) or uploaded (the account
+# lost it), and new or changed files never skip, so the skips are exactly the
+# still-present confirmed files. The stamp's guards apply: a failed or partial walk must
+# not report deletions. A hash-check error uploads without asking, which counts here as a
+# deletion — rare, and the monthly cadence keeps it visible. A negative raw value means the
+# counters disagreed, or the ledger is younger than the account — the first run after
+# adoption skips everything against an empty ledger and deletes nothing — and clamps to 0.
+if [ "$full" -eq 1 ] && [ "$final_rc" -eq 0 ] && [ "$have_skipped" -eq 1 ]; then
+    mirror_deleted=$(( matched_in_walk - matched_dropped - sum_skipped ))
+    [ "$mirror_deleted" -ge 0 ] || mirror_deleted=0
+    printf '%s\t%s\n' "$(date +%s)" "$mirror_deleted" > "$mirror_file"
+fi
+
 # The counts are quoted so the file stays valid JSON even when a killed run left no summary
 # and the outcome is "unknown".
-printf '{"state":"done","ok":%s,"started":"%s","finished":"%s","files_total":%s,"uploaded":"%s","skipped":"%s","failed":"%s"}\n' \
-    "$ok" "$started" "$finished" "$fed" "$uploaded" "$skipped" "$failed" > "$status_file.tmp"
+printf '{"state":"done","ok":%s,"started":"%s","finished":"%s","files_total":%s,"archive_total":%s,"confirmed":%s,"archive_removed":%s,"uploaded":"%s","skipped":"%s","failed":"%s"}\n' \
+    "$ok" "$started" "$finished" "$fed" "$archive_total" "$confirmed" "$removed" "$uploaded" "$skipped" "$failed" > "$status_file.tmp"
 mv -f "$status_file.tmp" "$status_file"
 
-load_successes
 write_ledger
 
 if [ "$full" -eq 1 ] && [ "$final_rc" -eq 0 ]; then

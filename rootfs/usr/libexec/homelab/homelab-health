@@ -24,6 +24,13 @@ raise() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$active"; }
 # note <text>: adds a line to the status summary.
 note() { printf '%s\n' "$*" >> "$status"; }
 
+# section <name>: marks where a new section of the summary starts. write_status turns the
+# marker into a header and indents the notes under it; a marker followed by no notes is an
+# empty section and is dropped, which is what makes the checks' silent early returns (the
+# export check returns without a note when the data disk is down, the photo check when the
+# inbox is missing) harmless to the layout.
+section() { printf '.section %s\n' "$*" >> "$status"; }
+
 # alert_file <key>: where the last alert time for a key is stored.
 alert_file() { printf '%s/%s' "$ALERTS" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"; }
 
@@ -39,11 +46,15 @@ check_disks() {
             continue
         fi
         pct="$(df --output=pcent "$mount" | tail -n 1 | tr -dc '0-9')"
-        note "disk $mount: ${pct:-?}% used"
         # An empty pct (df failed, or printed nothing usable) must not error the
         # arithmetic and silently skip the check for this mount.
         if [ -n "$pct" ] && [ "$pct" -gt 80 ]; then
             raise "disk-$mount" high "$mount is ${pct}% full"
+            note "❌ $mount: ${pct}% used"
+        elif [ -n "$pct" ]; then
+            note "✅ $mount: ${pct}% used"
+        else
+            note "⚠️ $mount: ?% used"
         fi
     done
 }
@@ -57,14 +68,18 @@ check_units() {
     while read -r unit _; do
         [ -n "$unit" ] || continue
         case "$unit" in *.mount)
-            note "failed unit (reported by the disk check): $unit"
+            note "❌ failed unit (reported by the disk check): $unit"
             continue
             ;;
         esac
         count=$((count + 1))
         raise "unit-$unit" urgent "systemd unit failed: $unit"
     done < <(systemctl --failed --plain --no-legend)
-    note "failed units: $count"
+    if [ "$count" -eq 0 ]; then
+        note "✅ failed units: 0"
+    else
+        note "❌ failed units: $count"
+    fi
 }
 
 # Overall health of every drive in /usr/share/homelab/health/expected-drives.
@@ -87,14 +102,14 @@ check_smart() {
             fi
         done <<< "$scans"
         if ! "$found"; then
-            note "smart $dev: not found"
+            note "❌ $dev: not found"
             raise "smart-$dev" urgent "Expected drive $dev was not found by smartctl --scan"
             continue
         fi
         if smartctl -H "$dev" 2>/dev/null | grep -qE 'result: +(PASSED|OK)'; then
-            note "smart $dev: passed"
+            note "✅ $dev: passed"
         else
-            note "smart $dev: not passed"
+            note "❌ $dev: not passed"
             raise "smart-$dev" urgent "SMART health check did not pass on $dev"
         fi
     done < /usr/share/homelab/health/expected-drives
@@ -108,7 +123,7 @@ check_smart() {
 check_backups() {
     local name stamp age_h
     if [ ! -e /var/lib/homelab/secrets/restic_password.cred ]; then
-        note "backups: restic setup not done"
+        note "ℹ️ restic: setup not done"
         return
     fi
     while read -r name _; do
@@ -116,15 +131,15 @@ check_backups() {
         stamp="$STATE/backups/$name"
         if [ ! -f "$stamp" ]; then
             raise "backup-$name" urgent "Backup $name has never succeeded"
-            note "backup $name: never succeeded"
+            note "❌ $name: never succeeded"
             continue
         fi
         age_h=$(( (now - $(stat -c %Y "$stamp")) / 3600 ))
         if [ "$age_h" -gt 26 ]; then
             raise "backup-$name" urgent "Backup $name last succeeded ${age_h}h ago"
-            note "backup $name: last success ${age_h}h ago"
+            note "❌ $name: last success ${age_h}h ago"
         else
-            note "backup $name: ok, ${age_h}h ago"
+            note "✅ $name: ${age_h}h ago"
         fi
     done < /usr/share/homelab/health/expected-backups
 }
@@ -134,7 +149,7 @@ check_backups() {
 check_exports() {
     local stamp=/var/lib/github-export/last-success age_h
     if ! systemctl is-active --quiet github-export.timer; then
-        note "GitHub export: timer not enabled"
+        note "ℹ️ GitHub export: timer not enabled"
         return
     fi
     if ! mountpoint -q /var/srv/data; then
@@ -142,15 +157,15 @@ check_exports() {
     fi
     if [ ! -f "$stamp" ]; then
         raise github-export high "The GitHub export has never succeeded"
-        note "GitHub export: never succeeded"
+        note "❌ GitHub export: never succeeded"
         return
     fi
     age_h=$(( (now - $(stat -c %Y "$stamp")) / 3600 ))
     if [ "$age_h" -gt 26 ]; then
         raise github-export high "The GitHub export last succeeded ${age_h}h ago"
-        note "GitHub export: last success ${age_h}h ago"
+        note "❌ GitHub export: last success ${age_h}h ago"
     else
-        note "GitHub export: ok, ${age_h}h ago"
+        note "✅ GitHub export: ${age_h}h ago"
     fi
 }
 
@@ -171,9 +186,9 @@ check_cert() {
         echo "$n" > "$fails"
         if [ "$n" -ge 3 ]; then
             raise cert-unreadable high "Could not read the certificate for $host from Caddy ($n hours)"
-            note "certificate $host: unreadable ($n hours)"
+            note "❌ certificate $host: unreadable ($n hours)"
         else
-            note "certificate $host: unreadable ($n)"
+            note "⚠️ certificate $host: unreadable ($n)"
         fi
         return
     fi
@@ -181,8 +196,10 @@ check_cert() {
     # Caddy renews the site certificate from Let's Encrypt well before it expires. If renewal
     # fails, the served certificate runs out eventually, so its expiry is the signal to watch.
     end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | cut -d= -f2)"
-    note "certificate $host: expires $end"
-    if ! printf '%s\n' "$cert" | openssl x509 -noout -checkend $((14 * 86400)) >/dev/null; then
+    if printf '%s\n' "$cert" | openssl x509 -noout -checkend $((14 * 86400)) >/dev/null; then
+        note "✅ certificate $host: expires $end"
+    else
+        note "❌ certificate $host: expires $end"
         raise cert-expiry high "The certificate for $host expires within 14 days ($end)"
     fi
 }
@@ -197,7 +214,7 @@ check_probes() {
         fails="$STATE/probes/$name"
         if curl -fsS -m 5 -o /dev/null "$url"; then
             rm -f "$fails"
-            note "service $name: ok"
+            note "✅ $name"
         else
             # An empty or torn count file counts as no failures yet.
             n="$(cat "$fails" 2>/dev/null || true)"
@@ -206,9 +223,9 @@ check_probes() {
             echo "$n" > "$fails"
             if [ "$n" -ge 3 ]; then
                 raise "service-$name" urgent "Service $name has not responded for $n hours: $url"
-                note "service $name: not responding ($n hours)"
+                note "❌ $name: not responding ($n hours)"
             else
-                note "service $name: not responding ($n)"
+                note "⚠️ $name: not responding ($n)"
             fi
         fi
     done < /usr/share/homelab/health/probes
@@ -223,40 +240,86 @@ check_photos() {
     # mtime, not ctime: any metadata change resets ctime, so a file that keeps being
     # touched — an edit over Samba, a permission fix — never aged out of the alert.
     old="$(find "$inbox" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -mtime +7 | wc -l | tr -d ' ')"
-    note "photos in inbox over a week: $old"
     if [ "$old" -gt 0 ]; then
+        note "❌ inbox files over a week: $old"
         raise photos-inbox-stale high "$old photo file(s) have been in the inbox for over a week"
+    else
+        note "✅ inbox files over a week: 0"
     fi
 }
 
-# The photo upload to Google Photos. A weekly job has no 26-hour expectation to check, but
-# while a run is active it writes a status file (see gotohp-upload), and a run that completes
-# no file for 3 hours is stuck: whole-archive uploads take days, so quiet hours are normal
-# and must not alert. homelab-health reads the file as root; the gotohp user writes it.
+# The photo upload to Google Photos, in two views. While a run is active, the job writes a
+# live status file (see gotohp-upload) and the note carries its progress; a run that
+# completes no file for 3 hours is stuck. Whole-archive uploads take days, so quiet hours
+# are normal and must not alert — but ledgered runs take minutes, so what the weekly digest
+# almost always carries instead is the outcome line: the last finished run's counts, read
+# from the same file once the service is no longer active. homelab-health reads as root;
+# the gotohp user writes.
 check_gotohp() {
-    local status=/var/lib/gotohp/state/upload-status.json updated up_s age_m files_done files_total
-    systemctl is-active --quiet homelab-gotohp-upload.service || return
+    local status=/var/lib/gotohp/state/upload-status.json s
+    if systemctl is-active --quiet homelab-gotohp-upload.service; then
+        local updated up_s age_m files_done files_total
+        if [ ! -r "$status" ]; then
+            note "🔄 mirror job: running, no status yet"
+            return
+        fi
+        # The status file is one JSON line that gotohp-upload wrote itself, so the shell's
+        # own parameter expansion reads it: strip up to the key, then the value's terminator.
+        s="$(cat "$status")"
+        updated="${s##*\"updated\":\"}"; updated="${updated%%\"*}"
+        if [ -z "$updated" ]; then
+            note "🔄 mirror job: running, status unreadable"
+            return
+        fi
+        up_s="$(date -d "$updated" +%s 2>/dev/null || echo "$now")"
+        age_m=$(( (now - up_s) / 60 ))
+        files_done="${s##*\"files_done\":}"; files_done="${files_done%%[!0-9]*}"; files_done="${files_done:-0}"
+        files_total="${s##*\"files_total\":}"; files_total="${files_total%%[!0-9]*}"; files_total="${files_total:-0}"
+        if [ "$age_m" -ge 180 ]; then
+            raise gotohp-stalled high "The photo upload has completed no file for ${age_m} minutes (at $files_done of $files_total files)"
+            note "❌ mirror job: no progress for ${age_m} min (at $files_done/$files_total files)"
+        else
+            note "🔄 mirror job: $files_done/$files_total files, last one $age_m min ago"
+        fi
+        return
+    fi
     if [ ! -r "$status" ]; then
-        note "photo upload: running, no status yet"
+        note "ℹ️ mirror job: no run recorded yet"
         return
     fi
-    # The status file is one JSON line that gotohp-upload wrote itself, so the shell's own
-    # parameter expansion reads it: strip up to the key, then the value's terminator.
     s="$(cat "$status")"
-    updated="${s##*\"updated\":\"}"; updated="${updated%%\"*}"
-    if [ -z "$updated" ]; then
-        note "photo upload: running, status unreadable"
-        return
+    # Only a finished run has an outcome; the running shape (a stopped run's leftover) and
+    # anything unrecognized say nothing here.
+    case "$s" in *'"state":"done"'*) ;; *) return ;; esac
+    local ok uploaded skipped failed archive_total archive_removed finished fin_s age_h
+    ok="${s##*\"ok\":}"; ok="${ok%%,*}"
+    uploaded="${s##*\"uploaded\":\"}"; uploaded="${uploaded%%\"*}"
+    skipped="${s##*\"skipped\":\"}"; skipped="${skipped%%\"*}"
+    failed="${s##*\"failed\":\"}"; failed="${failed%%\"*}"
+    archive_total="${s##*\"archive_total\":}"; archive_total="${archive_total%%[!0-9]*}"
+    archive_removed="${s##*\"archive_removed\":}"; archive_removed="${archive_removed%%[!0-9]*}"
+    finished="${s##*\"finished\":\"}"; finished="${finished%%\"*}"
+    fin_s="$(date -d "$finished" +%s 2>/dev/null || echo "$now")"
+    age_h=$(( (now - fin_s) / 3600 ))
+    [ "$age_h" -ge 0 ] || age_h=0
+    # The mirror-deletion figure comes from the last successful full walk, which can be
+    # weeks older than the last run; the file carries its own epoch for the age.
+    local mf mf_epoch="" mf_count="" mf_age mirror=""
+    mf="$(cat /var/lib/gotohp/state/mirror-deletions 2>/dev/null || true)"
+    case "$mf" in
+        *$'\t'*) mf_epoch="${mf%%$'\t'*}"; mf_count="${mf#*$'\t'}" ;;
+    esac
+    case "$mf_epoch" in ''|*[!0-9]*) mf_epoch=""; mf_count="" ;; esac
+    case "$mf_count" in ''|*[!0-9]*) mf_count="" ;; esac
+    if [ -n "$mf_count" ]; then
+        mf_age=$(( (now - mf_epoch) / 3600 ))
+        [ "$mf_age" -ge 0 ] || mf_age=0
+        mirror=", mirror deletions $mf_count (${mf_age}h ago)"
     fi
-    up_s="$(date -d "$updated" +%s 2>/dev/null || echo "$now")"
-    age_m=$(( (now - up_s) / 60 ))
-    files_done="${s##*\"files_done\":}"; files_done="${files_done%%[!0-9]*}"; files_done="${files_done:-0}"
-    files_total="${s##*\"files_total\":}"; files_total="${files_total%%[!0-9]*}"; files_total="${files_total:-0}"
-    if [ "$age_m" -ge 180 ]; then
-        raise gotohp-stalled high "The photo upload has completed no file for ${age_m} minutes (at $files_done of $files_total files)"
-        note "photo upload: no progress for ${age_m} min (at $files_done/$files_total files)"
+    if [ "$ok" = true ]; then
+        note "✅ mirror job (${age_h}h ago): uploaded $uploaded, skipped $skipped of ${archive_total:-unknown}, archive deletions ${archive_removed:-unknown}$mirror"
     else
-        note "photo upload: $files_done/$files_total files, last one $age_m min ago"
+        note "❌ mirror job (${age_h}h ago): failed (uploaded $uploaded, skipped $skipped, failed $failed)"
     fi
 }
 
@@ -288,24 +351,43 @@ write_status() {
     # overlapping the rewrite would otherwise email a truncated summary.
     {
         echo "Checked $(date '+%Y-%m-%d %H:%M %Z')"
-        cat "$status"
+        # A .section marker becomes a header above the notes that follow it; a marker
+        # followed by no notes is an empty section and is dropped. The blank line
+        # separates sections, so the first one sits directly under the Checked stamp.
+        local header="" line emitted=0
+        while IFS= read -r line; do
+            case "$line" in .section\ *) header="${line#.section }"; continue ;; esac
+            if [ -n "$header" ]; then
+                [ "$emitted" -eq 0 ] || echo
+                echo "$header"
+                header=""
+                emitted=1
+            fi
+            printf '  %s\n' "$line"
+        done < "$status"
+        echo
+        echo "Alerts"
         if [ -s "$active" ]; then
-            echo "Active alerts:"
-            cut -f3 "$active" | sed 's/^/- /'
+            cut -f3 "$active" | sed 's/^/  ❌ /'
         else
-            echo "Active alerts: none"
+            echo "  ✅ none"
         fi
     } > "$STATE/status.txt.tmp"
     mv "$STATE/status.txt.tmp" "$STATE/status.txt"
 }
 
+# The checks are independent; the order only sets the summary's section grouping.
+section Storage
 check_disks
-check_units
 check_smart
-check_backups
-check_exports
+section Services
+check_units
 check_cert
 check_probes
+section Backups
+check_backups
+check_exports
+section Photos
 check_photos
 check_gotohp
 send_alerts

@@ -3,9 +3,10 @@
 # mirrors the status file for homelab-health, that the per-file debug stream is counted and
 # dropped rather than logged or stored, that success and failure are notified with the CLI's
 # counts, that confirmed files are ledgered and then not fed to the CLI again, that a changed
-# or failed file is re-fed, that a removed stamp forces a full walk, and that a long archive
-# is split into several CLI calls with the counts summed across them. The CLI, the clock,
-# sleep and the notifications are stubbed.
+# or failed file is re-fed, that a removed stamp forces a full walk, that a long archive is
+# split into several CLI calls with the counts summed across them, that a file vanished from
+# the archive is reported exactly once, and that a full walk turns the CLI's skip count into
+# the mirror-deletion count. The CLI, the clock, sleep and the notifications are stubbed.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,15 +21,20 @@ printf 'token\n' >"$work/creds/gotohp.config"
 for i in 1 2 3 4 5; do printf 'photo %d\n' "$i" >"$work/photos/2026/01/p$i.jpg"; done
 : >"$work/notify.log"
 : >"$work/args.log"
+: >"$work/remote"
 
-# The stub CLI imitates the real one: one --log-level debug line per file it was handed on
-# stderr — success, or error for the last file when $EXIT_CODE is nonzero — and the summary
-# JSON the real CLI ends with. A success line for a path with a space is quoted, the way slog
-# quotes a value that needs it; other paths stay unquoted. It records how many paths each
-# call carried, holds until $RELEASE appears so a heartbeat can happen while it runs, and can
+# The stub CLI imitates the real one against a pretend account: one --log-level debug line
+# per file it was handed on stderr — success, or error for the last file when $EXIT_CODE is
+# nonzero — and the summary JSON the real CLI ends with. The pretend account is $STUB_REMOTE,
+# one path per line: a path already in it comes back skipped, a new one is uploaded and joins
+# it, and a failed path never joins it, so the computed summary's counters mean what the real
+# CLI's mean. The debug line says "upload success" either way, as the real stream does — the
+# wrapper cannot tell a skip from an upload there. A path with a space is quoted, the way slog
+# quotes a value that needs it; other paths stay unquoted. It records how many paths each call
+# carried, holds until $RELEASE appears so a heartbeat can happen while it runs, and can
 # delete a file mid-run to exercise the vanished-path handling in a later batch. An unset
 # $SUMMARY means the summary is computed from the call; an empty one means no summary at all,
-# like a run killed before it could print one.
+# like a run killed before it could print one; a set one is handed through verbatim.
 cat >"$work/bin/gotohp-cli" <<'EOF'
 #!/usr/bin/env bash
 collect=0; skip=0
@@ -43,14 +49,20 @@ for a in "$@"; do
     esac
 done
 echo "${#paths[@]} paths" >>"$ARGS_LOG"
+succeeded=0; skipped=0; failed=0
 for i in "${!paths[@]}"; do
     p="${paths[$i]}"
+    case "$p" in *" "*) pq="\"$p\"" ;; *) pq="$p" ;; esac
     if [ "$EXIT_CODE" != 0 ] && [ "$i" -eq $(( ${#paths[@]} - 1 )) ]; then
-        printf 'time=2026-11-11T05:30:00+09:00 level=ERROR msg="upload error" path=%s error="stub failure"\n' "$p" >&2
-    elif [[ "$p" == *" "* ]]; then
-        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path="%s"\n' "$p" >&2
+        printf 'time=2026-11-11T05:30:00+09:00 level=ERROR msg="upload error" path=%s error="stub failure"\n' "$pq" >&2
+        failed=$(( failed + 1 ))
+    elif grep -qxF "$p" "$STUB_REMOTE"; then
+        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s\n' "$pq" >&2
+        skipped=$(( skipped + 1 ))
     else
-        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s\n' "$p" >&2
+        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s\n' "$pq" >&2
+        succeeded=$(( succeeded + 1 ))
+        printf '%s\n' "$p" >>"$STUB_REMOTE"
     fi
 done
 [ -n "${DELETE_ONE:-}" ] && rm -f "$DELETE_ONE"
@@ -60,8 +72,7 @@ done
 if [ -n "${SUMMARY+x}" ]; then
     printf '%s\n' "$SUMMARY"
 else
-    f=0; [ "$EXIT_CODE" != 0 ] && f=1
-    printf '{"total":%d,"succeeded":%d,"failed":%d,"skipped":2}\n' "${#paths[@]}" "$(( ${#paths[@]} - f ))" "$f"
+    printf '{"total":%d,"succeeded":%d,"failed":%d,"skipped":%d}\n' "${#paths[@]}" "$succeeded" "$failed" "$skipped"
 fi
 exit "$EXIT_CODE"
 EOF
@@ -123,18 +134,21 @@ export GOTOHP_UPLOAD_SOURCE="$work/photos"
 export GOTOHP_UPLOAD_STATUS="$work/state/upload-status.json"
 export GOTOHP_UPLOAD_NOTIFY="$work/bin/notify"
 export GOTOHP_UPLOAD_HEARTBEAT=1
+export STUB_REMOTE="$work/remote"
 
 status="$GOTOHP_UPLOAD_STATUS"
 live="$RUNTIME_DIRECTORY/upload-status.json"
 ledger="$work/state/upload-ledger"
 stamp="$work/state/last-full-walk"
+mirror="$work/state/mirror-deletions"
 
 ledger_lines() { tr '\0' '\n' <"$ledger" | wc -l | tr -d ' '; }
 last_call() { tail -n 1 "$ARGS_LOG"; }
 calls() { wc -l <"$ARGS_LOG" | tr -d ' '; }
 
 # --- a full run: heartbeats while it works, counts at the end, no per-file noise ---
-# No ledger and no stamp yet, so every file is fed and the run is a full walk.
+# No ledger and no stamp yet, so every file is fed and the run is a full walk. Nothing is in
+# the pretend account either, so every file is a real upload and none is a skip.
 rm -f "$RELEASE"
 export EXIT_CODE=0
 unset SUMMARY
@@ -161,17 +175,22 @@ fi
 grep -q '5/5 files (100%)' "$work/out" || fail "the heartbeat did not report the progress"
 grep -q '"state":"done","ok":true,"started":"2026-11-11T05:30:00"' "$status" \
     || { cat "$status" >&2; fail "the final status does not record the success"; }
-grep -q '"files_total":5,"uploaded":"5","skipped":"2","failed":"0"' "$status" \
+grep -q '"files_total":5,"archive_total":5,"confirmed":0,"archive_removed":0,"uploaded":"5","skipped":"0","failed":"0"' "$status" \
     || fail "the final status does not hold the CLI's counts"
 grep -q "notify low Photo upload finished" "$work/notify.log" \
     || fail "the success was not notified"
-grep -q "uploaded 5, skipped 2, failed 0" "$work/notify.log" \
+grep -q "uploaded 5, skipped 0, failed 0" "$work/notify.log" \
     || fail "the success notification lacks the counts"
 [ "$(calls)" = 1 ] || fail "the first run made $(calls) CLI calls, not 1"
 [ "$(last_call)" = "5 paths" ] || fail "the first call carried \"$(last_call)\", not 5 paths"
 [ -e "$stamp" ] || fail "a completed full walk did not write the full-walk stamp"
 [ "$(ledger_lines)" = 5 ] || fail "the ledger holds $(ledger_lines) records, not 5"
 tr '\0' '\n' <"$ledger" | grep -q '/photos/2026/01/p1.jpg' || fail "the ledger lost p1"
+# The first full walk wrote the mirror-deletion count: nothing was ledgered, so nothing was
+# fed from the ledger, and the account lost nothing.
+[ "$(cat "$mirror")" = "$(printf '1762839000\t0')" ] \
+    || fail "the first full walk did not write the mirror-deletion count"
+mirror_s1="$(cat "$mirror")"
 
 # --- a quiet week: everything is ledger-confirmed, so the CLI is not called at all ---
 bash "$script" >"$work/out2" 2>&1
@@ -179,12 +198,13 @@ grep -q "nothing to upload: all 5 archive files are already confirmed" "$work/ou
     || fail "the quiet run did not say the archive was already confirmed"
 [ "$(calls)" = 1 ] || fail "the quiet run called the CLI again"
 [ "$(ledger_lines)" = 5 ] || fail "the quiet run changed the ledger's size"
-grep -q '"files_total":0,"uploaded":"0","skipped":"0","failed":"0"' "$status" \
+grep -q '"files_total":0,"archive_total":5,"confirmed":5,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"0"' "$status" \
     || fail "the quiet run's final status is not an empty success"
 grep -q "notify low Photo upload finished" "$work/notify.log" \
     || fail "the quiet run was not notified"
 grep -q "nothing to upload: all 5 archive files" "$work/notify.log" \
     || fail "the quiet run's notification lacks the reason"
+[ "$(cat "$mirror")" = "$mirror_s1" ] || fail "the quiet run touched the mirror-deletion file"
 
 # --- a new file with a space in its name: fed alone, confirmed, ledgered quoted ---
 printf 'photo six\n' >"$work/photos/2026/01/p six.jpg"
@@ -197,7 +217,7 @@ grep -q "(5 confirmed by the ledger)" "$work/out3" \
 [ "$(last_call)" = "1 paths" ] || fail "the incremental call carried \"$(last_call)\", not 1 path"
 [ "$(ledger_lines)" = 6 ] || fail "the ledger holds $(ledger_lines) records, not 6"
 tr '\0' '\n' <"$ledger" | grep -qF 'p six.jpg' || fail "the ledger lost the file with a space in its name"
-grep -q '"files_total":1,"uploaded":"1"' "$status" \
+grep -q '"files_total":1,"archive_total":6,"confirmed":5,"archive_removed":0,"uploaded":"1","skipped":"0"' "$status" \
     || fail "the incremental run's final status is wrong"
 
 # --- a failing upload: notified high, and the failed file stays out of the ledger ---
@@ -209,7 +229,8 @@ fi
 grep -q "failed: exit 1" "$work/out4" || fail "the failure was not reported in the journal"
 grep -q "notify high Photo upload failed" "$work/notify.log" || fail "the failure was not notified high"
 grep -q '"ok":false' "$status" || fail "the status does not record the failure"
-grep -q '"failed":"1"' "$status" || fail "the status does not hold the failure count"
+grep -q '"files_total":1,"archive_total":7,"confirmed":6,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"1"' "$status" \
+    || fail "the failing run's final status is wrong"
 [ "$(calls)" = 3 ] || fail "the failing run made $(calls) CLI calls, not 3"
 [ "$(ledger_lines)" = 6 ] || fail "a failed file entered the ledger ($(ledger_lines) records)"
 
@@ -236,32 +257,46 @@ bash "$script" >"$work/out6" 2>&1
 grep -q "starting: 1 files to upload of 8" "$work/out6" \
     || fail "the retry did not feed exactly the unconfirmed file"
 [ "$(last_call)" = "1 paths" ] || fail "the retry call carried \"$(last_call)\", not 1 path"
+grep -q '"files_total":1,"archive_total":8,"confirmed":7,"archive_removed":0,"uploaded":"1","skipped":"0"' "$status" \
+    || fail "the retry run's final status is wrong"
 [ "$(ledger_lines)" = 8 ] || fail "the ledger holds $(ledger_lines) records after the retry, not 8"
 
 # --- a changed file: the stat no longer matches, so it is fed again ---
+# The account still has p2's content, so the CLI answers skipped and the wrapper counts it as
+# a skip, not an upload.
 touch "$work/photos/2026/01/p2.jpg"
 bash "$script" >"$work/out7" 2>&1
 grep -q "starting: 1 files to upload of 8" "$work/out7" \
     || fail "a changed file was not re-fed"
 [ "$(last_call)" = "1 paths" ] || fail "the changed file's call carried \"$(last_call)\", not 1 path"
+grep -q '"files_total":1,"archive_total":8,"confirmed":7,"archive_removed":0,"uploaded":"0","skipped":"1"' "$status" \
+    || fail "the changed file's skip was not counted as a skip"
 [ "$(ledger_lines)" = 8 ] || fail "the ledger's size changed when a file was re-confirmed"
 
 # --- a removed stamp forces a full walk, which rewrites the ledger and re-stamps ---
+# Every file is fed again, and every one comes back skipped, because the account still holds
+# the whole archive. Nothing was lost, so the mirror-deletion count is 0.
 rm -f "$stamp"
 bash "$script" >"$work/out8" 2>&1
 grep -q "starting: 8 files to upload of 8" "$work/out8" \
     || fail "the forced full walk did not feed every file"
 grep -q "(full walk" "$work/out8" || fail "the forced full walk is not marked as one"
 [ "$(last_call)" = "8 paths" ] || fail "the full walk call carried \"$(last_call)\", not 8 paths"
+grep -q '"files_total":8,"archive_total":8,"confirmed":0,"archive_removed":0,"uploaded":"0","skipped":"8","failed":"0"' "$status" \
+    || fail "the full walk's final status is wrong"
 [ "$(ledger_lines)" = 8 ] || fail "the full walk left $(ledger_lines) ledger records, not 8"
 [ -e "$stamp" ] || fail "the completed full walk did not write the stamp again"
+[ "$(cat "$mirror")" = "$(printf '1762839000\t0')" ] \
+    || fail "the full walk did not rewrite the mirror-deletion count"
 
 # --- a long archive is split across CLI calls, and the counts are summed across them ---
 # The stamp goes first: after the full walk above every file is ledger-confirmed again, and a
 # quiet run would call the CLI zero times. The budget fits exactly two of these paths per
 # call — two of the longest plus a small margin, but never three — so the batches are two
 # files each whatever the temp directory is named. The stub deletes p6 during its first call,
-# so the batch that would have carried it drops it instead.
+# so the batch that would have carried it drops it instead: the file was walked, so it is
+# counted as a matched drop, not as a mirror deletion, and its ledger record survives for the
+# next run to report the removal.
 rm -f "$stamp"
 longest="$work/photos/2026/01/p six.jpg"
 export GOTOHP_UPLOAD_ARG_BYTES=$(( (${#longest} + 2) * 2 + 5 ))
@@ -271,11 +306,71 @@ grep -q "1 file(s) vanished since the walk" "$work/out9" \
     || fail "the vanished file was not reported"
 [ "$(calls)" = 11 ] || fail "the budgeted run made $(calls) CLI calls in total, not 11 (7 earlier + 4 batches)"
 [ "$(last_call)" = "1 paths" ] || fail "the last batch carried \"$(last_call)\", not 1 path"
-grep -q '"files_total":8,"uploaded":"7","skipped":"8","failed":"0"' "$status" \
+grep -q '"files_total":8,"archive_total":8,"confirmed":0,"archive_removed":0,"uploaded":"0","skipped":"7","failed":"0"' "$status" \
     || fail "the counts were not summed across the batches"
 [ "$(ledger_lines)" = 8 ] || fail "the budgeted run left $(ledger_lines) ledger records, not 8"
 grep -q "notify low Photo upload finished" "$work/notify.log" \
     || fail "the budgeted run was not notified"
+[ "$(cat "$mirror")" = "$(printf '1762839000\t0')" ] \
+    || fail "the dropped file was counted as a mirror deletion"
 unset GOTOHP_UPLOAD_ARG_BYTES DELETE_ONE
+
+# --- a file deleted from the archive: reported once as a removal, then dropped ---
+# p6 was deleted mid-run above, so the ledger still holds it but the walk no longer sees it:
+# this plain run counts one archive removal — the data-loss canary — and the ledger it
+# rewrites no longer carries the file, so the next run reports nothing.
+bash "$script" >"$work/out10" 2>&1
+grep -q "nothing to upload: all 7 archive files are already confirmed" "$work/out10" \
+    || fail "the removal run did not see the shrunk archive"
+[ "$(calls)" = 11 ] || fail "the removal run called the CLI again"
+grep -q '"files_total":0,"archive_total":7,"confirmed":7,"archive_removed":1,"uploaded":"0","skipped":"0","failed":"0"' "$status" \
+    || fail "the archive removal was not reported in the status"
+[ "$(ledger_lines)" = 7 ] || fail "the removed file stayed in the ledger ($(ledger_lines) records)"
+[ "$(cat "$mirror")" = "$mirror_s1" ] || fail "an incremental run touched the mirror-deletion file"
+
+# --- the account lost a file: the full walk re-uploads it and counts one mirror deletion ---
+# p3 is removed from the pretend account and p8 is new, so the full walk uploads exactly those
+# two and skips the other six. Seven files were ledger-matched and six came back skipped, so
+# the mirror-deletion count is 1.
+rm -f "$stamp"
+printf 'photo 8\n' >"$work/photos/2026/01/p8.jpg"
+grep -vF "$work/photos/2026/01/p3.jpg" "$STUB_REMOTE" >"$work/remote.tmp"
+mv "$work/remote.tmp" "$STUB_REMOTE"
+bash "$script" >"$work/out11" 2>&1
+grep -q "starting: 8 files to upload of 8" "$work/out11" \
+    || fail "the mirror-deletion walk did not feed every file"
+grep -q '"files_total":8,"archive_total":8,"confirmed":0,"archive_removed":0,"uploaded":"2","skipped":"6","failed":"0"' "$status" \
+    || fail "the mirror-deletion walk's final status is wrong"
+[ "$(ledger_lines)" = 8 ] || fail "the mirror-deletion walk left $(ledger_lines) ledger records, not 8"
+[ -e "$stamp" ] || fail "the mirror-deletion walk did not write the stamp again"
+[ "$(cat "$mirror")" = "$(printf '1762839000\t1')" ] \
+    || fail "the lost file was not counted as a mirror deletion"
+[ "$(calls)" = 12 ] || fail "the mirror-deletion walk made $(calls) CLI calls in total, not 12"
+
+# --- the mirror knowledge survives the incremental weeks between full walks ---
+bash "$script" >"$work/out12" 2>&1
+grep -q "nothing to upload: all 8 archive files are already confirmed" "$work/out12" \
+    || fail "the quiet run after the walk did not see the whole archive confirmed"
+[ "$(calls)" = 12 ] || fail "the quiet run called the CLI again"
+grep -q '"files_total":0,"archive_total":8,"confirmed":8,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"0"' "$status" \
+    || fail "the quiet run's final status is wrong"
+[ "$(ledger_lines)" = 8 ] || fail "the quiet run changed the ledger's size"
+[ "$(cat "$mirror")" = "$(printf '1762839000\t1')" ] \
+    || fail "the incremental run lost the mirror-deletion knowledge"
+
+# --- a summary claiming more skips than fed confirmed files clamps to zero ---
+# A counters-disagree run must not write a negative deletion count: the stub's summary claims
+# nine skips for eight fed files, and the raw arithmetic (8 matched, 9 skipped) would go
+# below zero.
+rm -f "$stamp"
+export SUMMARY='{"total":8,"succeeded":0,"failed":0,"skipped":9}'
+bash "$script" >"$work/out13" 2>&1
+grep -q '"files_total":8,"archive_total":8,"confirmed":0,"archive_removed":0,"uploaded":"0","skipped":"9","failed":"0"' "$status" \
+    || fail "the clamped run's final status is wrong"
+[ "$(cat "$mirror")" = "$(printf '1762839000\t0')" ] \
+    || fail "the impossible skip count was not clamped to zero"
+[ "$(ledger_lines)" = 8 ] || fail "the clamped run left $(ledger_lines) ledger records, not 8"
+[ "$(calls)" = 13 ] || fail "the clamped run made $(calls) CLI calls in total, not 13"
+unset SUMMARY
 
 echo "PASS gotohp-upload"

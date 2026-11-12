@@ -772,13 +772,24 @@ after that short (see The ledger below).
   `/var/lib/gotohp/state/last-full-walk` forces the same on the next run. One behavior
   change to know: a photo deleted from the Mirror Account used to come back with the next
   weekly run; now it comes back at the monthly full walk.
+- **Weekly report.** The Thursday email's mirror-job line carries the last finished run's
+  outcome: how many files were uploaded, how many were skipped as already backed up (out of
+  the archive total), how many vanished from the archive since the previous run — a data-loss
+  canary for the copy of record, expected to read zero every week — and, from the monthly
+  full walk, how many files the Mirror Account had lost and the run re-uploaded, with that
+  check's age. The full walk derives the mirror count from the CLI's skip count: a
+  ledger-confirmed file comes back skipped when the account still holds it, and re-uploaded
+  when it doesn't. It is written to `/var/lib/gotohp/state/mirror-deletions` with its epoch,
+  so the count and its age survive the three incremental weeks between full walks.
 - **Visibility.** The CLI is silent without a terminal, so the wrapper counts its per-file
   debug stream and reports for it: the journal gets a heartbeat every 5 minutes (progress,
   run time, how long since a file last completed, an ETA), and the wrapper keeps a small
   status file at `/var/lib/gotohp/state/upload-status.json` that `homelab-health` reads —
-  the progress shows up in the digest, and a run that completes no file for 3 hours raises a
-  high alert. There is no run-time limit: a stopped or killed run loses nothing, because the
-  next one skips what the account already has.
+  while a run is active it holds the progress, which shows up in the digest, and a run that
+  completes no file for 3 hours raises a high alert; once the run ends it holds the outcome:
+  uploaded, skipped, the archive total, how many the ledger confirmed, and how many files
+  vanished from the archive. There is no run-time limit: a stopped or killed run loses
+  nothing, because the next one skips what the account already has.
 - **Credentials.** They're encrypted with the host key, in
   `/var/lib/homelab/secrets/gotohp.config.cred`, the same way as the restic and rclone secrets.
   systemd decrypts them into RAM for each run. The CLI runs from a RAM copy, which is removed
@@ -938,7 +949,7 @@ notification levels.
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
 | Upgrade did not apply after a reboot | urgent | `homelab-upgrade-verify` |
 | Upgrade applied | default | `homelab-upgrade-verify` |
-| Weekly status summary, Thursday 19:00 | default | `homelab-digest` |
+| Weekly status summary, subject "Weekly Report (dd-mmm)", Thursday 19:00 | default | `homelab-digest` |
 
 An alert repeats once a day until its problem clears. The health checks run hourly,
 so a failed unit alerts within an hour. A service probe must fail three hourly
@@ -1006,7 +1017,12 @@ have the backup job run `backup-succeeded <name>` after it succeeds.
 outbound connectivity: failing together with the local services, the server has lost
 its network; failing alone, the loss is upstream of the server.
 
-The status summary is in `/var/lib/homelab-health/status.txt`. Monitoring is never a
+The status summary is in `/var/lib/homelab-health/status.txt`, organised into sections —
+Storage, Services, Backups, Photos, Alerts — with one emoji-tagged line per check: ✅
+healthy, ⚠️ degraded but below the alert threshold, ❌ a problem, ℹ️ informational, 🔄
+happening right now. The Photos section carries the photo upload's last-run outcome, not
+just in-run progress. `homelab-digest` emails this snapshot every Thursday with the subject
+`Weekly Report (<dd-mmm>)`, where the date is the snapshot's. Monitoring is never a
 greenboot check, so an alert can't roll the OS back.
 
 ### Drive health
@@ -1299,7 +1315,7 @@ has nothing else running around it.
 | Sunday 05:00 | `homelab-restic-check.timer`: restic check | Weekly |
 | Monday, about 01:00 | `fstrim` | Weekly, for the SSDs |
 | Thursday 04:00 (up to 10 minutes late) | `bootc-fetch-apply-updates.timer`: weekly upgrade | Reboots about 04:10 |
-| Thursday 19:00 | `homelab-digest.timer`: weekly status summary | Includes the upgrade result |
+| Thursday 19:00 | `homelab-digest.timer`: weekly status summary | Emails the latest health snapshot under "Weekly Report (dd-mmm)"; includes the upgrade result |
 
 **Why this order.** CI rebuilds the image on Wednesday at 17:00 UTC, which is Thursday 02:00
 KST, so the upgrade at 04:00 picks up the newest build. The dump and the router snapshots run first, so

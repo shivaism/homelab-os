@@ -1,11 +1,30 @@
 #!/bin/bash
-# Sends the weekly status summary, from the last homelab-health run.
+# Sends the weekly status summary, from the last homelab-health run. The subject
+# carries the snapshot's date, not the send date: the digest emails the latest
+# hourly snapshot, which can be up to an hour older than this run. "Homelab" is
+# already the sender's display name, so the subject does not repeat it.
 set -u
 
 status=/var/lib/homelab-health/status.txt
+subject="Weekly Report"
+body=""
 if [ -r "$status" ]; then
-    body="$(cat "$status")"
-else
-    body="No health data yet. Check that homelab-health.timer is running."
+    body="$(tail -n +2 "$status")"
+    # The first line is health's "Checked <date> <time> <zone>" stamp. The date
+    # must match that shape exactly, or the subject stays undated rather than
+    # carrying a mangled value; %b is locale-dependent, so the month abbreviation
+    # is rendered under a fixed locale.
+    d="$(head -n 1 "$status")"
+    d="${d#Checked }"
+    d="${d%% *}"
+    case "$d" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+            subject="Weekly Report ($(LC_ALL=C date -d "$d" +%d-%b))"
+            ;;
+        *)
+            subject="Weekly Report ($(LC_ALL=C date +%d-%b))"
+            ;;
+    esac
 fi
-exec /usr/libexec/homelab/homelab-notify default "Homelab weekly status" "$body"
+[ -n "$body" ] || body="No health data yet. Check that homelab-health.timer is running."
+exec /usr/libexec/homelab/homelab-notify default "$subject" "$body"
