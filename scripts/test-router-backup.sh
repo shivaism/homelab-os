@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks the snapshot pruning and the unreachable-device skip decision in router-backup.
+# Checks the snapshot pruning, the unreachable-device skip decision, and the firewall-table
+# check in router-backup.
 # Only the newest snapshots are kept, and the latest link and in-progress .tmp- folders are
 # left alone. Needs GNU find, so it runs on Linux.
 #
@@ -78,5 +79,16 @@ fi
 if unreachable ''; then
     fail "an empty ssh error was treated as unreachable"
 fi
+
+# The firewall-table check. Only the fw4 line matters: banIP's and CrowdSec's own
+# tables are irrelevant, and an empty list is the failure that matters most.
+if fw4_missing 'table inet fw4
+table inet banIP
+table ip crowdsec'; then
+    fail "a present fw4 table was called missing"
+fi
+fw4_missing 'table inet banIP
+table ip crowdsec' || fail "a missing fw4 table was not noticed"
+fw4_missing '' || fail "an empty table list was not noticed"
 
 echo "router-backup: PASS"

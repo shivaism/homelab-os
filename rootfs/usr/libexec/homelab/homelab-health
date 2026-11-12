@@ -187,9 +187,9 @@ check_cert() {
     fi
 }
 
-# Local endpoints from the probes file. One failed probe may be a blip, so a
-# service must fail three hourly runs in a row (about three hours) before the
-# urgent alert fires.
+# Endpoints from the probes file: the local services, and the external internet
+# canary. One failed probe may be a blip, so a service must fail three hourly runs
+# in a row (about three hours) before the urgent alert fires.
 check_probes() {
     local name url fails n
     while read -r name url _; do

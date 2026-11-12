@@ -356,7 +356,11 @@ packages the user chose. Snapshots go to `/var/lib/homelab/backups/routers/<alia
 the newest 7 are kept locally, and restic covers the rest. A device that is powered off — the
 access point while travelling, say — is skipped with a line in the journal rather than failing
 the night's run; a run where no device is reachable backs nothing up, and the staleness check
-alerts on it after 26 hours. The archives hold the settings,
+alerts on it after 26 hours. After collecting, the job also checks that each device's
+firewall table is actually loaded (`nft list tables` must list `inet fw4`) and alerts
+urgent when it is not: the config files can be correct while the running ruleset is
+empty — a firewall restart that died mid-load leaves no table, every traffic check then
+passes, and outbound from the network dies for lack of masquerade. The archives hold the settings,
 the keys and the Wi-Fi and VPN secrets, so they stay encrypted in the restic repository.
 The image rebuild script, which turns a snapshot into a flashable image, is not written yet.
 
@@ -909,6 +913,7 @@ notification levels.
 | SMART health check failed | urgent | `homelab-health`'s own check |
 | systemd unit failed | urgent | `homelab-health` (`systemctl --failed`) |
 | Service not responding for 3 hours | urgent | `homelab-health` probes |
+| Router firewall table not loaded | urgent | `router-backup`'s nightly check |
 | Boot failed greenboot checks | urgent | `/etc/greenboot/red.d`, reported on the next boot |
 | SMART warning, or a failure `smartd` noticed | high | `smartd`, which always sends at high |
 | Filesystem over 80% | high | `homelab-health` |
@@ -983,7 +988,10 @@ account.
 have the backup job run `backup-succeeded <name>` after it succeeds.
 
 **Adding a service probe:** add a `name URL` line to
-`/usr/share/homelab/health/probes`.
+`/usr/share/homelab/health/probes`. The file also carries the internet canary
+(`internet https://example.com`), which alerts urgent after three hours without
+outbound connectivity: failing together with the local services, the server has lost
+its network; failing alone, the loss is upstream of the server.
 
 The status summary is in `/var/lib/homelab-health/status.txt`. Monitoring is never a
 greenboot check, so an alert can't roll the OS back.
@@ -1269,7 +1277,7 @@ has nothing else running around it.
 | Daily, about 00:30 | `logrotate` | System default |
 | Daily | `podman-auto-update.timer`: container image auto-update | Global for every user manager; this is how new Caddy, Vaultwarden and Beszel images reach the server |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
-| Daily 01:45 | `homelab-router-backup.timer`: router and access point snapshots | Saves each device's `sysupgrade -b` archive; restic waits for it, so the snapshots are included that night (see [Backups](#backups)) |
+| Daily 01:45 | `homelab-router-backup.timer`: router and access point snapshots | Saves each device's `sysupgrade -b` archive; restic waits for it, so the snapshots are included that night; alerts if a device's firewall table is not loaded (see [Backups](#backups)) |
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
 | Daily 02:30 | `homelab-router-drift.timer`: router drift check | Alerts when a router's config diverges from the committed baseline (see [Router drift detection](#router-drift-detection)) |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |

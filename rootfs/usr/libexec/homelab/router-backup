@@ -5,6 +5,8 @@
 #   board.json        the board id, to pick the profile
 #   world             the packages the user chose, as apk records them
 #   installed.txt     every installed package, for reference
+# It also alerts when a device's firewall table is not loaded: the config files can be
+# correct while the running ruleset is empty, and only an explicit check sees that.
 # Snapshots go to /var/lib/homelab/backups/routers/<alias>/<stamp>, and restic backs them up.
 # It uses root's SSH config aliases, router and wifi, and the homelab-router key. Runs before
 # the restic backup. See the README, "Backups".
@@ -19,6 +21,7 @@ base=/var/lib/homelab/backups/routers
 stamp="$(date +%Y%m%d-%H%M)"
 keep=7
 failed=0
+notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 
 # ssh with no prompts, so a device that needs a password fails here, rather than waiting.
 # ConnectTimeout keeps an off-but-blackholing device from eating minutes of TCP retries
@@ -41,8 +44,14 @@ unreachable() {
     return 1
 }
 
+# True when the table list from nft lacks the firewall table. Anything else in the
+# output is irrelevant: banIP and CrowdSec keep their own tables.
+fw4_missing() {
+    case "$1" in *"table inet fw4"*) return 1 ;; *) return 0 ;; esac
+}
+
 backup_device() {
-    local alias="$1" dir="$base/$1" tmp
+    local alias="$1" dir="$base/$1" tmp tables
     mkdir -p "$dir" || return 1
     tmp="$(mktemp -d "$dir/.tmp-XXXXXX")" || return 1
     # Settings are copied out of the device's /tmp, which is cleaned up on the device either
@@ -64,6 +73,21 @@ backup_device() {
     remote "$alias" 'cat /etc/board.json' > "$tmp/board.json" || { rm -rf "$tmp"; return 1; }
     remote "$alias" 'cat /etc/apk/world' > "$tmp/world" || { rm -rf "$tmp"; return 1; }
     remote "$alias" 'apk list -I' > "$tmp/installed.txt" || { rm -rf "$tmp"; return 1; }
+    # Runtime state the backup cannot see: a correct config proves nothing about the
+    # ruleset actually loaded, and a firewall restart that dies mid-load — a dropped
+    # console session is enough — leaves no table at all. Every traffic check then
+    # passes, since nothing is filtered, and only outbound dying for lack of masquerade
+    # shows it. Alert urgent and keep the snapshot; a lost connection right after a
+    # working one is a flake, so it is said, not alerted.
+    if tables="$(remote "$alias" 'nft list tables')"; then
+        if fw4_missing "$tables"; then
+            "$notify" urgent "Router firewall: $alias" \
+                "no inet fw4 table on $alias: no firewall rules are loaded. Restart the firewall detached, so a dropped session cannot kill the load, and verify with nft list tables." \
+                || echo "could not send the missing-fw4 alert for $alias" >&2
+        fi
+    else
+        echo "$alias: could not read the nft tables, skipping the firewall check"
+    fi
     # A snapshot must be a readable archive and must name packages, or it's not kept.
     tar -tzf "$tmp/settings.tar.gz" >/dev/null || { rm -rf "$tmp"; return 1; }
     [ -s "$tmp/world" ] || { rm -rf "$tmp"; return 1; }
