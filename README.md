@@ -1533,8 +1533,9 @@ you run a command, and never copy them into this repo.
   Without it, replies to clients are lost. Clients connect to
   the VM, which forwards their traffic over a WireGuard tunnel to the router. The router's `vpn`
   interface is that tunnel. Clients keep their own source address, so the server's allow-list
-  sees the client subnet `<vpn-client-subnet>`. The router accepts only HTTPS to the server, DNS,
-  and Samba for the two phones, and the VM forwards only the same. Full-tunnel clients reach the
+  sees the client subnet `<vpn-client-subnet>`. The router accepts only DNS, web (the router's own
+  interface and the server's HTTPS), Samba for the two phones, and SSH to the server for the
+  laptop, and the VM forwards only that. Full-tunnel clients reach the
   internet through the VM, which NATs them out its public interface. The network-values file has the addresses.
   Adding or removing a VPN client is done on the VM; the steps are in the
   [oracle-vps](https://github.com/shivaism/oracle-vps) README.
