@@ -770,23 +770,29 @@ after that short (see The ledger below).
   never claims more than Google confirmed, and anything else falls back to the hash check: a
   lost ledger, a changed file or a restored backup costs one full walk, nothing more.
 - **The full walk and its probe.** A run ignores the ledger and re-checks the whole archive
-  when the full-walk stamp is missing — the first run, or
-  `/var/lib/gotohp/state/last-full-walk` removed by hand to force one — or when the stamp is
-  30 days old *and* a recent probe saw the account's hash check answer. The probe is part of
-  every incremental run: a couple of dozen ledger-confirmed files ride along with the feed,
-  and a skip among them proves the check can tell a still-present file from a lost one —
-  the only thing that makes re-offering the whole archive worth its cost. While the check
-  answers nothing (the known upstream breakage, which also turns a walk into a day or more
-  of re-offers), the probes come back as dedup'd uploads instead, no skip is seen, and a due
-  walk stays incremental; the marker it waits for is
-  `/var/lib/gotohp/state/last-probe-skip`, and the week the check works again the next due
-  walk runs on its own. The full-walk stamp marks a walk that covered the archive, not one
-  that lost no file — a file that failed and was never confirmed is simply absent from the
+  only when the full-walk stamp is missing — the first run, or
+  `/var/lib/gotohp/state/last-full-walk` removed by hand to force one. Nothing schedules a
+  walk, for a structural reason: the CLI offers files as fast as Google refuses them. The
+  account's hash check and its commits share a service whose 429 bodies document a
+  480-requests-a-minute-per-user quota, and a walk runs far above it for a day or more — the
+  first full walk did exactly that, collapsing from a 1.4% to a 78% failure rate as the
+  throttles tightened. A scheduled walk would be a day of refusals that say nothing the
+  ledger did not already know. A hand-forced walk still works — the re-offers dedup, the
+  ledger takes the survivors, the rest retry incrementally — but expect most files to 429
+  and the run to take a day. Instead, every incremental run feeds a probe: a couple of dozen
+  ledger-confirmed files ride along with the feed, at a rate low enough for the hash check
+  to actually answer. A skip among them is logged and marked in
+  `/var/lib/gotohp/state/last-probe-skip` — the signal that the account answers again — and
+  it also means a small ledger loss would now be caught by the check instead of a walk.
+  While the account is throttled, the probes come back as dedup'd uploads instead and no
+  skip is seen. The full-walk stamp marks a walk that covered the archive, not one that
+  lost no file — a file that failed and was never confirmed is simply absent from the
   ledger, so the next run, a short incremental one, feeds exactly the files that failed. A
   file the ledger already confirmed keeps its entry when a re-offer of it fails: the account
-  has the content, and a full walk is what re-checks that. One behavior change to know: a
-  photo deleted from the Mirror Account comes back at the next full walk — which, while the
-  hash check is silent, waits until the check works again.
+  has the content, and a forced walk is what re-checks that. One behavior change to know: a
+  photo deleted from the Mirror Account comes back only when a walk is forced by hand —
+  there is no automatic account-side check while the CLI cannot pace itself under Google's
+  quotas.
 - **Weekly report.** The Thursday email's mirror-job line carries the last finished run's
   outcome: how many files were uploaded (on quiet weeks that is the probe's couple of dozen
   re-offers, which dedup against the account), how many were skipped as already backed up
