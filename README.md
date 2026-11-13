@@ -40,7 +40,6 @@ The tree follows one rule: `/usr/libexec/homelab/` holds what systemd units run,
 | `restic-backup`, `vaultwarden-dump`, `router-backup` | The backup jobs, in `rootfs/usr/libexec/homelab/` (see [Backups](#backups)) |
 | `rootfs/usr/bin/cold-backup` | The manual cold backup to a USB drive, with its exclude list (see [Cold backup](#cold-backup)) |
 | `rootfs/usr/libexec/homelab/github-export` | Exports GitHub repos into `Documents/Projects/`, with its timer and exclude list (see [GitHub project export](#github-project-export)) |
-| `rootfs/usr/libexec/homelab/router-drift` | Checks the routers' live config against the committed baseline, and alerts on drift (see [Router drift detection](#router-drift-detection)) |
 | **Photos** | |
 | `rootfs/usr/bin/photos-ingest`, `photos-index` | The ingest and index commands (see [Photos](#photos)) |
 | `rootfs/usr/libexec/homelab/photos-review` | The review page's server, with its HTML and JavaScript in `rootfs/usr/share/homelab/photos-review/` |
@@ -294,8 +293,7 @@ these modes.
     ├── caddy.env
     ├── beszel-agent.env
     ├── github-export-exclude    # optional
-    ├── photos-review.env        # optional
-    └── routers/                 # the drift check's baselines, candidates and drift diffs
+    └── photos-review.env        # optional
 ```
 
 The files in `secrets/` are put there by the setup steps in this README. The
@@ -973,7 +971,6 @@ notification levels.
 | Certificate expires within 14 days, or can't be read | high | `homelab-health` |
 | Photos in `Scratch/Photos/Inbox/` over a week old | high | `homelab-health` |
 | GitHub export hasn't succeeded in 26 hours | high | `homelab-health` |
-| Router config diverges from the committed baseline | high | `router-drift`; a low notice says when it matches the baseline again |
 | Booted image changed (an upgrade) | default | `homelab-boot-report` |
 | Upgrade did not apply after a reboot | urgent | `homelab-upgrade-verify` |
 | Upgrade applied | default | `homelab-upgrade-verify` |
@@ -1336,7 +1333,6 @@ has nothing else running around it.
 | Daily 01:30 | `homelab-vaultwarden-dump.timer`: database dump | Consistent copy for restic |
 | Daily 01:45 | `homelab-router-backup.timer`: router and access point snapshots | Saves each device's `sysupgrade -b` archive; restic waits for it, so the snapshots are included that night; alerts if a device's firewall table is not loaded (see [Backups](#backups)) |
 | Daily 02:00 | `homelab-restic-backup.timer`: restic backup to Google Drive | Capped at 90 minutes, so it ends by 03:30 |
-| Daily 02:30 | `homelab-router-drift.timer`: router drift check | Alerts when a router's config diverges from the committed baseline (see [Router drift detection](#router-drift-detection)) |
 | Daily 03:40 | `github-export.timer`: GitHub repo export | Runs once the timer is enabled (see [GitHub project export](#github-project-export)) |
 | Tuesday 05:00 | `homelab-gotohp-update.timer`: gotohp-cli update check | Weekly. Installs a newer release if there is one, before the upload (see [Google Photos upload](#google-photos-upload-gotohp)) |
 | Tuesday 05:30 | `homelab-gotohp-upload.timer`: photo archive upload to Google Photos | Weekly. Skips until the credentials are added; no run-time limit, a stalled run is caught by the health check (see [Google Photos upload](#google-photos-upload-gotohp)) |
@@ -1702,39 +1698,6 @@ points where its own record says.
   Check `logread -e ddns` first when public access or the VPN stops working.
 - **Caddy needs no changes** when the IP changes. Its allow-list matches the
   client's address, not the server's public one.
-
-### Router drift detection
-
-The routers' configuration is committed, redacted, in the private
-[`network-topology`](https://github.com/shivaism/network-topology) repo, and a
-nightly check verifies that the devices still match it. `router-drift` runs
-nightly, after the router backup: it redacts secret-bearing options (keys,
-passphrases, passwords, tokens) out of the night's snapshot, compares the rest
-with the committed baseline, and alerts through `homelab-notify` when they
-diverge, with the diff saved at `/var/lib/homelab/config/routers/drift-<device>.diff`.
-When the devices match the baseline again, a low-priority notice says so.
-
-The baseline is the source of truth, so deliberate changes are made *in the
-repo*: after a deliberate change on a device, run `sudo /usr/libexec/homelab/router-drift
-init`, review the redacted candidates it writes under
-`/var/lib/homelab/config/routers/candidates/`, commit them to the repo,
-and the next night's check is quiet again. An undocumented change alerts every
-night until you either revert it or commit it.
-
-Secrets never leave the devices except into the restic-encrypted backups: the
-committed baseline holds `_redacted_` in their place, and `router-drift seed`
-refuses to push anything that still holds one. The first baseline is seeded
-once, from the server:
-
-```bash
-sudo /usr/libexec/homelab/router-drift init
-# review the candidates under /var/lib/homelab/config/routers/candidates/
-sudo systemd-run --wait --pipe -p LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred \
-  /usr/libexec/homelab/router-drift seed
-```
-
-`seed` makes the repo's first commit (an empty repository can't be written any
-other way from this network) and refuses to run again once the repo has commits.
 
 ### Checks
 

@@ -88,11 +88,6 @@ jobs:
         # Checks that router-backup keeps only the newest snapshots.
         run: scripts/test-router-backup.sh
 
-      - name: Router drift detection
-        # Checks the compare and redaction decisions in router-drift, with the
-        # devices, the baseline repo and the alerts stubbed out.
-        run: scripts/test-router-drift.sh
-
       - name: GitHub export removals
         # Checks that the export removes only the files it wrote and the repo has dropped, with
         # GitHub, git and the data disk stubbed out.

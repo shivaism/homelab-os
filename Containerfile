@@ -136,7 +136,6 @@ RUN systemctl enable \
         homelab-restic-backup.timer \
         homelab-restic-check.timer \
         homelab-router-backup.timer \
-        homelab-router-drift.timer \
         beszel-agent.service
 
 # Rootless containers need a range of subordinate user IDs. useradd normally sets
