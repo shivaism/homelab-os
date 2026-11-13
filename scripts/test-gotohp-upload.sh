@@ -10,7 +10,10 @@
 # stamp forces a full walk, that a long archive is split into several CLI calls with the
 # counts summed across them, that a file vanished from the archive is reported exactly once,
 # and that a full walk turns the CLI's skip count — minus the failures — into the
-# mirror-deletion count. The CLI, the clock, sleep and the notifications are stubbed.
+# mirror-deletion count, that a probe of confirmed files marks the hash check as answering
+# when it sees a skip, that a due full walk runs only while that marker is fresh, and that
+# without the marker a due full walk stays incremental. The CLI, the clock, sleep and the
+# notifications are stubbed.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -144,11 +147,15 @@ export GOTOHP_UPLOAD_STATUS="$work/state/upload-status.json"
 export GOTOHP_UPLOAD_NOTIFY="$work/bin/notify"
 export GOTOHP_UPLOAD_HEARTBEAT=1
 export STUB_REMOTE="$work/remote"
+# The scenarios below reason in whole files, so the probe rides disabled; the probe
+# scenarios at the end set their own count.
+export GOTOHP_UPLOAD_PROBE_COUNT=0
 
 status="$GOTOHP_UPLOAD_STATUS"
 live="$RUNTIME_DIRECTORY/upload-status.json"
 ledger="$work/state/upload-ledger"
 stamp="$work/state/last-full-walk"
+probe="$work/state/last-probe-skip"
 mirror="$work/state/mirror-deletions"
 
 ledger_lines() { tr '\0' '\n' <"$ledger" | wc -l | tr -d ' '; }
@@ -497,5 +504,66 @@ grep -q '"files_total":2,"archive_total":10,"confirmed":8,"archive_removed":0,"u
 if [ -e "$work/state/last-errors.log" ]; then
     fail "the clean retry left last-errors.log behind"
 fi
+
+# --- the probe: confirmed files ride along, and a skip marks the hash check as answering ---
+# Every incremental run re-offers a few ledger-confirmed files on top of the feed. The stub
+# models a working hash check: a file the account still has comes back skipped. A skip among
+# the probes writes the marker that a due full walk needs as its evidence, and the probes
+# are reclassified from confirmed to fed so the totals stay honest.
+export GOTOHP_UPLOAD_PROBE_COUNT=3
+export EXIT_CODE=0
+bash "$script" >"$work/out18" 2>&1
+grep -q "starting: 3 files to upload of 10" "$work/out18" \
+    || fail "the probe run did not feed the probe files"
+grep -q "(7 confirmed by the ledger)" "$work/out18" \
+    || fail "the probe run did not reclassify the probes out of the confirmed count"
+grep -q '"files_total":3,"archive_total":10,"confirmed":7,"archive_removed":0,"uploaded":"0","skipped":"3","failed":"0"' "$status" \
+    || fail "the probe run's final status is wrong"
+[ -e "$probe" ] || fail "the skipped probe did not mark the hash check as answering"
+[ "$(calls)" = 21 ] || fail "the probe run made $(calls) CLI calls in total, not 21"
+[ "$(ledger_lines)" = 10 ] || fail "the probe run changed the ledger's size ($(ledger_lines) records)"
+
+# --- a due full walk may proceed once the probe has seen the hash check answer ---
+# The stamp's content is backdated past full_walk_days, so the walk is due; the probe marker
+# from the run above is fresh. The walk then runs and refreshes the stamp.
+printf '%s\n' 1759383000 >"$stamp"
+bash "$script" >"$work/out19" 2>&1
+grep -q "(full walk" "$work/out19" \
+    || fail "a due full walk did not run despite the probe having seen a skip"
+grep -q "starting: 10 files to upload of 10" "$work/out19" \
+    || fail "the resumed full walk did not feed every file"
+[ "$(calls)" = 22 ] || fail "the resumed full walk made $(calls) CLI calls in total, not 22"
+[ "$(cat "$stamp")" = "$(printf 1762839000)" ] || fail "the resumed full walk did not refresh the stamp"
+
+# --- a probe that sees no skips leaves the marker to age out ---
+# The stub's account is emptied, so every probe comes back as an upload — what the broken
+# hash check really does. No skip, no marker; a run that feeds nothing but probes still
+# exercises the check every week.
+rm -f "$probe"
+: > "$STUB_REMOTE"
+bash "$script" >"$work/out20" 2>&1
+grep -q "starting: 3 files to upload of 10" "$work/out20" \
+    || fail "the probe run with a silent hash check did not feed the probe"
+grep -q '"files_total":3,"archive_total":10,"confirmed":7,"archive_removed":0,"uploaded":"3","skipped":"0","failed":"0"' "$status" \
+    || fail "the silent-check probe run's final status is wrong"
+if [ -e "$probe" ]; then
+    fail "a probe with no skips marked the hash check as answering"
+fi
+[ "$(calls)" = 23 ] || fail "the silent-check probe run made $(calls) CLI calls in total, not 23"
+
+# --- a due full walk without fresh probe evidence stays incremental ---
+# The stamp is backdated again, but no probe has seen a skip: re-offering the whole archive
+# while the hash check cannot answer would be days of work whose outcome says nothing new,
+# so the walk stays incremental until a probe proves the check answers.
+printf '%s\n' 1759383000 >"$stamp"
+bash "$script" >"$work/out21" 2>&1
+if grep -q "(full walk" "$work/out21"; then
+    fail "a due full walk ran without the probe having seen a skip"
+fi
+grep -q "starting: 3 files to upload of 10" "$work/out21" \
+    || fail "the due-but-unevidenced run did not stay incremental"
+[ "$(calls)" = 24 ] || fail "the held walk made $(calls) CLI calls in total, not 24"
+[ "$(cat "$stamp")" = "$(printf 1759383000)" ] || fail "the held-back run refreshed the stamp"
+[ "$(ledger_lines)" = 10 ] || fail "the held-back run changed the ledger's size ($(ledger_lines) records)"
 
 echo "PASS gotohp-upload"

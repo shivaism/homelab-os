@@ -770,21 +770,32 @@ after that short (see The ledger below).
   matches is not handed to the CLI at all, so a week with nothing new takes minutes instead
   of hours. A record is written only for a file the CLI reported success for, so the ledger
   never claims more than Google confirmed, and anything else falls back to the hash check: a
-  lost ledger, a changed file or a restored backup costs one full walk, nothing more. Once a
-  month the run ignores the ledger and re-checks the whole archive, and removing
-  `/var/lib/gotohp/state/last-full-walk` forces the same on the next run. The full-walk stamp
-  marks a walk that covered the archive, not one that lost no file — a file that failed and
-  was never confirmed is simply absent from the ledger, so the next run, a short incremental
-  one, feeds exactly the files that failed. A file the ledger already confirmed keeps its
-  entry when a re-offer of it fails: the account has the content, and the monthly walk is
-  what re-checks that. One behavior change to know: a photo deleted from the Mirror Account
-  used to come back with the next weekly run; now it comes back at the monthly full walk.
+  lost ledger, a changed file or a restored backup costs one full walk, nothing more.
+- **The full walk and its probe.** A run ignores the ledger and re-checks the whole archive
+  when the full-walk stamp is missing — the first run, or
+  `/var/lib/gotohp/state/last-full-walk` removed by hand to force one — or when the stamp is
+  30 days old *and* a recent probe saw the account's hash check answer. The probe is part of
+  every incremental run: a couple of dozen ledger-confirmed files ride along with the feed,
+  and a skip among them proves the check can tell a still-present file from a lost one —
+  the only thing that makes re-offering the whole archive worth its cost. While the check
+  answers nothing (the known upstream breakage, which also turns a walk into a day or more
+  of re-offers), the probes come back as dedup'd uploads instead, no skip is seen, and a due
+  walk stays incremental; the marker it waits for is
+  `/var/lib/gotohp/state/last-probe-skip`, and the week the check works again the next due
+  walk runs on its own. The full-walk stamp marks a walk that covered the archive, not one
+  that lost no file — a file that failed and was never confirmed is simply absent from the
+  ledger, so the next run, a short incremental one, feeds exactly the files that failed. A
+  file the ledger already confirmed keeps its entry when a re-offer of it fails: the account
+  has the content, and a full walk is what re-checks that. One behavior change to know: a
+  photo deleted from the Mirror Account comes back at the next full walk — which, while the
+  hash check is silent, waits until the check works again.
 - **Weekly report.** The Thursday email's mirror-job line carries the last finished run's
-  outcome: how many files were uploaded, how many were skipped as already backed up (out of
-  the archive total), how many vanished from the archive since the previous run — a data-loss
-  canary for the copy of record, expected to read zero every week — and, from the monthly
-  full walk, how many files the Mirror Account had lost and the run re-uploaded, with that
-  check's age. The full walk derives the mirror count from the CLI's skip count: a
+  outcome: how many files were uploaded (on quiet weeks that is the probe's couple of dozen
+  re-offers, which dedup against the account), how many were skipped as already backed up
+  (out of the archive total), how many vanished from the archive since the previous run — a
+  data-loss canary for the copy of record, expected to read zero every week — and, from the
+  last full walk, how many files the Mirror Account had lost and the run re-uploaded, with
+  that check's age. The full walk derives the mirror count from the CLI's skip count: a
   ledger-confirmed file comes back skipped when the account still holds it, re-uploaded
   when it doesn't, and failed when the attempt failed — failures are subtracted, so an
   upload that failed is not counted as a deletion. The count is only written when the walk
@@ -793,7 +804,7 @@ after that short (see The ledger below).
   indistinguishable from a loss, and reporting every re-offer as a deletion would mark the
   whole ledger gone; until then the last count simply ages. It is
   written to `/var/lib/gotohp/state/mirror-deletions` with its epoch,
-  so the count and its age survive the three incremental weeks between full walks.
+  so the count and its age survive the incremental weeks between full walks.
 - **Visibility.** The CLI is silent without a terminal, so the wrapper counts its per-file
   debug stream and reports for it: the journal gets a heartbeat every 5 minutes (progress,
   run time, how long since a file last completed, how many have failed so far, an ETA), and
