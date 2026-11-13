@@ -19,7 +19,7 @@ set -euo pipefail
 
 base=/var/lib/homelab/backups/routers
 stamp="$(date +%Y%m%d-%H%M)"
-keep=7
+keep=3
 failed=0
 notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 
