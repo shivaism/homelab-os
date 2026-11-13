@@ -16,9 +16,14 @@
 # more than Google confirmed: "skipped" means the account answered "already here", "uploaded"
 # means it accepted the file — either way the content is in the account. Everything else falls
 # back to the CLI's hash check, so a lost ledger, a changed file or a restored backup costs one
-# full walk, like every run before the ledger existed. Once a month, or whenever the
-# last-full-walk stamp is missing (remove it to force one), the run ignores the ledger entirely
-# and re-checks the whole archive against the account.
+# full walk, like every run before the ledger existed. Whenever the last-full-walk stamp is
+# missing (remove it to force one), or 30 days have passed and a recent probe saw the
+# account's hash check answer a skip, the run ignores the ledger entirely and re-checks the
+# whole archive against the account. The probe is a couple of dozen ledger-confirmed files
+# that ride along with each incremental run's feed: while the check answers nothing — the
+# known upstream breakage, which makes a walk a day or more of re-offers that say nothing
+# the ledger did not already know — no skip is seen, no marker is written, and a due walk
+# stays incremental until the check works again.
 #
 # Failure is per-file, not per-run. The CLI exits 1 when any file in a call failed, and the
 # failures are mostly transient — one batch lost 206 of its 15240 files to a burst of API
@@ -31,7 +36,7 @@
 #
 # The weekly report. The final status JSON carries the run's counts — uploaded, skipped, the
 # archive total, how many the ledger confirmed, and how many files vanished from the archive
-# — and a successful monthly full walk writes the account-side deletion count to the
+# — and a successful full walk writes the account-side deletion count to the
 # mirror-deletions file with its epoch. homelab-health turns both into the weekly status
 # email's mirror-job line; nothing here sends mail itself.
 #
@@ -60,6 +65,11 @@ heartbeat="${GOTOHP_UPLOAD_HEARTBEAT:-300}"
 # The byte budget for one CLI call's path arguments. The kernel caps a single exec's argument
 # list, so a full walk of tens of thousands of paths is split into calls under this budget.
 arg_bytes="${GOTOHP_UPLOAD_ARG_BYTES:-900000}"
+# How many ledger-confirmed files each incremental run re-offers as a probe. A skip among
+# them is the evidence that the account's hash check is answering — the evidence a due full
+# walk needs. While the check answers nothing (the known upstream breakage), every probe
+# comes back as a dedup'd upload instead, no skip is seen, and no full walk runs.
+probe_count="${GOTOHP_UPLOAD_PROBE_COUNT:-24}"
 
 config="$RUNTIME_DIRECTORY/gotohp.config"
 live_status="$RUNTIME_DIRECTORY/upload-status.json"
@@ -75,9 +85,14 @@ dropped_raw="$RUNTIME_DIRECTORY/dropped-paths"
 state_dir="${status_file%/*}"
 ledger="$state_dir/upload-ledger"
 full_stamp="$state_dir/last-full-walk"
+probe_stamp="$state_dir/last-probe-skip"
 mirror_file="$state_dir/mirror-deletions"
 last_errors="$state_dir/last-errors.log"
 full_walk_days=30
+# A probe skip counts as evidence for this long. The probe runs every weekly timer, so a
+# working check leaves a marker at most a week old when a due full walk asks; the extra day
+# is slack for timer drift.
+probe_fresh_days=8
 
 install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
 
@@ -162,13 +177,21 @@ read_ledger() {
 }
 
 # True when the run must ignore the ledger and feed every file to the CLI: the stamp is gone
-# (first run, or someone removed it to force a re-check) or older than full_walk_days. The
-# full walk is the backstop that bounds whatever a stale ledger could miss.
+# (first run, or someone removed it to force a re-check), or it is older than full_walk_days
+# and a recent probe saw the account's hash check answer a skip. The full walk is the
+# backstop that bounds whatever a stale ledger could miss — but re-offering the whole
+# archive only makes sense while the check can tell a still-present file from a lost one.
+# While it answers nothing, a walk is a day or more of re-offers whose outcome the ledger
+# cannot distinguish from the state it started with, so a due walk without fresh probe
+# evidence stays incremental, and next run's probe is the next chance to try.
 full_due() {
-    local last
+    local last probe
     last="$(cat "$full_stamp" 2>/dev/null || true)"
     case "$last" in ''|*[!0-9]*) return 0 ;; esac
-    [ $(( $(date +%s) - last )) -ge $(( full_walk_days * 86400 )) ]
+    [ $(( $(date +%s) - last )) -ge $(( full_walk_days * 86400 )) ] || return 1
+    probe="$(cat "$probe_stamp" 2>/dev/null || true)"
+    case "$probe" in ''|*[!0-9]*) return 1 ;; esac
+    [ $(( $(date +%s) - probe )) -le $(( probe_fresh_days * 86400 )) ]
 }
 
 confirmed=0
@@ -405,6 +428,23 @@ walk_archive
 if [ "${#todo[@]}" -gt 0 ]; then
     mapfile -d '' -t todo < <(printf '%s\0' "${todo[@]}" | sort -z)
 fi
+
+# The probe: on an incremental run, a few ledger-confirmed files ride along with the feed.
+# A skip among them means the account's hash check found the content — the evidence a due
+# full walk needs. They are reclassified from confirmed to fed so the totals stay honest,
+# and a probe that fails keeps its ledger entry like any re-offer of confirmed content.
+# A full walk feeds everything already, so it needs no probe of its own.
+if [ "$full" -eq 0 ] && [ "$probe_count" -gt 0 ]; then
+    probed=0
+    for p in "${!walked[@]}"; do
+        [ "$probed" -lt "$probe_count" ] || break
+        if [ "${ledger_state[$p]:-}" = "${walked[$p]}" ]; then
+            todo+=("$p")
+            confirmed=$(( confirmed - 1 ))
+            probed=$(( probed + 1 ))
+        fi
+    done
+fi
 fed=${#todo[@]}
 total_files=$(( fed + confirmed ))
 started="$(now)"
@@ -517,6 +557,13 @@ write_ledger
 # stamp was never written, every run stayed a full walk, and no progress accumulated.
 if [ "$full" -eq 1 ]; then
     date +%s > "$full_stamp"
+fi
+
+# A skip anywhere in this run means the account's hash check answered: that is the probe's
+# evidence, and the marker it writes is what lets the next full walk that comes due proceed.
+# A run that sees no skip leaves the marker to age out.
+if [ "$sum_skipped" -gt 0 ]; then
+    date +%s > "$probe_stamp"
 fi
 
 # The per-file failure lines, kept for diagnosis: the reasons with their counts go to the
