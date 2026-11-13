@@ -16,20 +16,25 @@
 # more than Google confirmed: "skipped" means the account answered "already here", "uploaded"
 # means it accepted the file — either way the content is in the account. Everything else falls
 # back to the CLI's hash check, so a lost ledger, a changed file or a restored backup costs one
-# full walk, like every run before the ledger existed. Whenever the last-full-walk stamp is
-# missing (remove it to force one), or 30 days have passed and a recent probe saw the
-# account's hash check answer a skip, the run ignores the ledger entirely and re-checks the
-# whole archive against the account. The probe is a couple of dozen ledger-confirmed files
-# that ride along with each incremental run's feed: while the check answers nothing — the
-# known upstream breakage, which makes a walk a day or more of re-offers that say nothing
-# the ledger did not already know — no skip is seen, no marker is written, and a due walk
-# stays incremental until the check works again.
+# full walk, like every run before the ledger existed. The walk runs only when the
+# last-full-walk stamp is missing — the first run, or a hand-removed stamp — because at the
+# pace the CLI offers files, Google refuses the traffic: the account's hash check and its
+# commits share a service whose 429 bodies document a 480-requests-a-minute-per-user quota,
+# a walk runs far above it for a day or more, and the refusals say nothing the ledger did
+# not already know. The probe keeps a low-rate eye on the check instead: a couple of dozen
+# ledger-confirmed files ride along with each incremental run's feed, and when one comes
+# back skipped, the check answered — the journal says so and a marker records when it last
+# happened. A hand-forced walk still works and still dedups, but expect it to cost a day
+# and lose most files to 429s; the ledger takes the survivors and the rest retry
+# incrementally.
 #
 # Failure is per-file, not per-run. The CLI exits 1 when any file in a call failed, and the
 # failures are mostly transient — one batch lost 206 of its 15240 files to a burst of API
 # errors, and every one of them uploaded fine when it was retried — so a failed batch does not
-# stop the remaining batches, and the last-full-walk stamp is written whenever the walk
-# covered the archive, failed files included. What keeps the book honest is that the ledger
+# stop the remaining batches. The last-full-walk stamp is written when the walk starts
+# offering files, not when it finishes, so an interrupted walk has still had its attempt and
+# a timer run never starts a walk on its own; forcing another one means removing the stamp
+# again. What keeps the book honest is that the ledger
 # only holds confirmations: a file that failed is absent from it, so the next run — a short
 # incremental one — feeds exactly the files that failed, and they get their retry without
 # another full walk. The run still exits nonzero and alerts when files failed.
@@ -65,10 +70,11 @@ heartbeat="${GOTOHP_UPLOAD_HEARTBEAT:-300}"
 # The byte budget for one CLI call's path arguments. The kernel caps a single exec's argument
 # list, so a full walk of tens of thousands of paths is split into calls under this budget.
 arg_bytes="${GOTOHP_UPLOAD_ARG_BYTES:-900000}"
-# How many ledger-confirmed files each incremental run re-offers as a probe. A skip among
-# them is the evidence that the account's hash check is answering — the evidence a due full
-# walk needs. While the check answers nothing (the known upstream breakage), every probe
-# comes back as a dedup'd upload instead, no skip is seen, and no full walk runs.
+# How many ledger-confirmed files each incremental run re-offers as a probe. At this rate
+# the account's hash check can actually answer; at walk pace its quota — the 429 bodies
+# document it at 480 requests a minute per user — refuses everything, which is why no walk
+# ever sees a skip. A skip among the probes is logged and marked; it is a signal, not a
+# trigger for anything.
 probe_count="${GOTOHP_UPLOAD_PROBE_COUNT:-24}"
 
 config="$RUNTIME_DIRECTORY/gotohp.config"
@@ -88,11 +94,6 @@ full_stamp="$state_dir/last-full-walk"
 probe_stamp="$state_dir/last-probe-skip"
 mirror_file="$state_dir/mirror-deletions"
 last_errors="$state_dir/last-errors.log"
-full_walk_days=30
-# A probe skip counts as evidence for this long. The probe runs every weekly timer, so a
-# working check leaves a marker at most a week old when a due full walk asks; the extra day
-# is slack for timer drift.
-probe_fresh_days=8
 
 install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
 
@@ -176,22 +177,19 @@ read_ledger() {
     done < "$ledger"
 }
 
-# True when the run must ignore the ledger and feed every file to the CLI: the stamp is gone
-# (first run, or someone removed it to force a re-check), or it is older than full_walk_days
-# and a recent probe saw the account's hash check answer a skip. The full walk is the
-# backstop that bounds whatever a stale ledger could miss — but re-offering the whole
-# archive only makes sense while the check can tell a still-present file from a lost one.
-# While it answers nothing, a walk is a day or more of re-offers whose outcome the ledger
-# cannot distinguish from the state it started with, so a due walk without fresh probe
-# evidence stays incremental, and next run's probe is the next chance to try.
+# True when the run must ignore the ledger and feed every file to the CLI: only when the
+# stamp is gone — the first run, or someone removed it to force a re-check. Nothing
+# schedules a walk: at the pace the CLI offers files, Google refuses the traffic (the 429
+# bodies document a 480-requests-a-minute-per-user quota on the service behind both the
+# hash check and the commits), so an automatic walk would be a day or more of refusals
+# whose outcome says nothing the ledger did not already know. A hand-removed stamp is a
+# deliberate choice to pay that; the walk still dedups, the ledger takes the survivors, and
+# the rest retry incrementally.
 full_due() {
-    local last probe
+    local last
     last="$(cat "$full_stamp" 2>/dev/null || true)"
     case "$last" in ''|*[!0-9]*) return 0 ;; esac
-    [ $(( $(date +%s) - last )) -ge $(( full_walk_days * 86400 )) ] || return 1
-    probe="$(cat "$probe_stamp" 2>/dev/null || true)"
-    case "$probe" in ''|*[!0-9]*) return 1 ;; esac
-    [ $(( $(date +%s) - probe )) -le $(( probe_fresh_days * 86400 )) ]
+    return 1
 }
 
 confirmed=0
@@ -422,6 +420,16 @@ if ! find "$source_dir" -type f -printf '%s\t%T@\t%p\0' > "$walk_raw"; then
         "could not walk $source_dir. See: journalctl -u homelab-gotohp-upload" || true
     exit 1
 fi
+# The walk stamp goes down here — once the walk can offer files, before the first one does —
+# and is never re-written at the end. A walk interrupted partway has still had its attempt,
+# so the next timer run must not walk again on its own; forcing another walk means removing
+# the stamp again. The stamp is not gated on the outcome: per-file failures are transient,
+# the ledger takes the survivors, and requiring a loss-free walk to stamp is what wedged the
+# job originally. A failed find leaves the stamp unwritten on purpose — the walk then retries
+# next run, and it fails before anything is offered, so the retry is free.
+if [ "$full" -eq 1 ]; then
+    date +%s > "$full_stamp"
+fi
 walk_archive
 
 # A stable order makes the batches reproducible: the same files land in the same CLI calls.
@@ -430,10 +438,13 @@ if [ "${#todo[@]}" -gt 0 ]; then
 fi
 
 # The probe: on an incremental run, a few ledger-confirmed files ride along with the feed.
-# A skip among them means the account's hash check found the content — the evidence a due
-# full walk needs. They are reclassified from confirmed to fed so the totals stay honest,
-# and a probe that fails keeps its ledger entry like any re-offer of confirmed content.
-# A full walk feeds everything already, so it needs no probe of its own.
+# At probe pace the account's hash check can answer; at walk pace its quota refuses
+# everything. A skip among the probes therefore means the check is answering again — the
+# journal says so and the marker records it — and it also means a small ledger loss would
+# now be caught by the check instead of a walk. They are reclassified from confirmed to fed
+# so the totals stay honest, and a probe that fails keeps its ledger entry like any
+# re-offer of confirmed content. A full walk feeds everything already, so it needs no probe
+# of its own.
 if [ "$full" -eq 0 ] && [ "$probe_count" -gt 0 ]; then
     probed=0
     for p in "${!walked[@]}"; do
@@ -550,20 +561,12 @@ mv -f "$status_file.tmp" "$status_file"
 
 write_ledger
 
-# The stamp marks a walk that covered the whole archive, not a run that lost no file: the
-# per-file failures are transient, and the ledger — which only ever holds confirmations —
-# is what makes the next run pick the failed files up. Requiring a loss-free walk here is
-# what wedged the job: with a low per-file failure rate, some batch always fails, so the
-# stamp was never written, every run stayed a full walk, and no progress accumulated.
-if [ "$full" -eq 1 ]; then
-    date +%s > "$full_stamp"
-fi
-
-# A skip anywhere in this run means the account's hash check answered: that is the probe's
-# evidence, and the marker it writes is what lets the next full walk that comes due proceed.
-# A run that sees no skip leaves the marker to age out.
+# A skip anywhere in this run means the account's hash check answered — normally the
+# probe's doing, since walk pace exceeds the check's quota. The marker records when the
+# check was last seen answering, and the journal line makes the recovery visible.
 if [ "$sum_skipped" -gt 0 ]; then
     date +%s > "$probe_stamp"
+    echo "gotohp-upload: $sum_skipped file(s) skipped: the account hash check answered"
 fi
 
 # The per-file failure lines, kept for diagnosis: the reasons with their counts go to the
