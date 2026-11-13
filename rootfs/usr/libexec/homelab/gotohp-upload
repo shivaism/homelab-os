@@ -31,8 +31,10 @@
 # Failure is per-file, not per-run. The CLI exits 1 when any file in a call failed, and the
 # failures are mostly transient — one batch lost 206 of its 15240 files to a burst of API
 # errors, and every one of them uploaded fine when it was retried — so a failed batch does not
-# stop the remaining batches, and the last-full-walk stamp is written whenever the walk
-# covered the archive, failed files included. What keeps the book honest is that the ledger
+# stop the remaining batches. The last-full-walk stamp is written when the walk starts
+# offering files, not when it finishes, so an interrupted walk has still had its attempt and
+# a timer run never starts a walk on its own; forcing another one means removing the stamp
+# again. What keeps the book honest is that the ledger
 # only holds confirmations: a file that failed is absent from it, so the next run — a short
 # incremental one — feeds exactly the files that failed, and they get their retry without
 # another full walk. The run still exits nonzero and alerts when files failed.
@@ -418,6 +420,16 @@ if ! find "$source_dir" -type f -printf '%s\t%T@\t%p\0' > "$walk_raw"; then
         "could not walk $source_dir. See: journalctl -u homelab-gotohp-upload" || true
     exit 1
 fi
+# The walk stamp goes down here — once the walk can offer files, before the first one does —
+# and is never re-written at the end. A walk interrupted partway has still had its attempt,
+# so the next timer run must not walk again on its own; forcing another walk means removing
+# the stamp again. The stamp is not gated on the outcome: per-file failures are transient,
+# the ledger takes the survivors, and requiring a loss-free walk to stamp is what wedged the
+# job originally. A failed find leaves the stamp unwritten on purpose — the walk then retries
+# next run, and it fails before anything is offered, so the retry is free.
+if [ "$full" -eq 1 ]; then
+    date +%s > "$full_stamp"
+fi
 walk_archive
 
 # A stable order makes the batches reproducible: the same files land in the same CLI calls.
@@ -548,15 +560,6 @@ printf '{"state":"done","ok":%s,"started":"%s","finished":"%s","files_total":%s,
 mv -f "$status_file.tmp" "$status_file"
 
 write_ledger
-
-# The stamp marks a walk that covered the whole archive, not a run that lost no file: the
-# per-file failures are transient, and the ledger — which only ever holds confirmations —
-# is what makes the next run pick the failed files up. Requiring a loss-free walk here is
-# what wedged the job: with a low per-file failure rate, some batch always fails, so the
-# stamp was never written, every run stayed a full walk, and no progress accumulated.
-if [ "$full" -eq 1 ]; then
-    date +%s > "$full_stamp"
-fi
 
 # A skip anywhere in this run means the account's hash check answered — normally the
 # probe's doing, since walk pace exceeds the check's quota. The marker records when the

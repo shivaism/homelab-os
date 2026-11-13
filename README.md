@@ -785,9 +785,12 @@ after that short (see The ledger below).
   `/var/lib/gotohp/state/last-probe-skip` — the signal that the account answers again — and
   it also means a small ledger loss would now be caught by the check instead of a walk.
   While the account is throttled, the probes come back as dedup'd uploads instead and no
-  skip is seen. The full-walk stamp marks a walk that covered the archive, not one that
-  lost no file — a file that failed and was never confirmed is simply absent from the
-  ledger, so the next run, a short incremental one, feeds exactly the files that failed. A
+  skip is seen. The full-walk stamp is written when the walk starts offering files, not
+  when it finishes: an interrupted walk has still had its attempt, so a timer run never
+  walks again on its own, and forcing another one means removing the stamp again. The
+  stamp is not gated on the walk's outcome — per-file failures are transient, and a file
+  that failed and was never confirmed is simply absent from the ledger, so the next run,
+  a short incremental one, feeds exactly the files that failed. A
   file the ledger already confirmed keeps its entry when a re-offer of it fails: the account
   has the content, and a forced walk is what re-checks that. One behavior change to know: a
   photo deleted from the Mirror Account comes back only when a walk is forced by hand —

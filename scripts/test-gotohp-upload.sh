@@ -6,8 +6,9 @@
 # confirmed files are ledgered and then not fed to the CLI again, that a changed or failed
 # file is re-fed, that a failed batch does not stop the remaining batches, that a failed
 # file the ledger already confirmed keeps its entry while a never-confirmed one is retried
-# by the next run, that a full walk writes the stamp even when files failed, that a removed
-# stamp forces a full walk, that a long archive is split into several CLI calls with the
+# by the next run, that a full walk writes the stamp when it starts offering files so even
+# an interrupted walk leaves it behind, that a removed stamp forces a full walk, that a
+# long archive is split into several CLI calls with the
 # counts summed across them, that a file vanished from the archive is reported exactly once,
 # and that a full walk turns the CLI's skip count — minus the failures — into the
 # mirror-deletion count, that a probe of confirmed files logs and marks a skip — the hash
@@ -179,6 +180,10 @@ for _ in $(seq 1 100); do
 done
 grep -q '"files_done":5' "$status" || fail "the heartbeat did not mirror the counted files to the status file"
 grep -q '"state":"running"' "$live" || fail "the live status is not running during the run"
+# The first CLI call is still in flight (the stub waits for $RELEASE), so the end-of-run code
+# has not run: a stamp existing now can only have been written when the walk started, which
+# is what keeps an interrupted walk from letting the next timer run walk again.
+[ -e "$stamp" ] || fail "the full-walk stamp was not written before the first file was offered"
 grep -q 'gotohp-upload:' "$work/out" || fail "no heartbeat reached the journal"
 touch "$RELEASE"
 wait "$wpid" || { cat "$work/out"; fail "the upload run failed"; }
