@@ -13,7 +13,9 @@
 # and that a full walk turns the CLI's skip count — minus the failures — into the
 # mirror-deletion count, that a probe of confirmed files logs and marks a skip — the hash
 # check answering at probe pace — and triggers nothing, and that a probe with no skips
-# writes no marker. The CLI, the clock, sleep and the notifications are stubbed.
+# writes no marker, and that a run stops feeding cleanly when its run cap fires, keeping
+# what it confirmed, and that the probes lead the feed so a capped run still probes. The
+# CLI, the clock, sleep and the notifications are stubbed.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,9 +43,10 @@ for i in 1 2 3 4 5; do printf 'photo %d\n' "$i" >"$work/photos/2026/01/p$i.jpg";
 # is quoted, the way slog quotes a value that needs it; other paths stay unquoted. It
 # records how many paths each call carried, holds until $RELEASE appears so a heartbeat can
 # happen while it runs, and can delete a file mid-run to exercise the vanished-path handling
-# in a later batch. An unset $SUMMARY means the summary is computed from the call; an empty
-# one means no summary at all, like a run killed before it could print one; a set one is
-# handed through verbatim.
+# in a later batch. With $STUB_RELEASE_MID set it also holds before its second result line,
+# so a run-length-cap test can kill it mid-call at a deterministic point. An unset $SUMMARY
+# means the summary is computed from the call; an empty one means no summary at all, like a
+# run killed before it could print one; a set one is handed through verbatim.
 cat >"$work/bin/gotohp-cli" <<'EOF'
 #!/usr/bin/env bash
 collect=0; skip=0
@@ -61,6 +64,11 @@ echo "${#paths[@]} paths" >>"$ARGS_LOG"
 succeeded=0; skipped=0; failed=0
 for i in "${!paths[@]}"; do
     p="${paths[$i]}"
+    if [ -n "${STUB_RELEASE_MID:-}" ] && [ "$i" -eq 1 ]; then
+        while [ ! -e "$RELEASE" ]; do
+            sleep 1
+        done
+    fi
     case "$p" in *" "*) pq="\"$p\"" ;; *) pq="$p" ;; esac
     if [ -n "${FAIL_PATHS:-}" ] && grep -qxF "$p" "$FAIL_PATHS"; then
         printf 'time=2026-11-11T05:30:00+09:00 level=ERROR msg="upload error" path=%s error="stub failure"\n' "$pq" >&2
@@ -548,5 +556,101 @@ if grep -q "hash check answered" "$work/out20"; then
     fail "a probe with no skips logged that the hash check answered"
 fi
 [ "$(calls)" = 22 ] || fail "the silent-check probe run made $(calls) CLI calls in total, not 22"
+
+# --- the run cap: a run stops feeding mid-call and ends cleanly ---
+# The clock is frozen everywhere else, so these two scenarios swap in a date stub whose
+# epoch advances ten minutes per +%s call: the 25-minute cap then fires within a couple of
+# one-second ticks. Each scenario resets the counter first, so the fire point stays
+# deterministic. The stub holds before its second result line ($STUB_RELEASE_MID), so
+# exactly one file's result exists when the cap kills the call — the ledger must hold that
+# one and not the rest, the run must exit 0, and the summary counts must read unknown,
+# because a killed call never prints one. A watchdog releases the stub if the cap fails to
+# fire, so a regression fails the assertions instead of hanging the suite.
+cat >"$work/bin/date" <<'EOF'
+#!/bin/bash
+case "${1:-}" in
+    +%Y-*) echo '2026-11-11T05:30:00' ;;
+    +%s) n="$(cat "$CAP_TICKS" 2>/dev/null)"; n="${n:-0}"
+         printf '%s\n' $(( 1762839000 + n * 600 ))
+         echo $(( n + 1 )) >"$CAP_TICKS" ;;
+    -d) case "$2" in
+            @*) echo 12:34 ;;
+            *) echo 1762839000 ;;
+        esac ;;
+    *) exec /bin/date "$@" ;;
+esac
+EOF
+export CAP_TICKS="$work/cap-ticks"
+
+printf 'photo 11\n' >"$work/photos/2026/01/p11.jpg"
+printf 'photo 12\n' >"$work/photos/2026/01/p12.jpg"
+export GOTOHP_UPLOAD_PROBE_COUNT=0
+export STUB_RELEASE_MID=1
+rm -f "$RELEASE" "$CAP_TICKS"
+bash "$script" >"$work/out21" 2>&1 &
+wpid=$!
+( /bin/sleep 20 && touch "$RELEASE" ) &
+wdog=$!
+for _ in $(seq 1 100); do
+    grep -q '"files_done":1' "$live" 2>/dev/null && break
+    /bin/sleep 0.1
+done
+grep -q '"files_done":1' "$live" || fail "the capped run's first file was not counted"
+wait "$wpid" || { cat "$work/out21"; fail "the capped run exited nonzero"; }
+kill "$wdog" 2>/dev/null || true
+grep -q "run cap of 25 minute" "$work/out21" \
+    || fail "the cap firing is missing from the journal"
+grep -q "capped: offered 1 of 2 files" "$work/out21" \
+    || fail "the capped summary is missing from the journal"
+grep -q "stopped by the run cap" "$work/notify.log" \
+    || fail "the capped run was not notified"
+grep -q '"files_total":2,"archive_total":12,"confirmed":10,"archive_removed":0,"uploaded":"unknown","skipped":"unknown","failed":"unknown"' "$status" \
+    || fail "the capped run's final status does not read unknown where the summary is missing"
+[ "$(ledger_lines)" = 11 ] || fail "the capped run left $(ledger_lines) ledger records, not 11"
+tr '\0' '\n' <"$ledger" | grep -q '/photos/2026/01/p11.jpg' \
+    || fail "the capped run did not ledger the file it confirmed"
+if tr '\0' '\n' <"$ledger" | grep -q '/photos/2026/01/p12.jpg'; then
+    fail "the capped run ledgered a file whose result never arrived"
+fi
+[ "$(calls)" = 23 ] || fail "the capped run made $(calls) CLI calls in total, not 23"
+
+# --- the probes lead the feed, so a capped run still probes ---
+# The ledger's files go into the stub's account, so every probe comes back skipped, and the
+# cap fires before the second file is offered. The one result the run sees must then be a
+# probe's — which is only possible if the probes are offered first: with them appended to
+# the tail, the first offered file would be p12, an upload, and it would join both the
+# pretend account and the ledger.
+export GOTOHP_UPLOAD_PROBE_COUNT=3
+tr '\0' '\n' <"$ledger" | awk 'NR % 3 == 0' | while IFS= read -r f; do
+    grep -qxF "$f" "$STUB_REMOTE" || printf '%s\n' "$f" >>"$STUB_REMOTE"
+done
+printf 'photo 13\n' >"$work/photos/2026/01/p13.jpg"
+rm -f "$RELEASE" "$CAP_TICKS"
+bash "$script" >"$work/out22" 2>&1 &
+wpid=$!
+( /bin/sleep 20 && touch "$RELEASE" ) &
+wdog=$!
+for _ in $(seq 1 100); do
+    grep -q '"files_done":1' "$live" 2>/dev/null && break
+    /bin/sleep 0.1
+done
+grep -q '"files_done":1' "$live" || fail "the capped probe run's first file was not counted"
+wait "$wpid" || { cat "$work/out22"; fail "the capped probe run exited nonzero"; }
+kill "$wdog" 2>/dev/null || true
+grep -q "run cap of 25 minute" "$work/out22" \
+    || fail "the probe run's cap firing is missing from the journal"
+grep -q "starting: 5 files to upload of 13" "$work/out22" \
+    || fail "the probe run's feed did not lead with the probes and the two new files"
+[ "$(ledger_lines)" = 11 ] || fail "the capped probe run changed the ledger's size ($(ledger_lines) records)"
+if tr '\0' '\n' <"$ledger" | grep -qE '/photos/2026/01/p1[23].jpg'; then
+    fail "the capped probe run ledgered a file offered after the probe"
+fi
+if grep -qxF "$work/photos/2026/01/p12.jpg" "$STUB_REMOTE"; then
+    fail "the capped probe run's first offered file was not a probe"
+fi
+grep -q '"files_total":5,"archive_total":13,"confirmed":8,"archive_removed":0,"uploaded":"unknown","skipped":"unknown","failed":"unknown"' "$status" \
+    || fail "the capped probe run's final status is wrong"
+[ "$(calls)" = 24 ] || fail "the capped probe run made $(calls) CLI calls in total, not 24"
+unset STUB_RELEASE_MID
 
 echo "PASS gotohp-upload"
