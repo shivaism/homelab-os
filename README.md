@@ -208,7 +208,13 @@ bisync. The sync runs as the `docs-sync` user and has three parts:
   raises the guard for its own removals (see
   [GitHub project export](#github-project-export)). A lock file left by a run that
   was killed is cleared by the next run, once the process that took it is gone; a
-  lock held by a live process is never removed.
+  lock held by a live process is never removed. Any failure past the start of
+  listing — a transient Drive error, a killed run, the delete guard — leaves bisync
+  wedged, demanding a resync from every later run. The sync recovers itself: the run
+  that finds the wedge follows its failed attempt with a resync on its own. The one
+  exception is the `--max-delete` safety abort, whose deletions are exactly what the
+  guard is holding back: it leaves a marker, and the wedge stays for a human to
+  decide on until an explicit `drive-sync resync` succeeds.
 
 Google Docs, Sheets and Slides are exported to `docx`, `xlsx` and `pptx`. Edited Office files
 stay Office files; they aren't converted back into Google Docs. Symlinks are stored in Drive as small text files with a `.rclonelink` extension, and turned back into symlinks on the server. If a file changes on both
