@@ -784,10 +784,12 @@ after that short (see The ledger below).
   first full walk did exactly that, collapsing from a 1.4% to a 78% failure rate as the
   throttles tightened. A scheduled walk would be a day of refusals that say nothing the
   ledger did not already know. A hand-forced walk still works — the re-offers dedup, the
-  ledger takes the survivors, the rest retry incrementally — but expect most files to 429
-  and the run to take a day. Instead, every incremental run feeds a probe: a couple of dozen
-  ledger-confirmed files ride along with the feed, at a rate low enough for the hash check
-  to actually answer. A skip among them is logged and marked in
+  ledger takes the survivors, the rest retry incrementally — but it runs under the same run
+  cap as every run (below), so a forced walk offers a 25-minute sample of the archive, not
+  the whole thing; set `GOTOHP_UPLOAD_RUN_CAP_MINUTES=0` in a drop-in for the unit to truly
+  walk everything. Instead, every incremental run feeds a probe: a couple of dozen
+  ledger-confirmed files ride at the front of the feed, at a rate low enough for the hash
+  check to actually answer. A skip among them is logged and marked in
   `/var/lib/gotohp/state/last-probe-skip` — the signal that the account answers again — and
   it also means a small ledger loss would now be caught by the check instead of a walk.
   While the account is throttled, the probes come back as dedup'd uploads instead and no
@@ -802,6 +804,16 @@ after that short (see The ledger below).
   photo deleted from the Mirror Account comes back only when a walk is forced by hand —
   there is no automatic account-side check while the CLI cannot pace itself under Google's
   quotas.
+- **The run cap.** Google lets a sustained feed run for roughly its first half-hour and then
+  refuses everything: the clean phase has lasted 31 minutes at ~490 files a minute and 40
+  minutes at ~45, so its length is stable while its rate is not. Every run therefore stops
+  feeding after 25 minutes (`GOTOHP_UPLOAD_RUN_CAP_MINUTES`, 0 disables) and ends
+  successfully: the ledger keeps what was confirmed, and the rest waits for the next run. A
+  large backlog drains over several runs — start the unit by hand on the days between the
+  weekly runs until the residue is gone. A capped run's uploaded, skipped and failed counts
+  read "unknown", because a stopped CLI call never prints its summary; the offered count and
+  the per-file error log stay exact. The probe rides at the front of the feed, so a capped
+  run still asks the account's hash check its couple of dozen questions.
 - **Weekly report.** The Thursday email's mirror-job line carries the last finished run's
   outcome: how many files were uploaded (on quiet weeks that is the probe's couple of dozen
   re-offers, which dedup against the account), how many were skipped as already backed up

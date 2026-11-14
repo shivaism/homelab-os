@@ -37,7 +37,16 @@
 # again. What keeps the book honest is that the ledger
 # only holds confirmations: a file that failed is absent from it, so the next run — a short
 # incremental one — feeds exactly the files that failed, and they get their retry without
-# another full walk. The run still exits nonzero and alerts when files failed.
+# another full walk.
+#
+# One thing the run does stop itself for: Google lets a sustained feed run for roughly its
+# first half-hour and then refuses everything — the clean phase has lasted 31 minutes at
+# ~490 files a minute and 40 minutes at ~45, so its length is stable while its rate is not.
+# The run therefore caps its own feeding at 25 minutes (GOTOHP_UPLOAD_RUN_CAP_MINUTES) and
+# ends cleanly: the ledger keeps what was confirmed, the rest waits for the next run, and
+# every run stays inside the account's clean phase instead of feeding the refusal regime.
+# 0 disables the cap, which is what a true full walk needs. The run still exits nonzero and
+# alerts when files failed.
 #
 # The weekly report. The final status JSON carries the run's counts — uploaded, skipped, the
 # archive total, how many the ledger confirmed, and how many files vanished from the archive
@@ -59,8 +68,9 @@
 #
 # Test overrides (see scripts/test-gotohp-upload.sh): GOTOHP_UPLOAD_BIN, GOTOHP_UPLOAD_SOURCE,
 # GOTOHP_UPLOAD_STATUS and GOTOHP_UPLOAD_NOTIFY replace the fixed paths, GOTOHP_UPLOAD_HEARTBEAT
-# shortens the heartbeat interval, and GOTOHP_UPLOAD_ARG_BYTES shrinks the per-call argument
-# budget so one run exercises several CLI invocations.
+# shortens the heartbeat interval, GOTOHP_UPLOAD_ARG_BYTES shrinks the per-call argument
+# budget so one run exercises several CLI invocations, and GOTOHP_UPLOAD_RUN_CAP_MINUTES
+# changes or disables the run cap.
 set -uo pipefail
 
 source_dir="${GOTOHP_UPLOAD_SOURCE:-/var/srv/data/Photos}"
@@ -76,6 +86,14 @@ arg_bytes="${GOTOHP_UPLOAD_ARG_BYTES:-900000}"
 # ever sees a skip. A skip among the probes is logged and marked; it is a signal, not a
 # trigger for anything.
 probe_count="${GOTOHP_UPLOAD_PROBE_COUNT:-24}"
+
+# Google lets a sustained feed run for roughly its first half-hour and then refuses
+# everything: the clean phase has lasted 31 minutes at ~490 files a minute and 40 minutes
+# at ~45, so its length is stable while its rate is not. A run therefore stops feeding
+# after this many minutes and ends cleanly — the ledger keeps what was confirmed, and the
+# rest waits for the next run. 0 disables the cap, which is what a true full walk needs.
+cap_min="${GOTOHP_UPLOAD_RUN_CAP_MINUTES:-25}"
+case "$cap_min" in ''|*[!0-9]*) cap_min=0 ;; esac
 
 config="$RUNTIME_DIRECTORY/gotohp.config"
 live_status="$RUNTIME_DIRECTORY/upload-status.json"
@@ -289,6 +307,16 @@ add_summary() {
     if [ -n "$f" ]; then sum_failed=$(( sum_failed + f )); else have_failed=0; fi
 }
 
+# Marks the run capped and says so. Feeding stops in one of two places: the heartbeat loop
+# kills the call in flight, or the batch loop breaks before starting the next one. Killing
+# a call loses only the results that had not arrived — those files were never confirmed, so
+# the next run offers them again. A capped run is a clean outcome, not a failure: its whole
+# point is to end inside the account's clean phase.
+cap_fire() {
+    capped=1
+    echo "gotohp-upload: run cap of $cap_min minute(s) reached — stopping the feed; the rest retries next run"
+}
+
 # Runs one CLI call over a batch of paths: drops paths that vanished since the walk, starts
 # the CLI with its stderr reader, heartbeats until it exits, waits for the reader to drain,
 # and adds the batch's summary counts to the run's totals. Returns the CLI's exit code.
@@ -322,6 +350,11 @@ run_batch() {
     while kill -0 "$cli_pid" 2>/dev/null; do
         sleep "$tick"
         kill -0 "$cli_pid" 2>/dev/null || break
+        if [ "$cap_deadline" -gt 0 ] && [ "$(date +%s)" -ge "$cap_deadline" ]; then
+            cap_fire
+            kill "$cli_pid" 2>/dev/null || true
+            break
+        fi
         ticks=$(( ticks + 1 ))
         [ $(( ticks % beats )) -eq 0 ] || continue
         echo "gotohp-upload: $(progress_line)"
@@ -329,6 +362,13 @@ run_batch() {
     done
     wait "$cli_pid"
     rc=$?
+    if [ "$capped" -eq 1 ]; then
+        # The kill makes the exit code a side effect of the cap, not of the CLI's work. A
+        # capped call also leaves no summary, so its counts read unknown — which keeps the
+        # mirror-deletion gate closed for the whole run, since a gate fed by unknowns
+        # cannot know what the account still holds.
+        rc=0
+    fi
 
     # The reader drains the last lines shortly after the CLI exits; give it a moment, so the
     # ledger sees every confirmation this batch produced.
@@ -437,24 +477,27 @@ if [ "${#todo[@]}" -gt 0 ]; then
     mapfile -d '' -t todo < <(printf '%s\0' "${todo[@]}" | sort -z)
 fi
 
-# The probe: on an incremental run, a few ledger-confirmed files ride along with the feed.
-# At probe pace the account's hash check can answer; at walk pace its quota refuses
+# The probe: on an incremental run, a few ledger-confirmed files ride at the front of the
+# feed. At probe pace the account's hash check can answer; at walk pace its quota refuses
 # everything. A skip among the probes therefore means the check is answering again — the
 # journal says so and the marker records it — and it also means a small ledger loss would
 # now be caught by the check instead of a walk. They are reclassified from confirmed to fed
 # so the totals stay honest, and a probe that fails keeps its ledger entry like any
 # re-offer of confirmed content. A full walk feeds everything already, so it needs no probe
-# of its own.
+# of its own. The front matters with the run cap: a capped run may never reach the tail,
+# and the probe's signal must survive every capped run.
 if [ "$full" -eq 0 ] && [ "$probe_count" -gt 0 ]; then
     probed=0
+    probes=()
     for p in "${!walked[@]}"; do
         [ "$probed" -lt "$probe_count" ] || break
         if [ "${ledger_state[$p]:-}" = "${walked[$p]}" ]; then
-            todo+=("$p")
+            probes+=("$p")
             confirmed=$(( confirmed - 1 ))
             probed=$(( probed + 1 ))
         fi
     done
+    todo=("${probes[@]}" "${todo[@]}")
 fi
 fed=${#todo[@]}
 total_files=$(( fed + confirmed ))
@@ -487,6 +530,15 @@ tick=$(( heartbeat / 5 )); [ "$tick" -ge 1 ] || tick=1
 beats=$(( heartbeat / tick ))
 ticks=0
 
+# The cap's deadline, captured once: the cap measures the run, not a single call. Both
+# check sites — the heartbeat loop inside a call, and the batch loop between calls — share
+# it, so a run whose next call would start past the deadline stops before feeding at all.
+capped=0
+cap_deadline=0
+if [ "$cap_min" -gt 0 ]; then
+    cap_deadline=$(( $(date +%s) + cap_min * 60 ))
+fi
+
 final_rc=0
 i=0
 while [ "$i" -lt "$fed" ]; do
@@ -513,7 +565,22 @@ while [ "$i" -lt "$fed" ]; do
     if [ "$rc" -ne 0 ]; then
         final_rc=$rc
     fi
+    if [ "$capped" -eq 1 ]; then
+        break
+    fi
+    # A call can end after the deadline passes without the in-call check having run; stop
+    # here rather than start a call that would be killed on its first tick.
+    if [ "$cap_deadline" -gt 0 ] && [ "$(date +%s)" -ge "$cap_deadline" ]; then
+        cap_fire
+        break
+    fi
 done
+
+# A capped run ends by design, not by failure: its remaining feed is the next run's job.
+# The per-file failures it saw along the way still show in the counts and last-errors.log.
+if [ "$capped" -eq 1 ]; then
+    final_rc=0
+fi
 
 # The final JSON carries the exact outcome — and every per-file result, which is why it is
 # reduced to three numbers before it reaches the journal or a notification. The per-file
@@ -522,6 +589,12 @@ done
 finished="$(now)"
 dur=$(( $(date -d "$finished" +%s 2>/dev/null || echo 0) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
 [ "$dur" -ge 0 ] || dur=0
+
+# Files actually offered to the CLI, from the reader's counter. On a capped run the last
+# call leaves no summary, so the summary-based counts read unknown while this stays exact —
+# it is the honest "how far did we get".
+attempted="$(cat "$count_file" 2>/dev/null || true)"
+case "$attempted" in ''|*[!0-9]*) attempted=0 ;; esac
 
 if [ "$final_rc" -eq 0 ]; then ok=true; else ok=false; fi
 uploaded="$sum_uploaded"; [ "$have_uploaded" -eq 1 ] || uploaded=unknown
@@ -585,6 +658,10 @@ if [ "$fed" -eq 0 ]; then
     echo "gotohp-upload: finished: nothing to upload in $(human_secs "$dur") ($ledger_count files in the ledger)"
     "$notify" low "Photo upload finished" \
         "nothing to upload: all $total_files archive files are already confirmed by the ledger" || true
+elif [ "$capped" -eq 1 ]; then
+    echo "gotohp-upload: capped: offered $attempted of $fed files in $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed — the rest retries next run"
+    "$notify" low "Photo upload finished" \
+        "stopped by the run cap after $(human_secs "$dur"): offered $attempted of $fed files, the rest retries next run" || true
 elif [ "$final_rc" -eq 0 ]; then
     echo "gotohp-upload: finished: uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur") (ledger holds $ledger_count files)"
     "$notify" low "Photo upload finished" \
