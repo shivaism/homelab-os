@@ -4,7 +4,9 @@
 # supplies the credentials and the state directory. See the README, "Drive sync".
 #
 # The first run must be a resync: it makes the two sides match before bisync keeps them in
-# step. Later runs are plain syncs.
+# step. Later runs are plain syncs. A failed run that leaves bisync wedged recovers itself
+# with a resync on the same run; a --max-delete safety abort is the one failure that stays
+# wedged for a human to decide on.
 set -euo pipefail
 
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
@@ -72,14 +74,89 @@ fi
 # with a .conflict suffix. --fast-list asks Drive for the whole tree in a few large requests,
 # instead of one per folder. A dry run on the server took 13 seconds with it, and 146 without,
 # and made the same decision.
-# No exec: the marker is removed after a successful run, which needs the shell alive.
-rclone bisync /var/srv/data/Documents personal: \
-    --config "$config" \
-    --workdir "$CACHE_DIRECTORY" \
-    --drive-export-formats docx,xlsx,pptx \
-    --max-delete "$max_delete" \
-    --links \
-    --fast-list \
-    --log-level INFO \
-    "${resync[@]}"
-rm -f -- "$state/mass-delete"
+# No exec: the markers are removed after a successful run, which needs the shell alive.
+# The export formats sit in a variable so the array below holds no commas (shellcheck).
+export_formats="docx,xlsx,pptx"
+args=(
+    /var/srv/data/Documents personal:
+    --config "$config"
+    --workdir "$CACHE_DIRECTORY"
+    --drive-export-formats "$export_formats"
+    --max-delete "$max_delete"
+    --links
+    --fast-list
+    --log-level INFO
+)
+
+# The output goes to the journal through tee, so a long transfer still streams, and into a
+# log file, so a failure can be classified afterwards without rereading the journal.
+bisync_log="$(mktemp "$CACHE_DIRECTORY/bisync-log.XXXXXX")"
+trap 'rm -f -- "$bisync_log"' EXIT
+
+# run_bisync <extra args...>: runs bisync, streaming the output, and reports rclone's exit
+# code. Pipefail is set above, and tee does not fail, so the pipeline's status is rclone's.
+run_bisync() {
+    local rc=0
+    rclone bisync "${args[@]}" "$@" 2>&1 | tee -a -- "$bisync_log" || rc=$?
+    return "$rc"
+}
+
+rc=0
+run_bisync "${resync[@]}" || rc=$?
+
+# A failed run can classify itself. Listing is the first thing bisync does, and it starts
+# by rotating the prior listing (.lst) to .lst-old, so any failure past that point leaves
+# the workdir wedged: no .lst, and every later plain run aborts wanting a --resync. A
+# resync is the recovery for all of that — it reconciles both sides, and it is what a run
+# aborted mid-transfer would be recovered with by hand — except the --max-delete safety
+# abort: there the deletions are exactly what the guard is holding back, so they wait for
+# a human, and a marker makes the wait stick across runs.
+if [ "$rc" -eq 0 ]; then
+    rm -f -- "$state/mass-delete" "$state/max-delete-abort"
+    exit 0
+fi
+
+if grep -qE -- 'max-delete counter|Safety abort' "$bisync_log"; then
+    printf '%s bisync tripped the --max-delete guard; it stays aborted until a resync is run by hand\n' "$(date -Is)" >&2
+    printf 'max-delete\n' > "$state/max-delete-abort"
+    exit "$rc"
+fi
+
+# An explicit resync that failed has already been the recovery: never nest one inside
+# another.
+if [ "$mode" = resync ]; then
+    exit "$rc"
+fi
+
+if [ -e "$state/max-delete-abort" ]; then
+    printf '%s bisync is still wedged from an earlier --max-delete abort; run drive-sync resync by hand\n' "$(date -Is)" >&2
+    exit "$rc"
+fi
+
+# has_match <glob>: true when the glob matches anything. compgen -G tests the pattern
+# against the filesystem without expanding it.
+has_match() { compgen -G "$1" > /dev/null; }
+
+if has_match "$CACHE_DIRECTORY/*.path1.lst" || has_match "$CACHE_DIRECTORY/*.path2.lst"; then
+    # Not wedged: the prior listings survived (the failure came before listing), so the
+    # next plain run retries normally.
+    exit "$rc"
+fi
+if ! has_match "$CACHE_DIRECTORY/*.lst-old" && ! has_match "$CACHE_DIRECTORY/*.lst-new"; then
+    # No prior state at all: the workdir is fresh, and the first run must be an explicit
+    # resync (see the header).
+    exit "$rc"
+fi
+
+printf '%s a failed run left bisync wedged; recovering it with a resync\n' "$(date -Is)" >&2
+rc=0
+run_bisync --resync || rc=$?
+# The resync can trip the guard itself: the wedge then stays for a human, like any
+# other max-delete abort.
+if [ "$rc" -ne 0 ] && grep -qE -- 'max-delete counter|Safety abort' "$bisync_log"; then
+    printf 'max-delete\n' > "$state/max-delete-abort"
+fi
+if [ "$rc" -eq 0 ]; then
+    rm -f -- "$state/mass-delete" "$state/max-delete-abort"
+fi
+exit "$rc"
