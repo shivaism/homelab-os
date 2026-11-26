@@ -178,7 +178,10 @@ check_cert() {
     local host cert end fails n
     host="$(cat /usr/share/homelab/health/cert-host)"
     cert="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null)"
-    if ! printf '%s\n' "$cert" | openssl x509 -noout >/dev/null 2>&1; then
+    # The end date doubles as the parse check: openssl x509 fails on output it cannot
+    # parse, so a hung connection, a garbage page or no answer all land in the
+    # unreadable branch below.
+    if ! end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate 2>/dev/null)"; then
         fails="$STATE/cert-unreadable"
         n="$(cat "$fails" 2>/dev/null || true)"
         case "$n" in ''|*[!0-9]*) n=0 ;; esac
@@ -192,10 +195,10 @@ check_cert() {
         fi
         return
     fi
+    end="${end#notAfter=}"
     rm -f "$STATE/cert-unreadable"
     # Caddy renews the site certificate from Let's Encrypt well before it expires. If renewal
     # fails, the served certificate runs out eventually, so its expiry is the signal to watch.
-    end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | cut -d= -f2)"
     if printf '%s\n' "$cert" | openssl x509 -noout -checkend $((14 * 86400)) >/dev/null; then
         note "✅ certificate $host: expires $end"
     else
@@ -256,25 +259,23 @@ check_photos() {
 # from the same file once the service is no longer active. homelab-health reads as root;
 # the gotohp user writes.
 check_gotohp() {
-    local status=/var/lib/gotohp/state/upload-status.json s
+    local status=/var/lib/gotohp/state/upload-status.json row
     if systemctl is-active --quiet homelab-gotohp-upload.service; then
         local updated up_s age_m files_done files_total
         if [ ! -r "$status" ]; then
             note "🔄 mirror job: running, no status yet"
             return
         fi
-        # The status file is one JSON line that gotohp-upload wrote itself, so the shell's
-        # own parameter expansion reads it: strip up to the key, then the value's terminator.
-        s="$(cat "$status")"
-        updated="${s##*\"updated\":\"}"; updated="${updated%%\"*}"
+        # The status file is one JSON line that gotohp-upload wrote itself. jq reads it;
+        # a torn file or a missing key reads as "unreadable" rather than as zeros.
+        row="$(jq -r '[.updated // "", .files_done // 0, .files_total // 0] | @tsv' "$status" 2>/dev/null)" || row=""
+        IFS=$'\t' read -r updated files_done files_total <<< "$row" || true
         if [ -z "$updated" ]; then
             note "🔄 mirror job: running, status unreadable"
             return
         fi
         up_s="$(date -d "$updated" +%s 2>/dev/null || echo "$now")"
         age_m=$(( (now - up_s) / 60 ))
-        files_done="${s##*\"files_done\":}"; files_done="${files_done%%[!0-9]*}"; files_done="${files_done:-0}"
-        files_total="${s##*\"files_total\":}"; files_total="${files_total%%[!0-9]*}"; files_total="${files_total:-0}"
         if [ "$age_m" -ge 180 ]; then
             raise gotohp-stalled high "The photo upload has completed no file for ${age_m} minutes (at $files_done of $files_total files)"
             note "❌ mirror job: no progress for ${age_m} min (at $files_done/$files_total files)"
@@ -287,18 +288,14 @@ check_gotohp() {
         note "ℹ️ mirror job: no run recorded yet"
         return
     fi
-    s="$(cat "$status")"
-    # Only a finished run has an outcome; the running shape (a stopped run's leftover) and
-    # anything unrecognized say nothing here.
-    case "$s" in *'"state":"done"'*) ;; *) return ;; esac
+    # Only a finished run has an outcome; the running shape (a stopped run's leftover)
+    # and anything unrecognized say nothing here.
     local ok uploaded skipped failed archive_total archive_removed finished fin_s age_h
-    ok="${s##*\"ok\":}"; ok="${ok%%,*}"
-    uploaded="${s##*\"uploaded\":\"}"; uploaded="${uploaded%%\"*}"
-    skipped="${s##*\"skipped\":\"}"; skipped="${skipped%%\"*}"
-    failed="${s##*\"failed\":\"}"; failed="${failed%%\"*}"
-    archive_total="${s##*\"archive_total\":}"; archive_total="${archive_total%%[!0-9]*}"
-    archive_removed="${s##*\"archive_removed\":}"; archive_removed="${archive_removed%%[!0-9]*}"
-    finished="${s##*\"finished\":\"}"; finished="${finished%%\"*}"
+    row="$(jq -r 'select(.state == "done")
+                  | [.ok, .uploaded, .skipped, .failed, .archive_total, .archive_removed, .finished]
+                  | @tsv' "$status" 2>/dev/null)" || row=""
+    [ -n "$row" ] || return 0
+    IFS=$'\t' read -r ok uploaded skipped failed archive_total archive_removed finished <<< "$row"
     fin_s="$(date -d "$finished" +%s 2>/dev/null || echo "$now")"
     age_h=$(( (now - fin_s) / 3600 ))
     [ "$age_h" -ge 0 ] || age_h=0
