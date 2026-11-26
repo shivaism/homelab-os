@@ -55,9 +55,12 @@ backup_device() {
     mkdir -p "$dir" || return 1
     tmp="$(mktemp -d "$dir/.tmp-XXXXXX")" || return 1
     # The archive is created on the device's /tmp, which is cleaned up on the device either
-    # way. The first contact decides whether the device is there at all, so its stderr is
-    # what the skip decision reads; a device that drops later in the run still fails it.
-    if ! remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null' > /dev/null 2> "$tmp/ssh.err"; then
+    # way. sysupgrade -b creates its output file empty and fills it progressively, so the
+    # archive is read in the same session that created it — the shape the one-session
+    # design used for years; a later session can copy the file while it is still being
+    # written. The first contact decides whether the device is there at all, so its stderr
+    # is what the skip decision reads; a device that drops later in the run still fails it.
+    if ! remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null && { cat /tmp/homelab-settings.tar.gz; rm -f /tmp/homelab-settings.tar.gz; }' > "$tmp/settings.tar.gz" 2> "$tmp/ssh.err"; then
         if unreachable "$(cat "$tmp/ssh.err")"; then
             rm -rf "$tmp"
             echo "$alias: unreachable, skipped"
@@ -67,30 +70,33 @@ backup_device() {
         return 1
     fi
     rm -f "$tmp/ssh.err"
-    # The rest arrives in a second session, as one tar stream over the device's files, so
-    # a run costs two SSH connections per device instead of six. A missing or unreadable
-    # device file fails the run, as before: any step in the chain failing means no tar
-    # stream, and ssh exits nonzero. The firewall check travels along: its status file
-    # records nft's own exit code, so "nft failed" (the check is skipped) stays distinct
-    # from "the table list is empty" (the failure that matters).
+    # The metadata arrives in a second session, so a run costs two SSH connections per
+    # device instead of six. Both transfers land in files and are read from them: nothing
+    # crosses a pipe, because a streamed extraction once lost the archive's biggest member
+    # — a clean exit with the file simply absent — while the same bytes through a file
+    # never have. A missing or unreadable device file fails the run, as before: any step
+    # in the chain failing means no tar file, and ssh exits nonzero. The firewall check
+    # travels along: its status file records nft's own exit code, so "nft failed" (the
+    # check is skipped) stays distinct from "the table list is empty" (the failure that
+    # matters).
     if ! remote "$alias" '
         rm -rf /tmp/hb-bundle &&
         mkdir -p /tmp/hb-bundle &&
-        cp /tmp/homelab-settings.tar.gz /etc/openwrt_release /etc/board.json /etc/apk/world /tmp/hb-bundle/ &&
+        cp /etc/openwrt_release /etc/board.json /etc/apk/world /tmp/hb-bundle/ &&
         apk list -I > /tmp/hb-bundle/installed.txt &&
-        rm -f /tmp/homelab-settings.tar.gz &&
         if nft list tables > /tmp/hb-bundle/nft-tables 2>/dev/null; then
             echo 0 > /tmp/hb-bundle/nft.rc
         else
             echo $? > /tmp/hb-bundle/nft.rc
         fi &&
         tar -C /tmp/hb-bundle -cf - .
-    ' 2> "$tmp/bundle.err" | tar -xf - -C "$tmp"; then
+    ' > "$tmp/metadata.tar" 2> "$tmp/bundle.err"; then
         echo "backup failed: $alias: collecting the device files failed:" >&2
         cat "$tmp/bundle.err" >&2
         rm -rf "$tmp"
         return 1
     fi
+    tar -xf "$tmp/metadata.tar" -C "$tmp" || { rm -rf "$tmp"; return 1; }
     # Runtime state the backup cannot see: a correct config proves nothing about the
     # ruleset actually loaded, and a firewall restart that dies mid-load — a dropped
     # console session is enough — leaves no table at all. Every traffic check then
