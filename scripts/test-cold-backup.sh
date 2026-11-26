@@ -126,6 +126,18 @@ cat >"$work/bin/notify" <<'EOF'
 #!/bin/bash
 echo "notify $*" >>"$NOTIFY_LOG"
 EOF
+# prescan's walk needs GNU find's -printf. CI and the server have it; a Mac may only have
+# gfind or bfs, and its own find may be a shell function the script cannot inherit, so a
+# shim to the first one available is added when plain PATH lookup cannot do it.
+if ! env find . -maxdepth 0 -printf '' >/dev/null 2>&1; then
+    gnu="$(command -v gfind || command -v bfs || true)"
+    if [ -z "$gnu" ]; then
+        echo "FAIL: no GNU find (gfind) or bfs in PATH for the -printf walk" >&2
+        exit 1
+    fi
+    printf '#!/bin/sh\nexec %s "$@"\n' "$gnu" >"$work/bin/find"
+fi
+
 # The stubs must be executable, or exec skips them and the real system tools answer instead.
 chmod +x "$work/bin"/*
 
