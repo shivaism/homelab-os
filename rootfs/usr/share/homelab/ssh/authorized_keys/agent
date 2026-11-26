@@ -1,2 +1,2 @@
-restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ4pjiwsTUVWE7Um1sY0WKhIrfrnElN6iPCoykolcdy7 claude-agent@homelab
+restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ4pjiwsTUVWE7Um1sY0WKhIrfrnElN6iPCoykolcdy7 laptop-1
 restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFcJof2UUUj8BV1s8akx2xp5YPYMi+umNXwn0ql3ayBZ laptop-2
