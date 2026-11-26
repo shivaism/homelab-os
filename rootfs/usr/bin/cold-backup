@@ -43,7 +43,7 @@ apps="${COLD_APPS:-/var/srv/data/Apps}"
 docs="${COLD_DOCS:-/var/srv/data/Documents}"
 state="${COLD_STATE:-/var/lib/homelab}"
 photos="${COLD_PHOTOS:-/var/srv/data/Photos}"
-excludes="${COLD_EXCLUDES:-/usr/share/homelab/cold-backup-excludes}"
+excludes="${COLD_EXCLUDES:-/usr/share/homelab/excludes/cold-backup}"
 tree_lock="${COLD_TREE_LOCK:-/var/lib/drive-sync/.tree.lock}"
 notify_cmd="${COLD_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 

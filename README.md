@@ -339,7 +339,7 @@ Restic runs nightly and backs up three paths:
 
 ```bash
 restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
-  --exclude-caches --exclude-file /usr/share/homelab/restic-excludes
+  --exclude-caches --exclude-file /usr/share/homelab/excludes/restic
 ```
 
 - **`Apps/`** includes each service's `dumps/` directory, and skips
@@ -348,7 +348,7 @@ restic backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
   trees. Restic deduplicates them, so each night stores only what changed.
 - **`/var/lib/homelab/`** holds the secrets, alerting settings, and host config, and
   it's backed up in full.
-- **`/usr/share/homelab/restic-excludes`** lists any other paths to skip, one pattern
+- **`/usr/share/homelab/excludes/restic`** lists any other paths to skip, one pattern
   per line. It lives in `rootfs/usr/share/homelab/` in the repo. It skips the live
   Vaultwarden database (`vaultwarden/db.sqlite3*`): a live copy can be torn, and the
   consistent nightly dump in `Apps/vaultwarden/dumps/` is what a restore should use.
@@ -2063,7 +2063,7 @@ carries a small `.export` file naming the repo and the commit it came from.
   excluded — stays in `Projects/` until you remove it by hand; the export only
   removes archived repos' copies, the legacy group layout, and files a repo has
   dropped (see Removals below). Repos held back by name are listed in
-  `rootfs/usr/share/homelab/github-export-exclude`, which the laptop clone also
+  `rootfs/usr/share/homelab/excludes/github-export`, which the laptop clone also
   reads, so server and laptop agree; a host can add more in
   `/var/lib/homelab/config/github-export-exclude`. Either file takes one repo per
   line, as `name` or `owner/name`.

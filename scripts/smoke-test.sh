@@ -210,7 +210,7 @@ check_monitoring() {
     test -s /usr/share/homelab/health/cert-host
     test -f /usr/share/homelab/mail/msmtprc.example
     test -f /usr/lib/tmpfiles.d/homelab-dirs.conf
-    test -f /usr/share/homelab/restic-excludes
+    test -f /usr/share/homelab/excludes/restic
 }
 check "monitoring scripts" check_monitoring
 

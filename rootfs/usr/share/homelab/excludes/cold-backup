@@ -5,7 +5,7 @@
 # The live Vaultwarden database. Its consistent nightly copy is in dumps/, written before the
 # restic backup runs, and that dump is what a restore should use. The live file can be torn: a
 # copy taken between writes may pair a database state with a WAL that doesn't match it. This
-# is the same exclusion restic has (rootfs/usr/share/homelab/restic-excludes); keep the two
+# is the same exclusion restic has (rootfs/usr/share/homelab/excludes/restic); keep the two
 # lists in step.
 vaultwarden/db.sqlite3*
 
@@ -17,6 +17,6 @@ secrets/credential.secret
 # The live beszel database: the hub writes to it constantly, so a copy is torn and its
 # checksum will not match by the time the run verifies it — the verify would fail on every
 # run. Beszel has no nightly dump, but its metrics history is replaceable, and restic still
-# snapshots it best-effort, so this stays out of the cold copy only; restic-excludes keeps
+# snapshots it best-effort, so this stays out of the cold copy only; excludes/restic keeps
 # vaultwarden/db.sqlite3* as its only database exclusion.
 beszel/data.db*
