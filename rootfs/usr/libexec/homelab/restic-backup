@@ -28,7 +28,7 @@ case "${1:-backup}" in
         # the next boot reused the PID in it — would otherwise fail every later run
         # with "repository is already locked" until a manual unlock.
         restic --retry-lock 10m backup /var/srv/data/Apps /var/srv/data/Documents /var/lib/homelab \
-            --exclude-caches --exclude-file /usr/share/homelab/restic-excludes
+            --exclude-caches --exclude-file /usr/share/homelab/excludes/restic
         restic --retry-lock 10m forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
         ;;
     check)
