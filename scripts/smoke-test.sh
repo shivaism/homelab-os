@@ -47,46 +47,16 @@ check_sshd() {
 }
 check "sshd config" check_sshd
 
-# Units we ship parse and their dependencies resolve.
+# Units we ship parse and their dependencies resolve. find covers every unit in
+# /etc/systemd/system — services, timers, paths and the mount — so a unit added later is
+# checked without this list being edited; the masked boot.automount is a symlink, which
+# -type f skips. The stock upgrade service is verified too, so its ExecStart drop-in from
+# rootfs/etc/systemd/system/ is read and parsed; the timer alone doesn't reach it.
 check_units() {
-    systemd-analyze verify \
-        /etc/systemd/system/photos-review.service \
-        /etc/systemd/system/homelab-photos-ingest.service \
-        /etc/systemd/system/homelab-photos-ingest.timer \
-        /etc/systemd/system/homelab-photos-ingest.path \
-        /etc/systemd/system/homelab-data-dirs.service \
-        /etc/systemd/system/homelab-creds-sync.service \
-        /etc/systemd/system/var-srv-data.mount \
-        /etc/systemd/system/homelab-health.service \
-        /etc/systemd/system/homelab-health.timer \
-        /etc/systemd/system/homelab-digest.service \
-        /etc/systemd/system/homelab-digest.timer \
-        /etc/systemd/system/homelab-boot-report.service \
-        /etc/systemd/system/homelab-upgrade-verify.service \
-        /etc/systemd/system/beszel-agent.service \
-        /etc/systemd/system/homelab-caddy-config.service \
-        /etc/systemd/system/homelab-caddy-creds.service \
-        /etc/systemd/system/homelab-restic-backup.service \
-        /etc/systemd/system/homelab-restic-backup.timer \
-        /etc/systemd/system/homelab-restic-check.service \
-        /etc/systemd/system/homelab-restic-check.timer \
-        /etc/systemd/system/homelab-vaultwarden-dump.service \
-        /etc/systemd/system/homelab-vaultwarden-dump.timer \
-        /etc/systemd/system/homelab-router-backup.service \
-        /etc/systemd/system/homelab-router-backup.timer \
-        /etc/systemd/system/bootc-fetch-apply-updates.timer \
-        /etc/systemd/system/homelab-drive-sync.service \
-        /etc/systemd/system/homelab-drive-sync.timer \
-        /etc/systemd/system/homelab-drive-watch.service \
-        /etc/systemd/system/homelab-drive-changes.service \
-        /etc/systemd/system/homelab-drive-changes.timer \
-        /etc/systemd/system/homelab-drive-sync.path \
-        /etc/systemd/system/github-export.service \
-        /etc/systemd/system/github-export.timer \
-        /etc/systemd/system/homelab-gotohp-update.service \
-        /etc/systemd/system/homelab-gotohp-update.timer \
-        /etc/systemd/system/homelab-gotohp-upload.service \
-        /etc/systemd/system/homelab-gotohp-upload.timer
+    find /etc/systemd/system -maxdepth 1 -type f \
+        \( -name '*.service' -o -name '*.timer' -o -name '*.path' -o -name '*.mount' \) -print0 \
+        | xargs -0 systemd-analyze verify
+    systemd-analyze verify /usr/lib/systemd/system/bootc-fetch-apply-updates.service
 }
 check "unit files" check_units
 check "creds key sync" bash -n /usr/libexec/homelab/creds-key-sync
@@ -117,25 +87,27 @@ check_subuid() {
 }
 check "subuid range" check_subuid
 
-# The caddy quadlet becomes a systemd unit only at boot, so a broken one fails
-# late. quadlet ignores file arguments and scans its unit dirs, and as root it
-# skips the per-user subdirectories, so the quadlet is checked from a copy in
-# the system dir. --dryrun prints the generated unit to stdout.
-check_quadlet() {
+# The quadlets become systemd units only at boot, so a broken one fails late. quadlet
+# ignores file arguments and scans its unit dirs, and as root it skips the per-user
+# subdirectories, so each quadlet is checked from a copy in the system dir. --dryrun
+# prints the generated unit to stdout.
+check_quadlet_for() {
+    local uid="$1" unit="$2" quadlet name rc
     quadlet="$(command -v quadlet 2>/dev/null || true)"
     [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
     [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
-    cp /etc/containers/systemd/users/901/caddy.container /etc/containers/systemd/caddy-smoke.container
+    name="${unit%.container}"
+    cp "/etc/containers/systemd/users/$uid/$unit" "/etc/containers/systemd/$name-smoke.container"
     # if, not "$?" after the fact: set -e would abort before rc was captured.
     if "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'; then
         rc=0
     else
         rc=1
     fi
-    rm -f /etc/containers/systemd/caddy-smoke.container
+    rm -f "/etc/containers/systemd/$name-smoke.container"
     return "$rc"
 }
-check "caddy quadlet" check_quadlet
+check "caddy quadlet" check_quadlet_for 901 caddy.container
 
 # The photo scripts are installed and parse.
 check_scripts() {
@@ -255,17 +227,7 @@ check "automation account" check_agent
 check_vaultwarden() {
     grep -q '^u vaultwarden 902 ' /usr/lib/sysusers.d/homelab.conf
     test -s /etc/containers/systemd/users/902/vaultwarden.container
-    quadlet="$(command -v quadlet 2>/dev/null || true)"
-    [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
-    [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
-    cp /etc/containers/systemd/users/902/vaultwarden.container /etc/containers/systemd/vaultwarden-smoke.container
-    if "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'; then
-        rc=0
-    else
-        rc=1
-    fi
-    rm -f /etc/containers/systemd/vaultwarden-smoke.container
-    return "$rc"
+    check_quadlet_for 902 vaultwarden.container
 }
 check "vaultwarden units" check_vaultwarden
 
@@ -275,17 +237,7 @@ check_beszel() {
     grep -q '^u beszel 903 ' /usr/lib/sysusers.d/homelab.conf
     test -s /etc/containers/systemd/users/903/beszel.container
     test -x /usr/bin/beszel-agent
-    quadlet="$(command -v quadlet 2>/dev/null || true)"
-    [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
-    [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
-    cp /etc/containers/systemd/users/903/beszel.container /etc/containers/systemd/beszel-smoke.container
-    if "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'; then
-        rc=0
-    else
-        rc=1
-    fi
-    rm -f /etc/containers/systemd/beszel-smoke.container
-    return "$rc"
+    check_quadlet_for 903 beszel.container
 }
 check "beszel units" check_beszel
 
