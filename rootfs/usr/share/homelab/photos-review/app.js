@@ -91,7 +91,9 @@
     $('empty').hidden = items.length > 0;
     for (const item of items) {
       const card = document.createElement('div');
-      card.className = 'card' + (current && current.name === item.name ? ' selected' : '');
+      card.dataset.name = item.name;
+      card.className = 'card';
+      if (current && current.name === item.name) card.classList.add('selected');
 
       const box = document.createElement('input');
       box.type = 'checkbox';
@@ -127,7 +129,20 @@
     updateSaveLabel();
   }
 
+  // The card for a file name, to move the selection without rebuilding the list:
+  // render() would recreate every card and re-request every thumbnail on each click.
+  function cardFor(name) {
+    for (const card of $('list').children) {
+      if (card.dataset.name === name) return card;
+    }
+    return null;
+  }
+
   function select(item) {
+    if (current) {
+      const previous = cardFor(current.name);
+      if (previous) previous.classList.remove('selected');
+    }
     current = item;
     $('editor').hidden = false;
     const preview = $('preview');
@@ -144,7 +159,8 @@
     // Stays disabled while a batch save is in flight: re-enabling here would let a
     // second save loop run over the files the first one is still working through.
     $('save').disabled = saving;
-    render();
+    const card = cardFor(item.name);
+    if (card) card.classList.add('selected');
   }
 
   async function loadPending() {
