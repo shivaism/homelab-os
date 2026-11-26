@@ -1,76 +1,34 @@
 #!/bin/bash
-# Uploads the photo archive to Google Photos with gotohp-cli. homelab-gotohp-upload.service runs
-# it weekly, as the gotohp user. It needs the systemd unit's environment (CREDENTIALS_DIRECTORY,
-# RUNTIME_DIRECTORY), so for a manual run, start the unit: sudo systemctl start homelab-gotohp-upload.service
+# Uploads the photo archive to Google Photos with gotohp-cli. homelab-gotohp-upload.service
+# runs it weekly, as the gotohp user; for a manual run, start the unit:
+# sudo systemctl start homelab-gotohp-upload.service
 #
-# The credentials come from $CREDENTIALS_DIRECTORY, decrypted by systemd for this run only. The
-# CLI may write its config, so it runs from a writable copy in $RUNTIME_DIRECTORY, which is RAM
-# and is removed when the run ends. Nothing here is written to disk in plaintext.
+# The design — why the ledger keeps the weekly run short, why full walks are manual-only,
+# why the probe rides every feed, why the run stops itself after 25 minutes, and what the
+# status files mean — is documented in the README, "Google Photos upload (gotohp)". What
+# belongs to this script only:
 #
-# The ledger keeps the weekly run short. The CLI's own skip is a hash check against the
-# account, which is what makes a stopped or killed run lose nothing — but it costs a full read
-# of the archive, because every file must be hashed before Google can be asked about it. This
-# script records, for each file the account has confirmed, its size, mtime and path in the
-# state directory; a file whose stat still matches is never handed to the CLI at all. A record
-# is written only for a file the CLI itself reported success for, so the ledger never claims
-# more than Google confirmed: "skipped" means the account answered "already here", "uploaded"
-# means it accepted the file — either way the content is in the account. Everything else falls
-# back to the CLI's hash check, so a lost ledger, a changed file or a restored backup costs one
-# full walk, like every run before the ledger existed. The walk runs only when the
-# last-full-walk stamp is missing — the first run, or a hand-removed stamp — because at the
-# pace the CLI offers files, Google refuses the traffic: the account's hash check and its
-# commits share a service whose 429 bodies document a 480-requests-a-minute-per-user quota,
-# a walk runs far above it for a day or more, and the refusals say nothing the ledger did
-# not already know. The probe keeps a low-rate eye on the check instead: a couple of dozen
-# ledger-confirmed files ride along with each incremental run's feed, and when one comes
-# back skipped, the check answered — the journal says so and a marker records when it last
-# happened. A hand-forced walk still works and still dedups, but expect it to cost a day
-# and lose most files to 429s; the ledger takes the survivors and the rest retry
-# incrementally.
+#   The credentials come from $CREDENTIALS_DIRECTORY, decrypted by systemd for this run
+#   only. The CLI may write its config, so it runs from a writable copy in
+#   $RUNTIME_DIRECTORY, which is RAM and is removed when the run ends. Nothing here is
+#   written to disk in plaintext.
 #
-# Failure is per-file, not per-run. The CLI exits 1 when any file in a call failed, and the
-# failures are mostly transient — one batch lost 206 of its 15240 files to a burst of API
-# errors, and every one of them uploaded fine when it was retried — so a failed batch does not
-# stop the remaining batches. The last-full-walk stamp is written when the walk starts
-# offering files, not when it finishes, so an interrupted walk has still had its attempt and
-# a timer run never starts a walk on its own; forcing another one means removing the stamp
-# again. What keeps the book honest is that the ledger
-# only holds confirmations: a file that failed is absent from it, so the next run — a short
-# incremental one — feeds exactly the files that failed, and they get their retry without
-# another full walk.
+#   Failure is per-file, not per-run: a failed batch does not stop the remaining batches,
+#   and a failed file is simply absent from the ledger, so the next run retries exactly
+#   it. The last-full-walk stamp is written when the walk starts offering files, not when
+#   it finishes, so an interrupted walk has still had its attempt.
 #
-# One thing the run does stop itself for: Google lets a sustained feed run for roughly its
-# first half-hour and then refuses everything — the clean phase has lasted 31 minutes at
-# ~490 files a minute and 40 minutes at ~45, so its length is stable while its rate is not.
-# The run therefore caps its own feeding at 25 minutes (GOTOHP_UPLOAD_RUN_CAP_MINUTES) and
-# ends cleanly: the ledger keeps what was confirmed, the rest waits for the next run, and
-# every run stays inside the account's clean phase instead of feeding the refusal regime.
-# 0 disables the cap, which is what a true full walk needs. The run still exits nonzero and
-# alerts when files failed.
-#
-# The weekly report. The final status JSON carries the run's counts — uploaded, skipped, the
-# archive total, how many the ledger confirmed, and how many files vanished from the archive
-# — and a successful full walk writes the account-side deletion count to the
-# mirror-deletions file with its epoch. homelab-health turns both into the weekly status
-# email's mirror-job line; nothing here sends mail itself.
-#
-# Visibility. Without a terminal the CLI is silent until it finishes: its progress events feed
-# a UI that is only rendered on a terminal. With --log-level debug it also writes one line per
-# processed file to stderr, so this script reads that stream through a pipe and counts the
-# files. Success lines are thrown away; error lines are kept — their reasons are tallied into
-# the journal at the end, and the lines themselves, which hold no more than paths the archive
-# already has plus the error text, survive the run in the state directory as last-errors.log,
-# overwritten or removed by the following run. What the journal gets is one line at the start,
-# a heartbeat every 5 minutes (progress, run time, how long since a file last completed, how
-# many have failed so far, and an ETA once the rate allows one), and the final counts. The
-# status file homelab-health reads for progress and stall alerts is small and always rewritten
-# in place, so nothing here can grow over time.
+#   Visibility: with --log-level debug the CLI writes one line per processed file to
+#   stderr; this script reads that stream through a pipe and counts it for the journal
+#   (one line at the start, a heartbeat every 5 minutes, the final counts) and for the
+#   status files homelab-health reads. Error lines survive the run in the state
+#   directory as last-errors.log.
 #
 # Test overrides (see scripts/test-gotohp-upload.sh): GOTOHP_UPLOAD_BIN, GOTOHP_UPLOAD_SOURCE,
 # GOTOHP_UPLOAD_STATUS and GOTOHP_UPLOAD_NOTIFY replace the fixed paths, GOTOHP_UPLOAD_HEARTBEAT
 # shortens the heartbeat interval, GOTOHP_UPLOAD_ARG_BYTES shrinks the per-call argument
-# budget so one run exercises several CLI invocations, and GOTOHP_UPLOAD_RUN_CAP_MINUTES
-# changes or disables the run cap.
+# budget so one run exercises several CLI invocations, GOTOHP_UPLOAD_PROBE_COUNT changes the
+# probe size, and GOTOHP_UPLOAD_RUN_CAP_MINUTES changes or disables the run cap.
 set -uo pipefail
 
 source_dir="${GOTOHP_UPLOAD_SOURCE:-/var/srv/data/Photos}"
