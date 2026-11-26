@@ -79,36 +79,60 @@ rm -f -- "$outbox"/.cp.* 2>/dev/null || true
 
 media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$'
 
-# Read the manifest once: original hash -> archived path, first entry wins. jq writes each
-# field followed by a NUL, so a path with a newline still reads back whole. Each line is
-# parsed on its own (fromjson?): a corrupt line used to stop jq and silently disable
-# duplicate detection for every file after it. Now a bad line loses only itself, and is
-# reported by the pass below. `.orig?` keeps a line that parses to a non-object from
-# raising an error and aborting the rest. The archived hash is kept too, so a deletion
-# can be checked against what the manifest recorded.
+# Read the manifest once: original hash -> archived path, first entry wins. jq parses the
+# whole file in one pass, which does both jobs the two passes used to do: each good record
+# becomes four NUL-terminated fields (a marker, then the values), and each line that fails
+# to parse — or parses to something that isn't an object — becomes a "bad" field carrying
+# the line, reported below. A path with a newline or a tab still round-trips whole. A
+# corrupt line used to stop jq and silently disable duplicate detection for every file
+# after it; now a bad line loses only itself. An object without orig or rel is silently
+# ignored, as before. The archived hash is kept too, so a deletion can be checked against
+# what the manifest recorded.
 declare -A copies=()
 declare -A archived_sha=()
-while IFS= read -r -d '' orig && IFS= read -r -d '' rel && IFS= read -r -d '' sha; do
-    [ -n "${copies[$orig]+x}" ] || copies["$orig"]="$rel"
-    archived_sha["$rel"]="$sha"
-done < <(jq -jR 'fromjson? // empty | select(.orig? and .rel?) | .orig, "\u0000", .rel, "\u0000", (.sha // ""), "\u0000"' \
-    "$manifest" 2>/dev/null || true)
-while IFS= read -r bad; do
-    log "skipping bad manifest line: ${bad:0:100}"
-done < <(jq -Rr 'fromjson? // . | select(type != "object")' "$manifest" 2>/dev/null || true)
+while IFS= read -r -d '' kind; do
+    if [ "$kind" = ok ]; then
+        if ! { IFS= read -r -d '' orig && IFS= read -r -d '' rel && IFS= read -r -d '' sha; }; then
+            break
+        fi
+        [ -n "${copies[$orig]+x}" ] || copies["$orig"]="$rel"
+        archived_sha["$rel"]="$sha"
+    else
+        if ! IFS= read -r -d '' bad; then break; fi
+        log "skipping bad manifest line: ${bad:0:100}"
+    fi
+done < <(jq -jR '
+    (try fromjson catch null) as $j |
+    if ($j | type) == "object" then
+        select($j.orig? and $j.rel?)
+        | "ok", "\u0000", $j.orig, "\u0000", $j.rel, "\u0000", ($j.sha // ""), "\u0000"
+    else
+        "bad", "\u0000", (if $j == null then . else ($j | tojson) end), "\u0000"
+    end' "$manifest" 2>/dev/null || true)
 
 # The review file, read once the same way: reviewed hash -> original hash, first
 # entry wins. photos-review takes the same lock when it writes, so the file can't
 # change under this run. Re-reading the whole file per inbox file made a backlog
 # of a few thousand cost minutes of jq alone.
 declare -A reviewed=()
-while IFS= read -r -d '' rev && IFS= read -r -d '' orig; do
-    [ -n "${reviewed[$rev]+x}" ] || reviewed["$rev"]="$orig"
-done < <(jq -jR 'fromjson? // empty | select(.reviewed? and .orig?) | .reviewed, "\u0000", .orig, "\u0000"' \
-    "$review" 2>/dev/null || true)
-while IFS= read -r bad; do
-    log "skipping bad review line: ${bad:0:100}"
-done < <(jq -Rr 'fromjson? // . | select(type != "object")' "$review" 2>/dev/null || true)
+while IFS= read -r -d '' kind; do
+    if [ "$kind" = ok ]; then
+        if ! { IFS= read -r -d '' rev && IFS= read -r -d '' orig; }; then
+            break
+        fi
+        [ -n "${reviewed[$rev]+x}" ] || reviewed["$rev"]="$orig"
+    else
+        if ! IFS= read -r -d '' bad; then break; fi
+        log "skipping bad review line: ${bad:0:100}"
+    fi
+done < <(jq -jR '
+    (try fromjson catch null) as $j |
+    if ($j | type) == "object" then
+        select($j.reviewed? and $j.orig?)
+        | "ok", "\u0000", $j.reviewed, "\u0000", $j.orig, "\u0000"
+    else
+        "bad", "\u0000", (if $j == null then . else ($j | tojson) end), "\u0000"
+    end' "$review" 2>/dev/null || true)
 
 # Print the archived path of the file with this original hash, if the copy is
 # still on disk. A manifest line alone isn't enough.
