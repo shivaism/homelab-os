@@ -108,6 +108,11 @@ jobs:
         # with the drive, rsync and the system tools stubbed out.
         run: scripts/test-cold-backup.sh
 
+      - name: README stays in step with the units
+        # Every shipped timer and path unit, and every site the Caddyfile serves, must
+        # be named in the README, so its tables can't silently fall behind the code.
+        run: scripts/check-docs.sh
+
       - name: actionlint
         run: |
           "$RUNNER_TEMP/actionlint"

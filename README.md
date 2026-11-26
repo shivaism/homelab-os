@@ -59,7 +59,7 @@ The tree follows one rule: `/usr/libexec/homelab/` holds what systemd units run,
 | **CI** | |
 | `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Image builds and signing](#image-builds-and-signing)) |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
-| `scripts/smoke-test.sh`, `scripts/test-*.sh` | The checks CI runs on every build |
+| `scripts/smoke-test.sh`, `scripts/check-docs.sh`, `scripts/test-*.sh` | The checks CI runs on every build |
 
 ## Image contents
 
