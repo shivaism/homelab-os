@@ -166,46 +166,65 @@ check_layout() {
 # mid-run and exit 23, possibly an hour into the photo archive. Symlinks are not fatal: the
 # transfers don't preserve them (rsync without -l skips them, which is also why it can exit
 # 23), and generated trees such as Documents/Projects can legitimately hold them.
+#
+# One metadata walk per source collects everything the pre-copy checks need: the irregular
+# files, the symlinks and the apparent sizes for check_space. The size sum counts each path,
+# so hard links count once per name — that is the more honest basis here anyway, since the
+# exFAT copy stores them as separate files, which du's per-inode sum would undercount.
+src_bytes=0
 prescan() {
-    local src
+    local src ftype size path
     for src in "$@"; do
-        find "$src" \( -type s -o -type p -o -type b -o -type c \) -print >"$scratch/irregular"
+        : > "$scratch/irregular"
+        if ! find "$src" -printf '%y\t%s\t%p\0' >"$scratch/walk"; then
+            die "could not walk $src to check it before the copy"
+        fi
+        while IFS=$'\t' read -r -d '' ftype size path; do
+            case "$ftype" in
+                f) src_bytes=$(( src_bytes + size )) ;;
+                l) symlink_count=$(( symlink_count + 1 ))
+                   printf '%s\0' "$path" >>"$scratch/symlinks" ;;
+                s|p|b|c) printf '%s\n' "$path" >>"$scratch/irregular" ;;
+            esac
+        done <"$scratch/walk"
         if [ -s "$scratch/irregular" ]; then
             die "these files can't live on exFAT; exclude them in the excludes file or remove them:
 $(head -n 10 "$scratch/irregular")"
         fi
-        symlink_count=$(( symlink_count + $(find "$src" -type l | wc -l | tr -d ' ') ))
     done
     if [ "$symlink_count" -gt 0 ]; then
-        find "$@" -type l >"$scratch/symlinks"
         warn "$symlink_count symlink(s) will be skipped (exFAT can't store them), for example:"
-        head -n 5 "$scratch/symlinks" | sed 's/^/  /' >&2
+        tr '\0' '\n' <"$scratch/symlinks" | head -n 5 | sed 's/^/  /' >&2
     fi
 }
 
-# check_space: stop before copying when the drive clearly can't hold the result. The sums are
-# apparent sizes (du -sb), which is what the copy stores; the margin covers exFAT's cluster
-# rounding, which costs each file up to one cluster. The copy already on the drive is
-# subtracted, since an update rewrites it in place rather than beside it. If rsync still runs
-# out, it fails visibly, and the copy is finished on the next run.
+# check_space: stop before copying when the drive clearly can't hold the result. The source
+# size comes from prescan's walk (apparent sizes, which is what the copy stores; see prescan
+# for the hard-link note); a direct check_space call without a prescan falls back to du. The
+# margin covers exFAT's cluster rounding, which costs each file up to one cluster. The copy
+# already on the drive is subtracted, since an update rewrites it in place rather than beside
+# it. If rsync still runs out, it fails visibly, and the copy is finished on the next run.
 check_space() {
-    local src name need avail have_src=0 have_existing=0 margin
-    for src in "$@"; do
-        have_src=$(( have_src + $(du -sb "$src" | cut -f1) ))
-    done
+    local src name need avail have_existing=0 margin
+    if [ -z "${src_bytes:-}" ]; then
+        src_bytes=0
+        for src in "$@"; do
+            src_bytes=$(( src_bytes + $(du -sb "$src" | cut -f1) ))
+        done
+    fi
     for name in Apps Documents state Photos; do
         if [ -d "$mnt/$name" ]; then
             have_existing=$(( have_existing + $(du -sb "$mnt/$name" | cut -f1) ))
         fi
     done
     avail="$(df -B1 --output=avail "$mnt" | tail -n 1)"
-    need=$(( have_src - have_existing ))
+    need=$(( src_bytes - have_existing ))
     if [ "$need" -lt 0 ]; then need=0; fi
-    margin=$(( have_src / 10 + 2 * 1024 * 1024 * 1024 ))
+    margin=$(( src_bytes / 10 + 2 * 1024 * 1024 * 1024 ))
     if [ $(( avail - need )) -lt "$margin" ]; then
         die "not enough space on the drive: the copy needs about $(( (need + margin) / 1024 / 1024 )) MB free, and the drive has $(( avail / 1024 / 1024 )) MB"
     fi
-    echo "the copy needs about $(( (have_src + margin) / 1024 / 1024 )) MB; the drive has $(( avail / 1024 / 1024 )) MB free"
+    echo "the copy needs about $(( (need + margin) / 1024 / 1024 )) MB; the drive has $(( avail / 1024 / 1024 )) MB free"
 }
 
 # The Documents copy takes the same tree lock the GitHub export waits on (see drive-sync and

@@ -48,21 +48,28 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         known = set()
         existing = MANIFEST.read_text().splitlines() if MANIFEST.exists() else []
+        existing_pairs = []
         for line in existing:
             try:
-                known.add(json.loads(line)["rel"])
+                rel = json.loads(line)["rel"]
+                known.add(rel)
             except (ValueError, KeyError, TypeError):
                 # TypeError is a line of valid JSON that isn't an object, like null:
                 # it must cost the line, not the run — this is reached after hours of
                 # hashing, with the exclusive ingest lock still held.
-                continue
+                rel = None
+            existing_pairs.append((line, rel))
 
         by_hash = defaultdict(list)
         new_lines = []
+        present = set()
         for path in sorted(ROOT.rglob("*")):
-            if not path.is_file() or path.name.startswith(".") or path.suffix.lower() not in MEDIA:
+            if not path.is_file() or path.name.startswith("."):
                 continue
             rel = str(path.relative_to(ROOT))
+            present.add(rel)
+            if path.suffix.lower() not in MEDIA:
+                continue
             try:
                 digest = sha256(path)
             except OSError as exc:
@@ -75,10 +82,18 @@ def main():
                 # The archive's files are the originals, so the original and archived hash match.
                 new_lines.append(json.dumps({"orig": digest, "sha": digest, "rel": rel}))
 
-        if not dry_run and new_lines:
+        # Compaction: drop entries whose archived file no longer exists (deleted over
+        # Samba, say) and lines that don't parse. photos-ingest copes with stale entries
+        # at read time; this collects them, so the manifest doesn't grow without bound.
+        # Only the index run compacts: it already walks the archive under the lock, and
+        # the hourly ingest stays append-only.
+        pruned = sum(1 for _, rel in existing_pairs if rel is None or rel not in present)
+        kept_lines = [line for line, rel in existing_pairs if rel is not None and rel in present]
+
+        if not dry_run and (new_lines or pruned):
             tmp = MANIFEST.with_name(MANIFEST.name + ".tmp")
             with tmp.open("w") as fh:
-                fh.write("".join(line + "\n" for line in existing + new_lines))
+                fh.write("".join(line + "\n" for line in kept_lines + new_lines))
                 # On disk before the rename: a power loss otherwise leaves an empty or
                 # truncated manifest, and with it duplicate detection for the whole
                 # archive, silently.
@@ -89,6 +104,8 @@ def main():
     dupes = {h: paths for h, paths in by_hash.items() if len(paths) > 1}
     for paths in dupes.values():
         print("duplicate: " + " = ".join(paths))
+    if pruned:
+        print(f"{'would prune' if dry_run else 'pruned'} {pruned} stale manifest line(s)")
     verb = "would index" if dry_run else "indexed"
     print(f"{verb} {len(new_lines)} file(s); {len(by_hash)} distinct content(s); "
           f"{sum(len(p) - 1 for p in dupes.values())} duplicate file(s)")

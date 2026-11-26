@@ -59,7 +59,7 @@ The tree follows one rule: `/usr/libexec/homelab/` holds what systemd units run,
 | **CI** | |
 | `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Image builds and signing](#image-builds-and-signing)) |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
-| `scripts/smoke-test.sh`, `scripts/test-*.sh` | The checks CI runs on every build |
+| `scripts/smoke-test.sh`, `scripts/check-docs.sh`, `scripts/test-*.sh` | The checks CI runs on every build |
 
 ## Image contents
 
@@ -621,7 +621,7 @@ Photos/YYYY/MM ──gotohp-upload, weekly──► Mirror Account
    The page also lists the files in `Inbox` and `Outbox`. Its **Ingest photos** button starts
    the same `photos-ingest` run as the timer, through `homelab-photos-ingest.path`, and shows
    whether it succeeded and its output.
-3. **Ingest on the server.** `homelab-photos-ingest.timer` runs it every hour. To run it by hand, use `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do. Before the first run, index the existing archive: `sudo photos-index --dry-run`, then `sudo photos-index`. Without the index, a phone upload of a photo already in the archive is filed a second time.
+3. **Ingest on the server.** `homelab-photos-ingest.timer` runs it every hour. To run it by hand, use `sudo photos-ingest`, or `sudo photos-ingest --dry-run` first to see what it would do. Before the first run, index the existing archive: `sudo photos-index --dry-run`, then `sudo photos-index`. Without the index, a phone upload of a photo already in the archive is filed a second time. An index run also drops manifest entries whose archived file is gone, so the manifest doesn't grow without bound.
    It switches to the `photos` user straight away, so it never parses files as root.
 4. **Pull the batch onto the Pixel XL.** Turn it on and charge it. Run its
    FolderSync profile, which copies the outbox from the server into a folder that

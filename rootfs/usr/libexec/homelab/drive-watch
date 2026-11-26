@@ -12,6 +12,9 @@ set -euo pipefail
 docs=/var/srv/data/Documents
 # Seconds with no change before a burst counts as finished. DRIVE_WATCH_QUIET is for tests.
 quiet="${DRIVE_WATCH_QUIET:-5}"
+# The quiet wait is paced in ticks of this length, which is also how often the sync's
+# state is probed while events arrive.
+tick=1
 
 # sync_running: succeeds while the Drive sync unit is starting, running or stopping.
 sync_running() {
@@ -29,13 +32,29 @@ while read -r _; do
     if sync_running; then
         overlaps=1
     fi
-    # Wait until the quiet period passes with no change, reading the events that arrive meanwhile.
-    # Any event that arrives while a sync runs marks the burst as the sync's own.
-    while read -r -t "$quiet" _; do
-        if [ "$overlaps" = 0 ]; then
-            if sync_running; then
-                overlaps=1
+    # Wait until the quiet period passes with no change, reading the events that arrive
+    # meanwhile. The events themselves are read as fast as they arrive — a burst of
+    # thousands, a large local copy, must not back up the pipe — and the sync's state is
+    # probed at most once a tick: any event that arrives while a sync runs marks the
+    # burst as the sync's own, and one probe a second sees that, because a run lasts
+    # tens of seconds once started. A burst that starts and ends entirely inside one
+    # tick next to a just-started sync can slip past; the start below is a no-op while
+    # a sync is active, and the sync's own downloads then form a burst of their own
+    # that the next probe drops.
+    quiet_left="$quiet"
+    probe_s=0
+    while [ "$quiet_left" -gt 0 ]; do
+        if read -r -t "$tick" _; then
+            quiet_left="$quiet"
+            now_s="${EPOCHSECONDS:-$(date +%s)}"
+            if [ "$now_s" -ne "$probe_s" ] && [ "$overlaps" = 0 ]; then
+                probe_s="$now_s"
+                if sync_running; then
+                    overlaps=1
+                fi
             fi
+        else
+            quiet_left=$(( quiet_left - tick ))
         fi
     done
     if [ "$overlaps" = 1 ]; then

@@ -42,4 +42,17 @@ grep -q "duplicate: 2020/01/a.jpg = album/b.jpg" "$work/run.log" || fail "the du
 python3 "$index" > /dev/null
 [ "$(wc -l < "$PHOTOS_SCRATCH/manifest" | tr -d ' ')" = 3 ] || fail "a second run added entries"
 
+# Compaction: entries whose archived file is gone, and lines that don't parse, are
+# dropped by a real run and only reported by a dry run.
+printf '{"orig": "gone", "sha": "gone", "rel": "2020/01/vanished.jpg"}\n' >> "$PHOTOS_SCRATCH/manifest"
+printf 'not json at all\n' >> "$PHOTOS_SCRATCH/manifest"
+python3 "$index" --dry-run > "$work/prune-dry.log"
+[ "$(wc -l < "$PHOTOS_SCRATCH/manifest" | tr -d ' ')" = 5 ] || fail "a dry run pruned the manifest"
+grep -q "would prune 2 stale manifest line(s)" "$work/prune-dry.log" \
+    || fail "the dry run did not report the stale lines"
+python3 "$index" > "$work/prune.log"
+[ "$(wc -l < "$PHOTOS_SCRATCH/manifest" | tr -d ' ')" = 3 ] || fail "compaction left the stale lines in place"
+grep -q "pruned 2 stale manifest line(s)" "$work/prune.log" \
+    || fail "the run did not report the pruned lines"
+
 echo "photos-index: PASS"

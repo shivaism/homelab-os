@@ -51,15 +51,13 @@ fw4_missing() {
 }
 
 backup_device() {
-    local alias="$1" dir="$base/$1" tmp tables
+    local alias="$1" dir="$base/$1" tmp tables nft_rc
     mkdir -p "$dir" || return 1
     tmp="$(mktemp -d "$dir/.tmp-XXXXXX")" || return 1
-    # Settings are copied out of the device's /tmp, which is cleaned up on the device either
-    # way. The cleanup is grouped with cat, so a failed sysupgrade doesn't leave a remote
-    # exit code of 0 and an empty archive behind. The first contact decides whether the
-    # device is there at all, so its stderr is what the skip decision reads; a device that
-    # drops later in the run still fails it.
-    if ! remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null && { cat /tmp/homelab-settings.tar.gz; rm -f /tmp/homelab-settings.tar.gz; }' > "$tmp/settings.tar.gz" 2> "$tmp/ssh.err"; then
+    # The archive is created on the device's /tmp, which is cleaned up on the device either
+    # way. The first contact decides whether the device is there at all, so its stderr is
+    # what the skip decision reads; a device that drops later in the run still fails it.
+    if ! remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null' > /dev/null 2> "$tmp/ssh.err"; then
         if unreachable "$(cat "$tmp/ssh.err")"; then
             rm -rf "$tmp"
             echo "$alias: unreachable, skipped"
@@ -69,17 +67,39 @@ backup_device() {
         return 1
     fi
     rm -f "$tmp/ssh.err"
-    remote "$alias" 'cat /etc/openwrt_release' > "$tmp/openwrt_release" || { rm -rf "$tmp"; return 1; }
-    remote "$alias" 'cat /etc/board.json' > "$tmp/board.json" || { rm -rf "$tmp"; return 1; }
-    remote "$alias" 'cat /etc/apk/world' > "$tmp/world" || { rm -rf "$tmp"; return 1; }
-    remote "$alias" 'apk list -I' > "$tmp/installed.txt" || { rm -rf "$tmp"; return 1; }
+    # The rest arrives in a second session, as one tar stream over the device's files, so
+    # a run costs two SSH connections per device instead of six. A missing or unreadable
+    # device file fails the run, as before: any step in the chain failing means no tar
+    # stream, and ssh exits nonzero. The firewall check travels along: its status file
+    # records nft's own exit code, so "nft failed" (the check is skipped) stays distinct
+    # from "the table list is empty" (the failure that matters).
+    if ! remote "$alias" '
+        rm -rf /tmp/hb-bundle &&
+        mkdir -p /tmp/hb-bundle &&
+        cp /tmp/homelab-settings.tar.gz /etc/openwrt_release /etc/board.json /etc/apk/world /tmp/hb-bundle/ &&
+        apk list -I > /tmp/hb-bundle/installed.txt &&
+        rm -f /tmp/homelab-settings.tar.gz &&
+        if nft list tables > /tmp/hb-bundle/nft-tables 2>/dev/null; then
+            echo 0 > /tmp/hb-bundle/nft.rc
+        else
+            echo $? > /tmp/hb-bundle/nft.rc
+        fi &&
+        tar -C /tmp/hb-bundle -cf - .
+    ' 2> "$tmp/bundle.err" | tar -xf - -C "$tmp"; then
+        echo "backup failed: $alias: collecting the device files failed:" >&2
+        cat "$tmp/bundle.err" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
     # Runtime state the backup cannot see: a correct config proves nothing about the
     # ruleset actually loaded, and a firewall restart that dies mid-load — a dropped
     # console session is enough — leaves no table at all. Every traffic check then
     # passes, since nothing is filtered, and only outbound dying for lack of masquerade
     # shows it. Alert urgent and keep the snapshot; a lost connection right after a
     # working one is a flake, so it is said, not alerted.
-    if tables="$(remote "$alias" 'nft list tables')"; then
+    nft_rc="$(cat "$tmp/nft.rc" 2>/dev/null || echo 1)"
+    if [ "$nft_rc" = 0 ]; then
+        tables="$(cat "$tmp/nft-tables")"
         if fw4_missing "$tables"; then
             "$notify" urgent "Router firewall: $alias" \
                 "no inet fw4 table on $alias: no firewall rules are loaded. Restart the firewall detached, so a dropped session cannot kill the load, and verify with nft list tables." \
