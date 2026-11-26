@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Prints one SHA-256 that covers an image's contents: every file and symlink on
-# the root filesystem, each file's and directory's mode, and the list of installed
-# packages. If anything in the image changes, the output changes. CI uses it to
-# skip publishing an image that is identical to the published one.
+# the root filesystem, each file's and directory's mode and type, the symlink
+# targets, and the list of installed packages. If anything in the image changes,
+# the output changes. CI uses it to skip publishing an image that is identical to
+# the published one.
 #
 # Excluded paths hold runtime or build-time noise, not image contents:
 #   /proc /sys /dev /run /tmp                kernel and runtime mounts
@@ -44,8 +45,11 @@ skip='-path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp
       -o -path /usr/lib/fontconfig/cache
       -o -path /etc/shadow -o -path /etc/shadow-'
 find / -xdev \( $skip \) -prune -o -type f -print0 | sort -z | xargs -0 sha256sum
-find / -xdev \( $skip \) -prune -o \( -type d -o -type f -o -type l \) -printf '%m %p\n' | sort
-find / -xdev \( $skip \) -prune -o -type l -printf '%p -> %l\n' | sort
+# One walk carries the modes, the types and the symlink targets: %l is empty for
+# everything that isn't a symlink. This used to be two walks, one for the modes and
+# one for the targets; merging them changes the fingerprint's bytes, so the first
+# build after this change publishes once even though nothing in the image changed.
+find / -xdev \( $skip \) -prune -o \( -type d -o -type f -o -type l \) -printf '%m %y %p %l\n' | sort
 rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH} %{SIGMD5}\n' | sort
 SCRIPT
 }
