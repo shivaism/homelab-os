@@ -103,17 +103,16 @@ write_status() {
 
 # The heartbeat's text, read back from the live status: how many files are done, how long the
 # run has taken, how long since a file last completed — the gap that grows when a run is
-# stuck — and, once the rate so far allows one, an ETA. The status JSON is written by this
-# script itself, so the shell's parameter expansion reads it; no JSON parser or sed dialect
-# is involved.
+# stuck — and, once the rate so far allows one, an ETA. The status is one JSON line this
+# script wrote itself; jq reads it, and a missing or torn file reads as zeros, which is
+# the "none finished yet" shape.
 progress_line() {
-    local s files_done files_total files_failed started updated now_s start_s up_s elapsed since pct remain eta failed_note
-    s="$(cat "$live_status" 2>/dev/null || true)"
-    files_done="${s##*\"files_done\":}"; files_done="${files_done%%[!0-9]*}"
-    files_total="${s##*\"files_total\":}"; files_total="${files_total%%[!0-9]*}"
-    files_failed="${s##*\"files_failed\":}"; files_failed="${files_failed%%[!0-9]*}"; files_failed="${files_failed:-0}"
-    started="${s##*\"started\":\"}"; started="${started%%\"*}"
-    updated="${s##*\"updated\":\"}"; updated="${updated%%\"*}"
+    local files_done files_total files_failed started updated now_s start_s up_s elapsed since pct remain eta failed_note
+    files_done=0; files_total=0; files_failed=0; started=""; updated=""
+    IFS=$'\t' read -r files_done files_total files_failed started updated \
+        < <(jq -r '[(.files_done // 0), (.files_total // 0), (.files_failed // 0),
+                    (.started // ""), (.updated // "")] | @tsv' "$live_status" 2>/dev/null) \
+        || true
     now_s="$(date +%s)"
     start_s="$(date -d "$started" +%s 2>/dev/null || echo "$now_s")"
     up_s="$(date -d "$updated" +%s 2>/dev/null || echo "$now_s")"
