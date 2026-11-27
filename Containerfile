@@ -128,6 +128,7 @@ RUN chmod 0440 /etc/sudoers.d/agent \
         photos-review.service \
         homelab-photos-ingest.timer \
         homelab-photos-ingest.path \
+        homelab-smart-alert.path \
         homelab-gotohp-update.timer \
         homelab-gotohp-upload.timer \
         homelab-health.timer \
@@ -141,5 +142,5 @@ RUN chmod 0440 /etc/sudoers.d/agent \
         beszel-agent.service \
     && /usr/libexec/homelab/subuids-sync \
     && systemctl --global enable podman-auto-update.timer \
-    && find /run /tmp -mindepth 1 -delete 2>/dev/null || true \
+    && (find /run /tmp -mindepth 1 -delete 2>/dev/null || true) \
     && bootc container lint

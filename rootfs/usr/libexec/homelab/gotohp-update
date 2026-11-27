@@ -41,7 +41,7 @@ fi
 
 current=""
 [ -r "$version_file" ] && current="$(tr -d '[:space:]' < "$version_file")"
-if [ "$current" = "$tag" ] && [ -x "$bin_dir/gotohp-cli" ]; then
+if [ "$current" = "$tag" ] && [ -x "$bin_dir/gotohp-cli" ] && [ -s "$bin_dir/gotohp-cli" ]; then
     echo "gotohp-update: $tag is installed; nothing to do"
     exit 0
 fi
@@ -67,8 +67,10 @@ actual="$(sha256sum "$work/gotohp-cli" | awk '{ print $1 }')"
 # half-written binary, and the upload job never sees one.
 mkdir -p "$bin_dir"
 install -m 0755 "$work/gotohp-cli" "$bin_dir/.gotohp-cli.new"
+sync "$bin_dir/.gotohp-cli.new" 2>/dev/null || true
 mv -f "$bin_dir/.gotohp-cli.new" "$bin_dir/gotohp-cli"
 printf '%s\n' "$tag" > "$version_file.new"
+sync "$version_file.new" 2>/dev/null || true
 mv -f "$version_file.new" "$version_file"
 
 echo "gotohp-update: installed gotohp-cli $tag (was ${current:-none})"

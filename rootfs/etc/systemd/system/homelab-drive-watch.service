@@ -1,6 +1,7 @@
 [Unit]
 Description=Start a Drive sync shortly after Documents/ changes
 Requires=var-srv-data.mount
+Wants=homelab-data-dirs.service
 After=var-srv-data.mount homelab-data-dirs.service
 
 [Service]
@@ -19,7 +20,8 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=
+# CAP_DAC_READ_SEARCH lets root watch 0770/0700 folders owned by docs-sync without write bypass.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

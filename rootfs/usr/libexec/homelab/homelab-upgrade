@@ -30,10 +30,12 @@ say "Booted now: $current"
 # other failures below. jq runs with -e, so a missing token or a missing amd64 manifest
 # is a nonzero exit, which the guards catch. The parses keep stderr quiet: curl's own
 # stderr names the cause (a timeout, a refusal), and the guards are the report.
-token="$(curl -fsS -m 30 'https://ghcr.io/token?scope=repository:shivaism/homelab-os:pull' |
+token="$(curl --proto '=https' --proto-redir '=https' -fsS -m 30 \
+    'https://ghcr.io/token?scope=repository:shivaism/homelab-os:pull' |
     jq -re .token 2>/dev/null)" || {
     say "Could not get a registry token. Nothing changed."; exit 1; }
-index="$(curl -fsS -m 60 -H "Authorization: Bearer $token" \
+index="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+    curl --proto '=https' --proto-redir '=https' -fsS -m 60 -K - \
     -H 'Accept: application/vnd.oci.image.index.v1+json' \
     https://ghcr.io/v2/shivaism/homelab-os/manifests/stable)" || {
     say "Could not read :stable. Nothing changed."; exit 1; }
@@ -77,8 +79,12 @@ say "Step 4/4: finalise, check the default, and reboot"
 # Finalise the staged image now, while the system is running. Doing it at shutdown fails,
 # because OSTree can't remount /boot read-write then, and the staged image is dropped.
 mount -o remount,rw /boot 2>/dev/null || true
-say "Finalising the staged image (ostree admin finalize-staged)"
-ostree admin finalize-staged || { say "Could not finalise the staged image. Not rebooting."; exit 1; }
+if [ -e /run/ostree/staged-deployment ]; then
+    say "Finalising the staged image (ostree admin finalize-staged)"
+    ostree admin finalize-staged || { say "Could not finalise the staged image. Not rebooting."; exit 1; }
+else
+    say "Staged image already finalised into a pending deployment."
+fi
 
 # set-default takes a deployment's index in the list that ostree admin status prints, not its
 # checksum. Index 0 is the default, the one the next boot uses. Each deployment line carries

@@ -83,15 +83,16 @@ find "$state" -maxdepth 1 -name '.export-*' -type d -mtime +1 -exec rm -rf {} + 
 
 # git reads the token through askpass, and curl reads it through a header file.
 # In both cases the token moves by file, never in argv.
-cat > "$work/askpass" <<EOF
+cat > "$work/askpass" <<'EOF'
 #!/bin/sh
-case "\$1" in
+case "$1" in
     "Username"*) echo x-access-token ;;
-    *) cat "$token_file" ;;
+    *) cat "$HOMELAB_GITHUB_TOKEN_FILE" ;;
 esac
 EOF
 chmod 700 "$work/askpass"
 export GIT_ASKPASS="$work/askpass"
+export HOMELAB_GITHUB_TOKEN_FILE="$token_file"
 
 printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$token_file")" > "$work/auth"
 chmod 600 "$work/auth"
@@ -144,7 +145,9 @@ drop_stale() {
     fi
     while IFS= read -r f; do
         [ -n "$f" ] || continue
-        rm -f -- "$dest/$f" || return 1
+        if [ -f "$dest/$f" ] || [ -L "$dest/$f" ]; then
+            rm -f -- "$dest/$f" || return 1
+        fi
         d="$(dirname -- "$dest/$f")"
         while [ "$d" != "$dest" ] && rmdir -- "$d" 2>/dev/null; do d="$(dirname -- "$d")"; done
     done <<< "$stale"
@@ -157,18 +160,15 @@ export_repo() {
     # Each step ends in "|| return 1". This function runs inside an if, where bash ignores set -e,
     # so without these a failed step would still record the repo as exported.
     #
-    # The working tree from the shallow clone is copied in with rsync -c, which writes only the
-    # files whose contents changed. There is no --delete: files the folder has that the repo
-    # doesn't are left alone (see drop_stale for the files the repo has dropped). The export
-    # doesn't use git archive and tar: tar's writes failed with ENOSYS inside this unit, while
-    # git's writes in the same clone worked. The .git directory is left out.
+    # Drop stale tracked files before rsync so file<->directory replacements never fail with
+    # "Is a directory" (rm) or "cannot delete non-empty directory" (rsync without --delete).
     git clone --quiet --depth 1 "https://github.com/$full.git" "$src" || return 1
     sha="$(git -C "$src" rev-parse HEAD)" || return 1
     mkdir -p "$dest" || return 1
-    rsync -rlc --exclude=.git "$src/" "$dest/" || return 1
     (cd "$src" && find . \( -type f -o -type l \) -not -path './.git/*' | sed 's#^\./##' | LC_ALL=C sort) \
         > "$work/$name.files" || return 1
     drop_stale "$name" "$dest" "$work/$name.files" || return 1
+    rsync -rlc --exclude=.git "$src/" "$dest/" || return 1
     mv -f "$work/$name.files" "$state/$name.files" || return 1
     printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$dest/.export" || return 1
     rm -rf "$src"
@@ -253,8 +253,10 @@ for g in "$projects"/*/; do
 done
 
 exported=0
-while IFS=$'\t' read -r group name full pushed; do
-    [ -n "${name:-}" ] || continue
+while IFS=$'\x1f' read -r group name full pushed; do
+    case "${name:-}" in
+        ''|.|..|-*|*[!A-Za-z0-9._-]*) continue ;;
+    esac
     if [ "$group" = archive ]; then
         # Archive repos are never exported. A copy from before the group was archived is removed.
         if [ -f "$projects/$name/.export" ]; then
@@ -279,9 +281,11 @@ while IFS=$'\t' read -r group name full pushed; do
         log "exporting $name failed"
         failed=1
     fi
-done < <(jq -r 'select(any(.topics[]?; startswith("group-")))
-                | [([.topics[]? | select(startswith("group-"))] | sort | first | ltrimstr("group-")),
-                   .name, .full_name, .pushed_at] | @tsv' "$repos")
+done < <(jq -r 'select(.pushed_at != null and .pushed_at != "")
+                | select(any(.topics[]?; startswith("group-") and length > 6))
+                | [([.topics[]? | select(startswith("group-") and length > 6)] | sort | first | ltrimstr("group-")),
+                   (.name // ""), (.full_name // ""), (.pushed_at // "")]
+                | map(tostring) | join("\u001f")' "$repos")
 
 # The raise for anything above the sync's guard was already recorded by removed() as the
 # removals happened, so nothing is written here — a run killed part-way through still

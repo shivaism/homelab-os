@@ -1,22 +1,23 @@
-# Paths the cold backup skips, one pattern per line. rsync anchors a pattern that contains a
-# slash to each transfer's root, so this one file serves every source: the first pattern only
-# matches under Apps/, the second only under the homelab state. See the README, "Cold backup".
+# Paths the cold backup skips, one pattern per line. Leading "/" anchors a pattern to each
+# transfer's root (Apps/, Documents/, state/, Photos/), so "/secrets/credential.secret" skips
+# state/secrets/credential.secret without skipping matching paths nested inside Documents/.
+# See the README, "Cold backup".
 
 # The live Vaultwarden database. Its consistent nightly copy is in dumps/, written before the
 # restic backup runs, and that dump is what a restore should use. The live file can be torn: a
 # copy taken between writes may pair a database state with a WAL that doesn't match it. This
 # is the same exclusion restic has (rootfs/usr/share/homelab/excludes/restic); keep the two
 # lists in step.
-vaultwarden/db.sqlite3*
+/vaultwarden/db.sqlite3*
 
 # The systemd-creds host key. With it, every .cred file on the drive would decrypt: the rclone
 # tokens, the restic password, the mail password. It stays only in the Vaultwarden vault (see
 # the README, "Recovery"), so the .cred files on the drive are ciphertext until it is fetched.
-secrets/credential.secret
+/secrets/credential.secret
 
 # The live beszel database: the hub writes to it constantly, so a copy is torn and its
 # checksum will not match by the time the run verifies it — the verify would fail on every
 # run. Beszel has no nightly dump, but its metrics history is replaceable, and restic still
 # snapshots it best-effort, so this stays out of the cold copy only; excludes/restic keeps
 # vaultwarden/db.sqlite3* as its only database exclusion.
-beszel/data.db*
+/beszel/data.db*

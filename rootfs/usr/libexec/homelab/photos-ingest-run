@@ -7,4 +7,4 @@
 set -u
 scratch="${PHOTOS_SCRATCH:-/var/srv/data/Scratch/Photos}"
 ingest="${PHOTOS_INGEST:-/usr/bin/photos-ingest}"
-"$ingest" > "$scratch/.ingest-log" 2>&1
+exec "$ingest" > "$scratch/.ingest-log" 2>&1

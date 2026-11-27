@@ -19,13 +19,15 @@ SECRETS_DIR="${HOMELAB_SECRETS_DIR:-/var/lib/homelab/secrets}"
 GOTOHP_STATE="${HOMELAB_GOTOHP_STATE:-/var/lib/gotohp/state}"
 DATA_ROOT="${HOMELAB_DATA_ROOT:-/var/srv/data}"
 GITHUB_EXPORT_STAMP="${HOMELAB_GITHUB_EXPORT_STAMP:-/var/lib/github-export/last-success}"
+USER_RUN_DIR="${HOMELAB_USER_RUN_DIR:-/run/user}"
+SMART_PENDING_DIR="$STATE/smart-pending"
 now="$(date +%s)"
 
 ACTIVE_FILE="$(mktemp)"
 STATUS_FILE="$(mktemp)"
 KEEP_FILE="$(mktemp)"
 trap 'rm -f "$ACTIVE_FILE" "$STATUS_FILE" "$KEEP_FILE"' EXIT
-mkdir -p "$ALERTS" "$STATE/backups" "$STATE/probes"
+mkdir -p "$ALERTS" "$STATE/backups" "$STATE/probes" "$SMART_PENDING_DIR"
 
 # raise <key> <priority> <message>: records a problem that is present now.
 raise() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$ACTIVE_FILE"; }
@@ -93,6 +95,24 @@ check_units() {
         count=$((count + 1))
         raise "unit-$unit" urgent "systemd unit failed: $unit"
     done <<< "$out"
+    # Also inspect the rootless container user managers (caddy, vaultwarden, beszel).
+    local entry uid uname uout
+    for entry in 901:caddy 902:vaultwarden 903:beszel; do
+        uid="${entry%%:*}"
+        uname="${entry#*:}"
+        [ -S "$USER_RUN_DIR/$uid/bus" ] || continue
+        command -v setpriv >/dev/null 2>&1 || continue
+        if uout="$(setpriv --reuid="$uid" --regid="$uid" --clear-groups \
+            env XDG_RUNTIME_DIR="$USER_RUN_DIR/$uid" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=$USER_RUN_DIR/$uid/bus" \
+            systemctl --user --failed --plain --no-legend 2>/dev/null)"; then
+            while read -r unit _; do
+                [ -n "$unit" ] || continue
+                count=$((count + 1))
+                raise "user-unit-$uname-$unit" urgent "user unit failed ($uname): $unit"
+            done <<< "$uout"
+        fi
+    done
     if [ "$count" -eq 0 ]; then
         note "✅ failed units: 0"
     else
@@ -299,9 +319,12 @@ check_gotohp() {
             return
         fi
         # The status file is one JSON line that gotohp-upload wrote itself. jq reads it;
-        # a torn file or a missing key reads as "unreadable" rather than as zeros.
-        row="$(jq -r '[.updated // "", .files_done // 0, .files_total // 0] | @tsv' "$status_file" 2>/dev/null)" || row=""
-        IFS=$'\t' read -r updated files_done files_total <<< "$row" || true
+        # a torn file or a pre-heartbeat "done" file from last week reads as "unreadable".
+        row="$(jq -r 'select(.state == "running")
+                      | [(.updated // ""), (.files_done // 0), (.files_total // 0)]
+                      | map(tostring) | join("\u001f")' "$status_file" 2>/dev/null)" || row=""
+        updated=""; files_done=0; files_total=0
+        IFS=$'\x1f' read -r updated files_done files_total <<< "$row" || true
         if [ -z "$updated" ]; then
             note "🔄 mirror job: running, status unreadable"
             return
@@ -324,10 +347,11 @@ check_gotohp() {
     # and anything unrecognized say nothing here.
     local ok uploaded skipped failed archive_total archive_removed finished fin_s age_h
     row="$(jq -r 'select(.state == "done")
-                  | [.ok, .uploaded, .skipped, .failed, .archive_total, .archive_removed, .finished]
-                  | @tsv' "$status_file" 2>/dev/null)" || row=""
+                  | [.ok, (.uploaded // ""), (.skipped // ""), (.failed // ""),
+                     (.archive_total // ""), (.archive_removed // ""), (.finished // "")]
+                  | map(tostring) | join("\u001f")' "$status_file" 2>/dev/null)" || row=""
     [ -n "$row" ] || return 0
-    IFS=$'\t' read -r ok uploaded skipped failed archive_total archive_removed finished <<< "$row"
+    IFS=$'\x1f' read -r ok uploaded skipped failed archive_total archive_removed finished <<< "$row"
     fin_s="$(date -d "$finished" +%s 2>/dev/null || echo "$now")"
     age_h=$(( (now - fin_s) / 3600 ))
     [ "$age_h" -ge 0 ] || age_h=0
@@ -371,6 +395,17 @@ send_alerts() {
     for old in "$ALERTS"/*; do
         [ -e "$old" ] || continue
         grep -qxF "$old" "$KEEP_FILE" || rm -f "$old"
+    done
+
+    # Retry any real-time SMART alert whose immediate delivery failed during a network blip.
+    local sf stitle sbody
+    for sf in "$SMART_PENDING_DIR"/*.alert; do
+        [ -f "$sf" ] || continue
+        stitle=""; sbody=""
+        { IFS= read -r stitle || true; sbody="$(cat)"; } < "$sf"
+        if "$NOTIFY" high "${stitle:-SMART warning}" "$sbody" < /dev/null; then
+            rm -f "$sf"
+        fi
     done
 }
 
@@ -427,8 +462,14 @@ url_file="$ALERTING_DIR/healthchecks-url"
 if [ -r "$url_file" ]; then
     hb_url="$(tr -d '[:space:]' < "$url_file")"
     if [ -n "$hb_url" ]; then
-        printf 'url = "%s"\n' "$hb_url" | curl -fsS -m 10 --retry 2 -o /dev/null -K - \
-            || logger -t homelab-health -p user.warning -- "heartbeat ping failed"
+        case "$hb_url" in
+            *\"*|*\\*) logger -t homelab-health -p user.warning -- "invalid healthchecks-url" ;;
+            https://*)
+                printf 'url = "%s"\n' "$hb_url" | curl -fsS -m 10 --retry 2 -o /dev/null -K - \
+                    || logger -t homelab-health -p user.warning -- "heartbeat ping failed"
+                ;;
+            *) logger -t homelab-health -p user.warning -- "invalid healthchecks-url" ;;
+        esac
     fi
 fi
 exit 0

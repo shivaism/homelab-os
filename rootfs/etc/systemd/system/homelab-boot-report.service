@@ -10,8 +10,9 @@ After=homelab-upgrade-verify.service
 Type=oneshot
 ExecStart=/usr/libexec/homelab/homelab-boot-report
 TimeoutStartSec=60
-ProtectSystem=strict
-ReadWritePaths=/var/lib/homelab-health
+# ProtectSystem=full keeps /usr, /boot, and /etc read-only while allowing bootc status
+# to acquire its OSTree and container-storage locks under /run and /var.
+ProtectSystem=full
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

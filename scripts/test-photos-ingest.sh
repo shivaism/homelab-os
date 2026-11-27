@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks photos-ingest's filing rules on a temporary inbox. A WhatsApp file is held even with
 # a real date. A file with a real date is filed by month. A file with no date is held. A
-# copy of an archived file is removed from the inbox. Needs exiftool and jq.
+# copy of an archived file is removed from the inbox. Needs exiftool and python3.
 #
 # Usage: scripts/test-photos-ingest.sh
 set -euo pipefail
@@ -51,7 +51,7 @@ grep -q "needs a date (open photos-review): nodate.jpg" "$work/log" \
 
 # The outbox holds a copy, not a link: editing the outbox file leaves the archive alone.
 [ -f "$PHOTOS_SCRATCH/Outbox/holiday.jpg" ] || fail "holiday.jpg was not copied into the outbox"
-[ "$(stat -c %i "$PHOTOS_SCRATCH/Outbox/holiday.jpg")" != "$(stat -c %i "$PHOTOS_ROOT/2021/07/holiday.jpg")" ] \
+[ ! "$PHOTOS_SCRATCH/Outbox/holiday.jpg" -ef "$PHOTOS_ROOT/2021/07/holiday.jpg" ] \
     || fail "the outbox file is a hard link to the archive"
 cmp -s "$PHOTOS_SCRATCH/Outbox/holiday.jpg" "$PHOTOS_ROOT/2021/07/holiday.jpg" \
     || fail "the outbox copy does not match the archive"
@@ -77,20 +77,36 @@ grep -q "no longer matches the manifest" "$work/log" || fail "the changed archiv
 # ordinary duplicate — not another filed copy piling up.
 add_photo holiday-third.jpg "2021:07:04 10:00:00"
 run_ingest
-[ ! -e "$inbox/holiday-third.jpg" ] || fail "after an in-place edit, the next upload of the same content was not a duplicate"
+[ ! -e "$inbox/holiday-third.jpg" ] || fail "holiday-third.jpg remained in the inbox"
+[ ! -e "$PHOTOS_ROOT/2021/07/holiday-third.jpg" ] \
+    || fail "after an in-place edit, the next upload was archived instead of deduplicated"
 
 # A duplicate entry whose archived file has vanished must not disable duplicate
 # detection forever: the next upload of that content files a fresh copy and takes
 # over the entry, so a third upload is a duplicate again instead of piling up.
-add_photo holiday-vanish.jpg "2021:07:04 10:00:00"
+add_photo holiday-vanish.jpg "2021:08:05 10:00:00"
 run_ingest
-rm -f "$PHOTOS_ROOT/2021/07/holiday-vanish.jpg"
-add_photo holiday-vanish-again.jpg "2021:07:04 10:00:00"
+[ -f "$PHOTOS_ROOT/2021/08/holiday-vanish.jpg" ] || fail "holiday-vanish.jpg was not filed"
+rm -f "$PHOTOS_ROOT/2021/08/holiday-vanish.jpg"
+add_photo holiday-vanish-again.jpg "2021:08:05 10:00:00"
 run_ingest
-[ -f "$PHOTOS_ROOT/2021/07/holiday-vanish-again.jpg" ] || fail "the upload after a vanished archive copy was not filed"
-add_photo holiday-vanish-third.jpg "2021:07:04 10:00:00"
+[ -f "$PHOTOS_ROOT/2021/08/holiday-vanish-again.jpg" ] || fail "the upload after a vanished archive copy was not filed"
+add_photo holiday-vanish-third.jpg "2021:08:05 10:00:00"
 run_ingest
-[ ! -e "$inbox/holiday-vanish-third.jpg" ] || fail "duplicates were not detected again after the entry was refreshed"
+[ ! -e "$inbox/holiday-vanish-third.jpg" ] || fail "holiday-vanish-third.jpg remained in the inbox"
+[ ! -e "$PHOTOS_ROOT/2021/08/holiday-vanish-third.jpg" ] \
+    || fail "duplicates were archived instead of deduplicated after the entry was refreshed"
+
+# Colliding multi-byte UTF-8 names near NAME_MAX (255 bytes) truncate safely by bytes without Errno 36.
+long_utf8="$(python3 -c 'print("가" * 82 + ".jpg")')"
+add_photo "$long_utf8" "2021:09:01 10:00:00"
+run_ingest
+[ -f "$PHOTOS_ROOT/2021/09/$long_utf8" ] || fail "initial long UTF-8 photo was not filed"
+add_photo "$long_utf8" "2021:09:02 10:00:00"
+run_ingest
+[ ! -e "$inbox/$long_utf8" ] || fail "colliding long UTF-8 photo was not filed"
+[ "$(find "$PHOTOS_ROOT/2021/09" -type f | wc -l | tr -d ' ')" = 2 ] \
+    || fail "colliding long UTF-8 photo did not create a second unique file"
 
 # A file changed in the last minute waits for the next run, and the run says so.
 add_photo just-saved.jpg "2021:07:04 10:00:00"

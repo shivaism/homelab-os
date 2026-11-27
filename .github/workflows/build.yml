@@ -1,13 +1,16 @@
 name: Build bootc OS image
 
 on:
-  # Documentation, unit tests, and lint config don't affect the OS image.
+  # Documentation, unit tests, lint config, and Caddy-only files don't affect the OS image.
   pull_request:
     paths-ignore:
       - "**.md"
       - "scripts/test-*.sh"
       - "scripts/check-docs.sh"
+      - "containers/caddy/**"
       - ".github/workflows/lint.yml"
+      - ".github/workflows/build-caddy.yml"
+      - ".github/dependabot.yml"
       - ".github/lint/**"
   push:
     branches:
@@ -16,7 +19,10 @@ on:
       - "**.md"
       - "scripts/test-*.sh"
       - "scripts/check-docs.sh"
+      - "containers/caddy/**"
       - ".github/workflows/lint.yml"
+      - ".github/workflows/build-caddy.yml"
+      - ".github/dependabot.yml"
       - ".github/lint/**"
   # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC). It publishes only
   # when the image contents changed, so the server reboots only when there's

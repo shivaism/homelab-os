@@ -147,9 +147,11 @@ run_sync
 [ ! -e "$lock" ] || fail "a stale lock whose PID was reused by a non-rclone process was not removed"
 
 if [ -r "/proc/$$/comm" ]; then
-    # Use a small script rather than copying /bin/sleep: Ubuntu 26.04's uutils coreutils
-    # is a multicall binary that rejects an unknown argv[0] ("rclone").
-    printf '#!/bin/bash\nsleep 30\n' > "$work/rclone"
+    # Use a zero-child FIFO read rather than copying /bin/sleep: Ubuntu 26.04's uutils
+    # coreutils rejects an unknown argv[0] ("rclone"), and spawning a child sleep leaves an
+    # orphaned process holding CI's stdout pipe open after kill.
+    mkfifo "$work/rclone.fifo"
+    printf '#!/bin/bash\nread -r _ <> "%s/rclone.fifo"\n' "$work" > "$work/rclone"
     chmod +x "$work/rclone"
     "$work/rclone" &
     live_rclone_pid=$!

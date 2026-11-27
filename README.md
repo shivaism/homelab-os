@@ -43,7 +43,7 @@ The image is **public**, so it contains no secrets, passwords, private keys, or 
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
 | `rootfs/etc/samba/smb.conf` | SMB3 shares (`Documents`, `Photos`, `Scratch`) |
-| `rootfs/usr/libexec/homelab/` | Unit scripts: `lib.sh`, `drive-*`, `restic-backup`, `vaultwarden-*`, `router-backup`, `github-export`, `photos-review`, `gotohp-*`, `homelab-*`, `caddy-prepare`, `creds-key-sync`, `subuids-sync`, `smart-notify` |
+| `rootfs/usr/libexec/homelab/` | Unit scripts: `lib.sh`, `drive-*`, `restic-backup`, `vaultwarden-*`, `router-backup`, `github-export`, `photos-*`, `gotohp-*`, `homelab-*`, `caddy-prepare`, `creds-key-sync`, `subuids-sync`, `smart-*` |
 | `rootfs/usr/bin/` | Interactive CLIs: `cold-backup`, `photos-ingest`, `photos-index`, symlink `homelab-upgrade` |
 | `rootfs/usr/lib/homelab/photos_common.py` | Shared photo rules, EXIF batching, and JSONL helpers |
 | `rootfs/usr/share/homelab/` | `caddy/Caddyfile`, `excludes/`, `health/`, `mail/msmtprc.example`, `photos-review/` UI |
@@ -224,7 +224,7 @@ Two-way sync between `/var/srv/data/Documents/` and the Main Account's Google Dr
 
 ### Backups
 
-All backup timers ship enabled and skip cleanly until their credentials exist.
+All credential-gated backup timers ship enabled and skip cleanly until their credentials exist (`homelab-router-backup.timer` runs once `/root/.ssh/config` defines `router`/`wifi`).
 
 - **Vaultwarden dump (`homelab-vaultwarden-dump.timer`, 01:30):** Runs `sqlite3 .backup` as `vaultwarden` into `Apps/vaultwarden/dumps/db.sqlite3`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
 - **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to `router` and `wifi` (root's SSH config), collects `sysupgrade -b` archives + release/board/package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Unreachable devices are skipped; custom files must be listed in the router's `/etc/sysupgrade.conf`. Restore on a reflashed router with `sysupgrade -r`.
@@ -343,7 +343,7 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 **Key behavior & isolation:**
 
 - **Shared rules (`photos_common.py`):** Non-media files, dotfiles, symlinks, subfolders, and files modified in the last minute are skipped. Camera originals with usable EXIF dates (`DateTimeOriginal`/`CreateDate`/`MediaCreateDate`, 1990–2099) file automatically; WhatsApp (`IMG/VID-YYYYMMDD-WA*`) and WeChat (`mmexport*`) files always require review.
-- **Duplicates & safety:** Deduplicated by original pre-review SHA-256 against `manifest` (verifying the archived copy on disk hasn't been modified over Samba). Outbox receives copies (not hard links). Both tools share `.ingest.lock` and run unprivileged as `photos` (`photos-review` mounts `Photos/` read-only; `photos-ingest` runs with `PrivateNetwork=yes` and isolated `HOME=/nonexistent`).
+- **Duplicates & safety:** Deduplicated by original pre-review SHA-256 against `manifest` (verifying the archived copy on disk hasn't been modified over Samba). Outbox receives copies (not hard links). All three tools share `.ingest.lock` and run unprivileged as `photos` (`photos-review` mounts `Photos/` read-only; `photos-ingest` runs with `PrivateNetwork=yes` and isolated `HOME=/nonexistent`).
 - **Thumbnails & config:** `vipsthumbnail` for images, `ffmpegthumbnailer` for supported videos, cached in `/var/cache/photos-review/` (pruned after 30 days). Optional overrides (`PHOTOS_REVIEW_BIND`, `PHOTOS_REVIEW_HOSTS`) go in `/var/lib/homelab/config/photos-review.env`.
 - **Missing files / audits:** Re-copy missing batches from `Photos/YYYY/MM/` to `Scratch/Photos/Outbox/`. Periodically audit Google Photos via [Google Takeout](https://takeout.google.com).
 
@@ -399,22 +399,22 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
    read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
      --name=cloudflare_token - /var/lib/homelab/secrets/cloudflare_token.cred && unset TOKEN
    ```
-2. Generate and edit the allow-list (fails closed to loopback until edited) and router/AP addresses:
+2. Generate and edit the allow-list (fails closed to loopback until edited), decrypt the token, and set router/AP addresses:
    ```bash
-   sudo systemctl start homelab-caddy-config.service
+   sudo systemctl start homelab-caddy-config.service homelab-caddy-creds.service
    sudo vi /var/lib/homelab/config/caddy-allowed.caddyfile
    # (home_networks) { @home remote_ip <main-vlan>/24 <vpn-subnet>/24 <homelab-vlan>/24 <ap-mgmt-subnet>/24 }
    sudo vi /var/lib/homelab/config/caddy.env
    # ROUTER_ADDRESS=<router-address>
    # AP_ADDRESS=<ap-address>
    ```
-3. Verify status: `sudo systemctl --user -M caddy@ status caddy.service`.
+3. Restart and verify status: `sudo systemctl --user -M caddy@ restart caddy.service && sudo systemctl --user -M caddy@ status caddy.service`.
 
 </details>
 
 ### Vaultwarden
 
-Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:80`). State lives in `/var/srv/data/Apps/vaultwarden`. Admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists.
+Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`. Admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists.
 
 <details>
 <summary>One-time account creation</summary>
@@ -490,12 +490,12 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 
 - Add the `.pub` key to `/etc/dropbear/authorized_keys` on both OpenWrt devices (no `from=` option — dropbear rejects it).
 - Link the key into `/root/.ssh/` and add `router`/`wifi` aliases in `/root/.ssh/config` (`BatchMode yes`, `StrictHostKeyChecking accept-new`).
-- **Test:** `sudo ssh -i /var/lib/homelab/secrets/router_ed25519 -o IdentitiesOnly=yes -o PasswordAuthentication=no root@<router-address> true && echo ok`
+- **Test (pins both host keys in `/root/.ssh/known_hosts`):** `sudo ssh router true && sudo ssh wifi true && echo ok`
 - **Revoke:** Delete from both routers' `/etc/dropbear/authorized_keys` first, then delete the private key.
 
 ### Automation account
 
-`agent` (UID 1001) is a read-only inspection account with SSH forwarding disabled (`Match User agent` + key restrictions). `rootfs/etc/sudoers.d/agent` permits only validated wrappers (`/usr/libexec/homelab/agent-status`, `/usr/libexec/homelab/agent-journal`) and `NOEXEC` read-only `bootc status` / `smartctl` commands. Revoke by removing its key and dropping it from `AllowUsers`.
+`agent` (UID 1001) is a read-only inspection account with SSH forwarding disabled (`Match User agent` + key restrictions). `rootfs/etc/sudoers.d/agent` permits only validated wrappers (`/usr/libexec/homelab/agent-status`, `/usr/libexec/homelab/agent-journal`), read-only `bootc status`, and `NOEXEC` `smartctl` commands. Revoke by removing its key and dropping it from `AllowUsers`.
 
 ---
 
@@ -512,7 +512,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 | SMART warning; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h | `high` | `smartd`, `homelab-health` |
 | Booted image changed, upgrade applied, weekly digest (`Weekly Report (dd-mmm)`) | `default` | `homelab-boot-report`, `homelab-upgrade-verify`, `homelab-digest` |
 
-Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-succeeded <name>`) and HTTP probes to `/usr/share/homelab/health/probes` (includes `caddy-health`, `beszel-hub`, and `internet`).
+Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-succeeded <name>`) and HTTP probes to `/usr/share/homelab/health/probes` (includes `caddy-health`, `vaultwarden`, `beszel-hub`, and `internet`).
 
 <details>
 <summary>One-time setup (ntfy, healthchecks.io, and Email alerts)</summary>
@@ -536,7 +536,7 @@ Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-suc
 
 ### Drive health
 
-`rootfs/etc/smartd.conf` runs daily 04:00 SMART tests (short Mon–Sat, long Sun), warns at 50°C/60°C, and alerts via `smart-notify`. `homelab-health` verifies every drive in `/usr/share/homelab/health/expected-drives` (`/dev/nvme0`, `/dev/sda`) is present and passing. Before storing data on a new drive, run `sudo smartctl -t long /dev/sda` and inspect `sudo smartctl -x /dev/nvme0` / `/dev/sda`.
+`rootfs/etc/smartd.conf` runs daily 04:00 SMART tests (short Mon–Sat, long Sun), warns at 50°C/60°C, and queues alerts via `smart-notify` for `homelab-smart-alert.path` (`smart-alert-send`, keeping `smartd` inside its `fsdaemon_t` SELinux sandbox). `homelab-health` verifies every drive in `/usr/share/homelab/health/expected-drives` (`/dev/nvme0`, `/dev/sda`) is present and passing. Before storing data on a new drive, run `sudo smartctl -t long /dev/sda` and inspect `sudo smartctl -x /dev/nvme0` / `/dev/sda`.
 
 ### Scheduled tasks
 

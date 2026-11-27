@@ -30,6 +30,7 @@
 # budget so one run exercises several CLI invocations, GOTOHP_UPLOAD_PROBE_COUNT changes the
 # probe size, and GOTOHP_UPLOAD_RUN_CAP_MINUTES changes or disables the run cap.
 set -uo pipefail
+export LC_ALL=C
 
 source_dir="${GOTOHP_UPLOAD_SOURCE:-/var/srv/data/Photos}"
 status_file="${GOTOHP_UPLOAD_STATUS:-/var/lib/gotohp/state/upload-status.json}"
@@ -79,6 +80,18 @@ bin="${GOTOHP_UPLOAD_BIN:-/var/lib/gotohp/bin/gotohp-cli}"
 
 now() { date +%Y-%m-%dT%H:%M:%S; }
 
+# Under homelab-gotohp-upload.service (User=gotohp), /var/lib/homelab/alerting and mail
+# credentials are root-only; queue the alert in $RUNTIME_DIRECTORY for root's ExecStopPost
+# (gotohp-upload-notify). Test overrides and manual root runs invoke $notify directly.
+send_notify() {
+    if [ "$notify" = "/usr/libexec/homelab/homelab-notify" ] && [ -n "${RUNTIME_DIRECTORY:-}" ] && [ "$(id -u)" -ne 0 ]; then
+        printf '%s\0%s\0%s\0' "$1" "$2" "$3" > "$RUNTIME_DIRECTORY/pending-notify.tmp" \
+            && mv -f "$RUNTIME_DIRECTORY/pending-notify.tmp" "$RUNTIME_DIRECTORY/pending-notify" || true
+    else
+        "$notify" "$@" || true
+    fi
+}
+
 # Seconds as a compact duration: a multi-day upload should not print "394560s".
 human_secs() {
     local s="$1"
@@ -109,9 +122,9 @@ write_status() {
 progress_line() {
     local files_done files_total files_failed started updated now_s start_s up_s elapsed since pct remain eta failed_note
     files_done=0; files_total=0; files_failed=0; started=""; updated=""
-    IFS=$'\t' read -r files_done files_total files_failed started updated \
+    IFS=$'\x1f' read -r files_done files_total files_failed started updated \
         < <(jq -r '[(.files_done // 0), (.files_total // 0), (.files_failed // 0),
-                    (.started // ""), (.updated // "")] | @tsv' "$live_status" 2>/dev/null) \
+                    (.started // ""), (.updated // "")] | map(tostring) | join("\u001f")' "$live_status" 2>/dev/null) \
         || true
     now_s="$(date +%s)"
     start_s="$(date -d "$started" +%s 2>/dev/null || echo "$now_s")"
@@ -145,9 +158,14 @@ matched_dropped=0 unmatched_dropped=0
 # is an empty one: every file then goes to the CLI's hash check, which is all a run did before
 # the ledger existed.
 read_ledger() {
-    local size mtime path
+    local rec rest size mtime path
     [ -r "$ledger" ] || return 0
-    while IFS=$'\t' read -r -d '' size mtime path; do
+    while IFS= read -r -d '' rec; do
+        case "$rec" in *$'\t'*$'\t'*) ;; *) continue ;; esac
+        size="${rec%%$'\t'*}"
+        rest="${rec#*$'\t'}"
+        mtime="${rest%%$'\t'*}"
+        path="${rest#*$'\t'}"
         ledger_state["$path"]="$size"$'\t'"$mtime"
     done < "$ledger"
 }
@@ -177,8 +195,13 @@ todo=()
 # account lost it). The path is the record's last field, so a path containing a tab survives
 # the split; the NUL is what actually ends a record.
 walk_archive() {
-    local size mtime path
-    while IFS=$'\t' read -r -d '' size mtime path; do
+    local rec rest size mtime path
+    while IFS= read -r -d '' rec; do
+        case "$rec" in *$'\t'*$'\t'*) ;; *) continue ;; esac
+        size="${rec%%$'\t'*}"
+        rest="${rec#*$'\t'}"
+        mtime="${rest%%$'\t'*}"
+        path="${rest#*$'\t'}"
         walked["$path"]="$size"$'\t'"$mtime"
         if [ "${ledger_state["$path"]:-}" = "$size"$'\t'"$mtime" ]; then
             matched_in_walk=$(( matched_in_walk + 1 ))
@@ -207,7 +230,11 @@ read_cli_stderr() {
     case "$errs" in ''|*[!0-9]*) errs=0 ;; esac
     while :; do
         rc=0
-        IFS= read -r -t 0.2 line || rc=$?
+        if [ "$dirty" -eq 1 ]; then
+            IFS= read -r -t 0.2 line || rc=$?
+        else
+            IFS= read -r line || rc=$?
+        fi
         if [ "$rc" -gt 128 ]; then
             if [ "$dirty" -eq 1 ]; then
                 printf '%s\n' "$count" > "$count_file"
@@ -317,13 +344,18 @@ run_batch() {
     n=${#batch[@]}
     [ "$n" -ge 1 ] || return 0
     rm -f "$stderr_fifo"
-    mkfifo "$stderr_fifo"
+    mkfifo "$stderr_fifo" || return 1
     read_cli_stderr "$started" "$fed" < "$stderr_fifo" &
     reader_pid=$!
+    # Open the write end on fd 3 in the parent before >"$summary" so reader_pid never
+    # deadlocks in open(O_RDONLY) even if opening $summary or spawning $bin fails.
+    exec 3>"$stderr_fifo"
+    rm -f "$stderr_fifo"
     "$bin" --config "$config" upload "${batch[@]}" --recursive --threads 5 --no-tui --log-level debug \
         >"$summary" \
-        2>"$stderr_fifo" &
+        2>&3 3>&- &
     cli_pid=$!
+    exec 3>&-
 
     # A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
     # noticed within a minute and a failed one is notified without waiting out the interval.
@@ -349,7 +381,6 @@ run_batch() {
     wait "$cli_pid"
     rc=$?
     wait "$reader_pid" || true
-    rm -f "$stderr_fifo"
     if [ "$capped" -eq 1 ]; then
         # The kill makes the exit code a side effect of the cap, not of the CLI's work. A
         # capped call also leaves no summary, so its counts read unknown — which keeps the
@@ -434,10 +465,10 @@ full_due && full=1
 # RAM file first, because a NUL-separated stream cannot pass through a shell variable. A walk
 # that fails fails the run: feeding the CLI nothing and calling that success would silently
 # skip the whole archive.
-if ! find "$source_dir" -type f -printf '%s\t%T@\t%p\0' > "$walk_raw"; then
+if ! find "$source_dir" -type f ! -name '.*' -printf '%s\t%T@\t%p\0' > "$walk_raw"; then
     echo "gotohp-upload: could not walk $source_dir; nothing was uploaded" >&2
-    "$notify" high "Photo upload failed" \
-        "could not walk $source_dir. See: journalctl -u homelab-gotohp-upload" || true
+    send_notify high "Photo upload failed" \
+        "could not walk $source_dir. See: journalctl -u homelab-gotohp-upload"
     exit 1
 fi
 # The walk stamp goes down here — once the walk can offer files, before the first one does —
@@ -493,7 +524,7 @@ fi
 
 if [ "$fed" -gt 0 ]; then
     write_status "$live_status" running "$started" "$started" 0 "$fed" 0
-    rm -f "$dropped_raw"
+    cp "$live_status" "$status_file.tmp" && mv -f "$status_file.tmp" "$status_file"
 fi
 
 # The per-run counters start empty on every run, not only ones that feed files: the
@@ -503,6 +534,8 @@ fi
 : > "$count_file"
 : > "$err_file"
 : > "$errors_raw"
+: > "$confirmed_raw"
+rm -f "$dropped_raw" "$summary"
 
 # A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
 # noticed within a minute and a failed one is notified without waiting out the interval.
@@ -637,19 +670,19 @@ fi
 
 if [ "$fed" -eq 0 ]; then
     echo "gotohp-upload: finished: nothing to upload in $(human_secs "$dur") ($ledger_count files in the ledger)"
-    "$notify" low "Photo upload finished" \
-        "nothing to upload: all $total_files archive files are already confirmed by the ledger" || true
+    send_notify low "Photo upload finished" \
+        "nothing to upload: all $total_files archive files are already confirmed by the ledger"
 elif [ "$capped" -eq 1 ]; then
     echo "gotohp-upload: capped: offered $attempted of $fed files in $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed — the rest retries next run"
-    "$notify" low "Photo upload finished" \
-        "stopped by the run cap after $(human_secs "$dur"): offered $attempted of $fed files, the rest retries next run" || true
+    send_notify low "Photo upload finished" \
+        "stopped by the run cap after $(human_secs "$dur"): offered $attempted of $fed files, the rest retries next run"
 elif [ "$final_rc" -eq 0 ]; then
     echo "gotohp-upload: finished: uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur") (ledger holds $ledger_count files)"
-    "$notify" low "Photo upload finished" \
-        "uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur")" || true
+    send_notify low "Photo upload finished" \
+        "uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur")"
 else
     echo "gotohp-upload: failed: exit $final_rc after $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed"
-    "$notify" high "Photo upload failed" \
-        "gotohp-cli exited $final_rc after $(human_secs "$dur"), $failed file(s) failed. Per-file errors: $last_errors. See: journalctl -u homelab-gotohp-upload" || true
+    send_notify high "Photo upload failed" \
+        "gotohp-cli exited $final_rc after $(human_secs "$dur"), $failed file(s) failed. Per-file errors: $last_errors. See: journalctl -u homelab-gotohp-upload"
 fi
 exit "$final_rc"

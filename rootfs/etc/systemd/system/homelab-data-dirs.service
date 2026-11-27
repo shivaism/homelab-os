@@ -31,4 +31,4 @@ ExecStart=/usr/bin/install -d -m 0750 -o beszel -g beszel /var/srv/data/Apps/bes
 ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/Photos /var/srv/data/Scratch /var/srv/data/Scratch/Photos /var/srv/data/Scratch/Photos/Inbox /var/srv/data/Scratch/Photos/Outbox
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target var-srv-data.mount

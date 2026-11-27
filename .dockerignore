@@ -2,3 +2,5 @@
 *
 !rootfs/
 !Containerfile
+**/__pycache__/
+**/*.py[cod]

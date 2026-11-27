@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -15,12 +16,12 @@ MEDIA_EXTS = (
     ".mp4", ".mov", ".m4v", ".3gp", ".avi", ".wmv", ".mpg",
 )
 MEDIA_RE = re.compile(
-    r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$",
+    r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)\Z",
     re.IGNORECASE,
 )
-VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp|avi|wmv|mpg)$", re.IGNORECASE)
+VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp|avi|wmv|mpg)\Z", re.IGNORECASE)
 DATE_TAGS = ("DateTimeOriginal", "CreateDate", "MediaCreateDate")
-FOLDER_RE = re.compile(r"^(199\d|20\d{2})/(0[1-9]|1[0-2])$")
+FOLDER_RE = re.compile(r"^(199\d|20\d{2})/(0[1-9]|1[0-2])\Z")
 # WhatsApp: the date the file was saved or received, not taken.
 WA_RE = re.compile(r"^(IMG|VID)-(\d{4})(\d{2})(\d{2})-WA\d+", re.IGNORECASE)
 # WeChat: epoch milliseconds, when WeChat created the file.
@@ -61,12 +62,16 @@ def sha256(path: Path) -> str:
 
 def atomic_write_text(path: Path, text: str) -> None:
     """Write text to a sibling temp file, fsync it, and replace path atomically."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_exif_one(path: Path, extra_tags: Iterable[str] = (), timeout: int = 60) -> dict:
@@ -78,7 +83,13 @@ def read_exif_one(path: Path, extra_tags: Iterable[str] = (), timeout: int = 60)
         str(path),
     ]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(
+            cmd,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            timeout=timeout,
+        )
     except subprocess.TimeoutExpired:
         return {}
     try:
@@ -115,7 +126,13 @@ def read_exif_batch(
         ]
         parsed: dict[Path, dict] = {}
         try:
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            out = subprocess.run(
+                cmd,
+                capture_output=True,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=timeout,
+            )
             if out.stdout.strip():
                 rows = json.loads(out.stdout)
                 if isinstance(rows, list):
@@ -166,9 +183,13 @@ def read_review(
 def read_manifest(
     manifest_path: Path,
     log_bad: Callable[[str], None] | None = None,
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Read manifest JSONL into (copies[orig]=rel, archived_sha[rel]=sha)."""
-    copies: dict[str, str] = {}
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Read manifest JSONL into (copies[orig]=[rel, ...], archived_sha[rel]=sha).
+
+    All recorded archive paths per orig hash are kept in chronological order so append-only
+    replacements after Samba deletes/edits take precedence over stale earlier entries.
+    """
+    copies: dict[str, list[str]] = {}
     archived_sha: dict[str, str] = {}
     if not manifest_path.exists():
         return copies, archived_sha
@@ -189,6 +210,9 @@ def read_manifest(
         rel = entry.get("rel")
         sha = entry.get("sha") or ""
         if isinstance(orig, str) and isinstance(rel, str) and orig and rel:
-            copies.setdefault(orig, rel)
+            rels = copies.setdefault(orig, [])
+            if rel in rels:
+                rels.remove(rel)
+            rels.append(rel)
             archived_sha[rel] = sha if isinstance(sha, str) else ""
     return copies, archived_sha

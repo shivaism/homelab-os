@@ -14,7 +14,7 @@ trap 'rm -f "$results"' EXIT
 # of output on failure. HOMELAB_SCOPE is the registry path of the image being
 # built, so the signature policy can be checked against it.
 if ! docker run --rm -i -e HOMELAB_SCOPE="${HOMELAB_SCOPE:-ghcr.io/shivaism/homelab-os}" \
-    --entrypoint /bin/sh "$image" -s > "$results" 2>&1 <<'CHECKS'
+    --entrypoint /bin/bash "$image" -s > "$results" 2>&1 <<'CHECKS'
 # A function's result is only its last command's status, so a failing grep or test in
 # the middle of a check is swallowed and the check passes vacuously. The check runs in
 # a subshell with set -e set explicitly. Its status is read outside an if, because a
@@ -35,7 +35,7 @@ check() {
 
 # Every tool the server or the photo workflow runs.
 for tool in sshd chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
-            sqlite3 podman sudo python3 jq git curl tar bootc msmtp gotohp-cli mkfs.exfat; do
+            sqlite3 podman sudo setpriv python3 jq git curl tar bootc msmtp gotohp-cli mkfs.exfat; do
     check "tool $tool" command -v "$tool"
 done
 
@@ -56,7 +56,10 @@ check_units() {
     find /etc/systemd/system -maxdepth 1 -type f \
         \( -name '*.service' -o -name '*.timer' -o -name '*.path' -o -name '*.mount' \) -print0 \
         | xargs -0 systemd-analyze verify
-    systemd-analyze verify /usr/lib/systemd/system/bootc-fetch-apply-updates.service
+    systemd-analyze verify \
+        /usr/lib/systemd/system/bootc-fetch-apply-updates.service \
+        /usr/lib/systemd/system/smb.service \
+        /usr/lib/systemd/system/greenboot-healthcheck.service
 }
 check "unit files" check_units
 check "creds key sync" bash -n /usr/libexec/homelab/creds-key-sync

@@ -16,8 +16,11 @@
 # Both files are JSON-lines, so any file name round-trips safely.
 #
 # Usage: sudo photos-ingest [--dry-run]
+import ctypes
 import datetime as dt
+import errno
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -47,6 +50,23 @@ from photos_common import (  # noqa: E402
 os.umask(0o002)
 
 NAME_MAX = 255
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+
+try:
+    _libc = ctypes.CDLL(None, use_errno=True)
+    _renameat2 = getattr(_libc, "renameat2", None)
+    if _renameat2 is not None:
+        _renameat2.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        _renameat2.restype = ctypes.c_int
+except OSError:
+    _renameat2 = None
 
 
 def log(msg: str) -> None:
@@ -55,18 +75,31 @@ def log(msg: str) -> None:
     sys.stderr.flush()
 
 
+def _truncate_stem_bytes(stem: str, max_bytes: int, fallback: str) -> str:
+    if len(os.fsencode(stem)) <= max_bytes:
+        return stem
+    hi = min(len(stem), max_bytes)
+    while hi > 0 and len(os.fsencode(stem[:hi])) > max_bytes:
+        hi -= 1
+    return stem[:hi] if hi > 0 else fallback
+
+
 def unique_dest(directory: Path, name: str, digest: str) -> Path:
-    """Return a non-existing path in directory, truncating stem if needed for NAME_MAX."""
-    dest = directory / name
-    if not dest.exists():
-        return dest
+    """Return a non-existing path in directory, truncating stem bytes if needed for NAME_MAX."""
+    if len(os.fsencode(name)) <= NAME_MAX:
+        dest = directory / name
+        if not os.path.lexists(dest):
+            return dest
     stem, ext = os.path.splitext(name)
+    ext_bytes = len(os.fsencode(ext))
+    if ext_bytes > 32:
+        stem, ext, ext_bytes = name, "", 0
     suffix_base = f"_{digest[:8]}"
-    max_stem = max(1, NAME_MAX - len(suffix_base) - len(ext) - 10)
-    short_stem = stem[:max_stem]
+    max_stem = max(1, NAME_MAX - len(suffix_base) - ext_bytes - 10)
+    short_stem = _truncate_stem_bytes(stem, max_stem, digest[:8])
     dest = directory / f"{short_stem}{suffix_base}{ext}"
     n = 1
-    while dest.exists():
+    while os.path.lexists(dest):
         dest = directory / f"{short_stem}{suffix_base}_{n}{ext}"
         n += 1
     return dest
@@ -74,18 +107,32 @@ def unique_dest(directory: Path, name: str, digest: str) -> Path:
 
 def safe_move_no_clobber(src: Path, dest: Path) -> bool:
     """Move src to dest without overwriting an existing dest."""
-    if dest.exists():
+    if os.path.lexists(dest):
         return False
+    if _renameat2 is not None:
+        rc = _renameat2(
+            AT_FDCWD,
+            os.fsencode(src),
+            AT_FDCWD,
+            os.fsencode(dest),
+            RENAME_NOREPLACE,
+        )
+        if rc == 0:
+            return True
+        if ctypes.get_errno() == errno.EEXIST:
+            return False
     try:
         os.link(src, dest)
     except FileExistsError:
         return False
     except OSError:
-        # Cross-device move: fall back to temp copy + atomic link/rename.
-        tmp = dest.parent / f".mv.{os.getpid()}.{dest.name[:120]}"
+        # Cross-device or fs.protected_hardlinks fallback: short-hash temp copy + atomic link.
+        tag = hashlib.sha256(os.fsencode(dest.name)).hexdigest()[:12]
+        tmp = dest.parent / f".mv.{os.getpid()}.{tag}"
         try:
             shutil.copy2(src, tmp)
-            if dest.exists():
+            os.chmod(tmp, (tmp.stat().st_mode & 0o777) | 0o660)
+            if os.path.lexists(dest):
                 tmp.unlink(missing_ok=True)
                 return False
             os.link(tmp, dest)
@@ -200,22 +247,35 @@ def main() -> int:
                 held += 1
                 continue
 
-            rel = copies.get(orig)
-            if rel and (root / rel).is_file():
+            matched_rel: str | None = None
+            mismatched_rel: str | None = None
+            for rel in reversed(copies.get(orig, ())):
+                if not (root / rel).is_file():
+                    continue
                 recorded = archived_sha.get(rel, "")
                 try:
                     current_archived = sha256(root / rel) if recorded else ""
                 except OSError:
                     current_archived = ""
                 if recorded and recorded == current_archived:
-                    log(f"duplicate, removing from inbox: {name} (already at {rel})")
-                    if dry_run:
-                        log(f"dry-run: rm -f {f}")
-                    else:
-                        f.unlink(missing_ok=True)
-                    dupes += 1
-                    continue
-                log(f"the archived copy at {rel} no longer matches the manifest; keeping the inbox copy")
+                    matched_rel = rel
+                    break
+                if mismatched_rel is None:
+                    mismatched_rel = rel
+
+            if matched_rel is not None:
+                log(f"duplicate, removing from inbox: {name} (already at {matched_rel})")
+                if dry_run:
+                    log(f"dry-run: rm -f {f}")
+                else:
+                    f.unlink(missing_ok=True)
+                dupes += 1
+                continue
+            if mismatched_rel is not None:
+                log(
+                    f"the archived copy at {mismatched_rel} no longer matches "
+                    "the manifest; keeping the inbox copy"
+                )
                 copies.pop(orig, None)
 
             if dupe_only:
@@ -259,8 +319,10 @@ def main() -> int:
                 log(f"could not record in the manifest: {name}")
 
             # Update both maps so a second identical file in the same run is caught as a dupe.
-            if orig not in copies or not (root / copies[orig]).is_file():
-                copies[orig] = rel_dest
+            rels = copies.setdefault(orig, [])
+            if rel_dest in rels:
+                rels.remove(rel_dest)
+            rels.append(rel_dest)
             archived_sha[rel_dest] = sha
 
             out = unique_dest(outbox, dest.name, sha)

@@ -145,7 +145,9 @@
       if (previous) previous.classList.remove('selected');
     }
     current = item;
+    const wasHidden = $('editor').hidden;
     $('editor').hidden = false;
+    if (wasHidden && map) map.invalidateSize();
     const preview = $('preview');
     preview.hidden = false;
     preview.onerror = () => { preview.hidden = true; };
@@ -219,7 +221,7 @@
       // null — the location would be dropped with a green "Saved", so refuse here.
       if (latText === '' || lonText === '') return setStatus('Set both latitude and longitude, or neither.', 'error');
       const lat = Number(latText), lon = Number(lonText);
-      if (Number.isNaN(lat) || Number.isNaN(lon)) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
         return setStatus('Latitude and longitude must be numbers, like 37.5668.', 'error');
       }
       body.lat = lat;
@@ -270,8 +272,9 @@
   $('lat').addEventListener('change', syncMarkerFromInputs);
   $('lon').addEventListener('change', syncMarkerFromInputs);
   function syncMarkerFromInputs() {
-    const lat = Number($('lat').value), lon = Number($('lon').value);
-    if ($('lat').value && $('lon').value && !Number.isNaN(lat) && !Number.isNaN(lon)) {
+    const latText = $('lat').value.trim(), lonText = $('lon').value.trim();
+    const lat = Number(latText), lon = Number(lonText);
+    if (latText && lonText && Number.isFinite(lat) && Number.isFinite(lon)) {
       setLocation(lat, lon);
       if (map) map.setView([lat, lon], 13);
     }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Deliver queued SMART drive alerts
+
+[Path]
+DirectoryNotEmpty=/var/lib/smartmontools/homelab-alerts
+Unit=homelab-smart-alert.service
+
+[Install]
+WantedBy=multi-user.target

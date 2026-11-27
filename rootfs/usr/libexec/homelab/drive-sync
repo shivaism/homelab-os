@@ -11,25 +11,23 @@ set -euo pipefail
 
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
 state="${STATE_DIRECTORY:?run through systemd, with the state directory set}"
+cache="${CACHE_DIRECTORY:?run through systemd, with the cache directory set}"
 mode="${1:-sync}"
 case "$mode" in
     sync|resync) ;;
     *) echo "usage: drive-sync [sync|resync]" >&2; exit 2 ;;
 esac
 
-# The GitHub export edits Documents/Projects on its own schedule, and a tree changing
-# under a running bisync aborts it and leaves the state dirty (see github-export, which
-# takes this same lock and waits). If the export is working when a sync starts, fail
-# here: drive-changes has only saved a pending position, commit never runs, and its
-# backoff spaces out the retries. The lock is held for the whole run, until the
-# script exits.
+# The GitHub export and cold-backup share this lock so Documents never changes under a
+# running bisync. Wait up to 5 minutes rather than failing the unit immediately when a
+# short nightly export overlaps a Drive change trigger.
 exec 8>"$state/.tree.lock"
-flock -n 8 || { printf '%s github-export is working in Documents; exiting\n' "$(date -Is)" >&2; exit 1; }
+flock -w 300 8 || { printf '%s another job held the Documents lock for 5 minutes; exiting\n' "$(date -Is)" >&2; exit 1; }
 
 # rclone writes refreshed Google tokens back to its config file. The credentials directory is
 # read-only, so work on a private copy in the cache directory, which is writable and kept
 # across reboots. The copy is made each run, so a re-encrypted credential takes effect.
-config="$CACHE_DIRECTORY/rclone-personal.conf"
+config="$cache/rclone-personal.conf"
 install -m 600 "$creds/rclone-personal.conf" "$config"
 
 # rclone's lock file is left behind when a run is killed hard (the OOM killer, a reboot, the unit's
@@ -38,7 +36,7 @@ install -m 600 "$creds/rclone-personal.conf" "$config"
 # gone is stale and is removed. A lock whose PID is alive is left alone.
 clear_stale_lock() {
     local lck pid
-    for lck in "$CACHE_DIRECTORY"/*.lck; do
+    for lck in "$cache"/*.lck; do
         [ -e "$lck" ] || continue
         pid="$(sed -n 's/.*"PID": *"*\([0-9][0-9]*\).*/\1/p' "$lck" | head -n1)"
         # Check /proc/$pid/comm = rclone (not just -d /proc/$pid) so PID reuse after a
@@ -51,7 +49,7 @@ clear_stale_lock() {
     done
 }
 clear_stale_lock
-find "$CACHE_DIRECTORY" -maxdepth 1 -name 'bisync-log.*' -type f -mtime +1 -delete 2>/dev/null || true
+find "$cache" -maxdepth 1 -name 'bisync-log.*' -type f -mtime +1 -delete 2>/dev/null || true
 
 resync=()
 if [ "$mode" = resync ]; then
@@ -87,7 +85,7 @@ export_formats="docx,xlsx,pptx"
 args=(
     /var/srv/data/Documents personal:
     --config "$config"
-    --workdir "$CACHE_DIRECTORY"
+    --workdir "$cache"
     --drive-export-formats "$export_formats"
     --max-delete "$max_delete"
     --links
@@ -97,19 +95,19 @@ args=(
 
 # The output goes to the journal through tee, so a long transfer still streams, and into a
 # log file, so a failure can be classified afterwards without rereading the journal.
-bisync_log="$(mktemp "$CACHE_DIRECTORY/bisync-log.XXXXXX")"
+bisync_log="$(mktemp "$cache/bisync-log.XXXXXX")"
 trap 'rm -f -- "$bisync_log"' EXIT
 
 # run_bisync <extra args...>: runs bisync, streaming the output, and reports rclone's exit
 # code. Pipefail is set above, and tee does not fail, so the pipeline's status is rclone's.
 run_bisync() {
     local rc=0
-    rclone bisync "${args[@]}" "$@" 2>&1 | tee -a -- "$bisync_log" || rc=$?
+    rclone bisync "${args[@]}" ${@+"$@"} 2>&1 | tee -a -- "$bisync_log" || rc=$?
     return "$rc"
 }
 
 rc=0
-run_bisync "${resync[@]}" || rc=$?
+run_bisync ${resync[@]+"${resync[@]}"} || rc=$?
 
 # A failed run can classify itself. Listing is the first thing bisync does, and it starts
 # by rotating the prior listing (.lst) to .lst-old, so any failure past that point leaves
@@ -144,12 +142,12 @@ fi
 # against the filesystem without expanding it.
 has_match() { compgen -G "$1" > /dev/null; }
 
-if has_match "$CACHE_DIRECTORY/*.path1.lst" || has_match "$CACHE_DIRECTORY/*.path2.lst"; then
+if has_match "$cache/*.path1.lst" || has_match "$cache/*.path2.lst"; then
     # Not wedged: the prior listings survived (the failure came before listing), so the
     # next plain run retries normally.
     exit "$rc"
 fi
-if ! has_match "$CACHE_DIRECTORY/*.lst-old" && ! has_match "$CACHE_DIRECTORY/*.lst-new"; then
+if ! has_match "$cache/*.lst-old" && ! has_match "$cache/*.lst-new"; then
     # No prior state at all: the workdir is fresh, and the first run must be an explicit
     # resync (see the header).
     exit "$rc"

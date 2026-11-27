@@ -7,8 +7,11 @@ set -euo pipefail
 
 ensure_range() {
     local file="$1" entry="$2" user="${2%%:*}"
-    touch "$file"
+    [ -e "$file" ] || install -m 0644 /dev/null "$file"
     if ! grep -q "^${user}:" "$file"; then
+        if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
+            printf '\n' >> "$file"
+        fi
         printf '%s\n' "$entry" >> "$file"
     fi
 }

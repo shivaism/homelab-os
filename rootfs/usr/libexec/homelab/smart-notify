@@ -1,8 +1,23 @@
 #!/bin/bash
-# Called by smartd (see /etc/smartd.conf) on a SMART warning or failure. smartd passes
-# the details in SMARTD_DEVICESTRING, SMARTD_FAILTYPE, and SMARTD_MESSAGE.
+# Called by smartd (see /etc/smartd.conf) on a SMART warning or failure. smartd runs inside
+# Fedora's confined fsdaemon_t SELinux domain, which cannot connect to ntfy.sh or decrypt
+# mail credentials directly. Queue the alert into /var/lib/smartmontools/homelab-alerts/
+# (fsdaemon_var_lib_t) so homelab-smart-alert.path delivers it via homelab-smart-alert.service.
 #
 # Always exits 0, so a failed notification can't stop smartd.
-/usr/libexec/homelab/homelab-notify high "SMART ${SMARTD_FAILTYPE:-warning}" \
-    "${SMARTD_DEVICESTRING:-unknown device}: ${SMARTD_MESSAGE:-SMART warning}" || true
+set -u
+
+queue_dir="${HOMELAB_SMART_ALERT_DIR:-/var/lib/smartmontools/homelab-alerts}"
+parent_dir="${queue_dir%/*}"
+title="SMART ${SMARTD_FAILTYPE:-warning}"
+body="${SMARTD_DEVICESTRING:-unknown device}: ${SMARTD_MESSAGE:-SMART warning}"
+
+install -d -m 0700 "$queue_dir" 2>/dev/null || true
+tmp="$parent_dir/.smart-alert.$$.tmp"
+if printf '%s\n%s\n' "$title" "$body" > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$queue_dir/$(date +%s)-$$.alert" 2>/dev/null; then
+    exit 0
+fi
+rm -f "$tmp" 2>/dev/null || true
+/usr/libexec/homelab/homelab-notify high "$title" "$body" || true
 exit 0

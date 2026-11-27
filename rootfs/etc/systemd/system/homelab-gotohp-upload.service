@@ -1,7 +1,7 @@
 [Unit]
 Description=Upload the photo archive to Google Photos with gotohp-cli
 RequiresMountsFor=/var/srv/data
-Wants=network-online.target
+Wants=network-online.target homelab-data-dirs.service
 After=network-online.target var-srv-data.mount homelab-data-dirs.service
 # Until the credentials are added (see the README), the job skips cleanly instead of failing
 # every week, the way the restic backup does.
@@ -19,6 +19,9 @@ LoadCredentialEncrypted=gotohp.config:/var/lib/homelab/secrets/gotohp.config.cre
 RuntimeDirectory=gotohp
 RuntimeDirectoryMode=0700
 ExecStart=/usr/libexec/homelab/gotohp-upload
+# Deliver the queued upload summary or failure alert as root (alerting config and
+# mail credentials in /var/lib/homelab are root-only).
+ExecStopPost=+/usr/libexec/homelab/gotohp-upload-notify
 # A first upload of the whole archive takes days on a home uplink, and stopping a run loses
 # nothing: the CLI skips files the account already has, so the next run continues where this
 # one left off. Instead of a run-time limit, homelab-health alerts when an active run has

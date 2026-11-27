@@ -2,7 +2,7 @@
 Description=Two-way sync between the personal Google Drive and Documents/
 Requires=var-srv-data.mount
 After=var-srv-data.mount homelab-data-dirs.service network-online.target
-Wants=network-online.target
+Wants=network-online.target homelab-data-dirs.service
 
 [Service]
 Type=oneshot
@@ -30,7 +30,7 @@ TimeoutStartSec=2h
 # Files saved from a Mac over Samba can come out without group write, which the sync account
 # needs to update them. This runs as root, so it can fix files owned by others. It only touches
 # regular files and folders that lack group write, and never follows symlinks.
-ExecStartPre=+/usr/bin/find /var/srv/data/Documents ( -type f -o -type d ) ! -perm -020 -exec chmod g+w {} +
+ExecStartPre=+/usr/bin/find /var/srv/data/Documents -path /var/srv/data/Documents/Projects -prune -o ( -type f -o -type d ) ! -perm -020 -execdir chmod g+w {} +
 ExecStartPre=/usr/libexec/homelab/drive-changes start
 ExecStart=/usr/libexec/homelab/drive-sync sync
 ExecStartPost=/usr/libexec/homelab/drive-changes commit

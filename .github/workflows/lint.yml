@@ -1,16 +1,12 @@
 name: Lint
 
 on:
-  # Markdown can't fail a lint of shell or workflow files, so it doesn't
-  # trigger a run, the same as the build.
+  # Runs on all pull requests and pushes to main, including README edits so
+  # scripts/check-docs.sh catches unit/Caddyfile documentation drift immediately.
   pull_request:
-    paths-ignore:
-      - "**.md"
   push:
     branches:
       - main
-    paths-ignore:
-      - "**.md"
 
 permissions:
   contents: read

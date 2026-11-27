@@ -19,6 +19,11 @@ DropCapability=ALL
 ReadOnly=true
 ReadOnlyTmpfs=true
 PidsLimit=256
+# Scratch image has no /bin/sh; JSON array invokes /beszel directly via execve.
+HealthCmd=["/beszel", "health", "--url", "http://127.0.0.1:8090"]
+HealthInterval=30s
+HealthStartPeriod=30s
+Notify=healthy
 Environment=APP_URL=https://dashboard.shiva.co
 Volume=/var/srv/data/Apps/beszel:/beszel_data:Z
 

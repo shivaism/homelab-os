@@ -21,6 +21,8 @@ LoadCredentialEncrypted=beszel_token:/var/lib/homelab/secrets/beszel_token.cred
 Environment=TOKEN_FILE=%d/beszel_token
 Restart=on-failure
 RestartSec=30
+StateDirectory=beszel-agent
+StateDirectoryMode=0700
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes

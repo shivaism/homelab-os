@@ -111,7 +111,7 @@ parse_args() {
 find_and_mount() {
     local devname fstype vlabel mpoint dev dev_fs
     local -a devs=() dev_fss=() mounts=()
-    while IFS=$'\t' read -r devname fstype vlabel mpoint; do
+    while IFS=$'\x1f' read -r devname fstype vlabel mpoint; do
         [ "$vlabel" = "$label" ] || continue
         case "$fstype" in
             exfat | vfat) ;;
@@ -126,7 +126,7 @@ find_and_mount() {
     done < <(lsblk -J -p -o NAME,FSTYPE,LABEL,MOUNTPOINT | jq -r '
         .. | objects | select(has("name") and has("fstype"))
         | [(.name // ""), (.fstype // ""), (.label // ""), (.mountpoint // "")]
-        | @tsv')
+        | map(tostring) | join("\u001f")')
     if [ $((${#mounts[@]} + ${#devs[@]})) -eq 0 ]; then
         die "no drive with the volume label $label found — plug it in and run again"
     elif [ $((${#mounts[@]} + ${#devs[@]})) -gt 1 ]; then
@@ -177,34 +177,49 @@ check_layout() {
 # exFAT copy stores them as separate files, which du's per-inode sum would undercount.
 src_bytes=""
 is_excluded() {
-    local rel="$1" base="$2" pat
+    local rel="$1" base="$2" pat root_pat
     for pat in "${exclude_pats[@]}"; do
-        # shellcheck disable=SC2053
-        if [[ "$rel" == $pat ]] || [[ "$rel" == */$pat ]] || [[ "$base" == $pat ]]; then
-            return 0
+        if [[ "$pat" == /* ]]; then
+            root_pat="${pat#/}"
+            # shellcheck disable=SC2053
+            if [[ "$rel" == $root_pat ]] || [[ "$rel" == $root_pat/* ]]; then
+                return 0
+            fi
+        else
+            # shellcheck disable=SC2053
+            if [[ "$rel" == $pat ]] || [[ "$rel" == */$pat ]] || [[ "$base" == $pat ]] \
+                || [[ "$rel" == $pat/* ]] || [[ "$rel" == */$pat/* ]]; then
+                return 0
+            fi
         fi
     done
     return 1
 }
 
 prescan() {
-    local src ftype size path line rel
+    local src rec rest ftype size path line rel
     local -a exclude_pats=()
     src_bytes=0
     symlink_count=0
     : >"$scratch/symlinks"
     if [ -r "$excludes" ]; then
-        while IFS= read -r line; do
+        while IFS= read -r line || [ -n "$line" ]; do
             case "$line" in ''|'#'*) continue ;; esac
             exclude_pats+=("${line%/}")
         done <"$excludes"
     fi
     for src in "$@"; do
+        src="${src%/}"
         : > "$scratch/irregular"
         if ! find "$src" -printf '%y\t%s\t%p\0' >"$scratch/walk"; then
             die "could not walk $src to check it before the copy"
         fi
-        while IFS=$'\t' read -r -d '' ftype size path; do
+        while IFS= read -r -d '' rec; do
+            case "$rec" in *$'\t'*$'\t'*) ;; *) continue ;; esac
+            ftype="${rec%%$'\t'*}"
+            rest="${rec#*$'\t'}"
+            size="${rest%%$'\t'*}"
+            path="${rest#*$'\t'}"
             rel="${path#"$src"/}"
             if [ "${#exclude_pats[@]}" -gt 0 ] && [ "$rel" != "$path" ] && is_excluded "$rel" "${path##*/}"; then
                 continue
@@ -262,6 +277,9 @@ check_space() {
 # missing lock directory means drive-sync isn't set up, so there is nothing to lock against.
 take_tree_lock() {
     if [ -d "$(dirname "$tree_lock")" ]; then
+        if [ ! -e "$tree_lock" ] && /usr/bin/id -u docs-sync >/dev/null 2>&1; then
+            install -m 0600 -o docs-sync -g docs-sync /dev/null "$tree_lock"
+        fi
         exec 8>"$tree_lock"
         if ! flock -w 300 8; then
             exec 8>&-
@@ -301,12 +319,17 @@ run_rsync() {
     if [ "$rc" -ne 0 ]; then
         if [ "$rc" -eq 23 ] || [ "$rc" -eq 24 ]; then
             # grep exits 1 when the filter leaves nothing, which is the good case here: only
-            # skips and vanished files, and rsync's own summary of them.
-            if ! grep -q -v -e '^skipping non-regular file ' -e '^file has vanished: ' \
+            # skips and vanished entries, and rsync's own summary of them. Count skip lines
+            # across stdout and stderr (rsync 3.x writes skip notices to stdout).
+            skipped="$(grep -h -c -e '^skipping non-regular file ' -e '^file has vanished: ' \
+                -e '^directory has vanished: ' "$scratch/stats-$name" "$scratch/rsync-$name.err" || true)"
+            skipped="$(printf '%s\n' "$skipped" | awk '{ s += $1 } END { print s + 0 }')"
+            if [ "$skipped" -gt 0 ] && ! grep -q -v \
+                -e '^skipping non-regular file ' -e '^file has vanished: ' \
+                -e '^directory has vanished: ' \
                 -e '^rsync warning: some files vanished before they could be transferred' \
                 -e '^rsync error: some files/attrs could not be transferred' \
                 "$scratch/rsync-$name.err"; then
-                skipped="$(grep -c -e '^skipping non-regular file ' -e '^file has vanished: ' "$scratch/rsync-$name.err" || true)"
                 warn "$name: $skipped file(s) skipped or vanished on the live tree; the next run picks them up"
                 return 0
             fi
@@ -334,9 +357,9 @@ verify_pair() {
         rc=$?
     fi
     cat "$scratch/verify-$name" "$scratch/verify-$name.err" >"$scratch/verify-$name.all"
-    grep -e '^skipping non-regular file ' -e '^file has vanished: ' "$scratch/verify-$name.all" \
-        >"$scratch/verify-$name.skips" || true
-    grep -v -e '^skipping non-regular file ' -e '^file has vanished: ' \
+    grep -e '^skipping non-regular file ' -e '^file has vanished: ' -e '^directory has vanished: ' \
+        "$scratch/verify-$name.all" >"$scratch/verify-$name.skips" || true
+    grep -v -e '^skipping non-regular file ' -e '^file has vanished: ' -e '^directory has vanished: ' \
         -e '^rsync warning: some files vanished before they could be transferred' \
         -e '^rsync error: some files/attrs could not be transferred' \
         "$scratch/verify-$name.all" >"$scratch/verify-$name.diff" || true
@@ -345,9 +368,11 @@ verify_pair() {
         head -n 20 "$scratch/verify-$name.diff" >&2
         return 1
     fi
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 23 ] && [ "$rc" -ne 24 ]; then
-        echo "cold-backup: verification failed for $name (rsync exit $rc)" >&2
-        return 1
+    if [ "$rc" -ne 0 ]; then
+        if { [ "$rc" -ne 23 ] && [ "$rc" -ne 24 ]; } || [ ! -s "$scratch/verify-$name.skips" ]; then
+            echo "cold-backup: verification failed for $name (rsync exit $rc)" >&2
+            return 1
+        fi
     fi
     if [ -s "$scratch/verify-$name.skips" ]; then
         warn "$name: $(wc -l <"$scratch/verify-$name.skips" | tr -d ' ') file(s) skipped or vanished during the verify"

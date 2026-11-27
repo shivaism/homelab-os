@@ -114,8 +114,14 @@ cat >"$work/bin/notify" <<'EOF'
 echo "notify $*" >>"$NOTIFY_LOG"
 EOF
 
-# The tests are single-writer, so the lock is a no-op; on the server this is util-linux flock.
-printf '#!/bin/bash\nexit 0\n' >"$work/bin/flock"
+cat >"$work/bin/watchdog" <<'EOF'
+#!/bin/bash
+exec >/dev/null 2>&1
+/bin/sleep 20 &
+spid=$!
+trap 'kill "$spid" 2>/dev/null || true; exit 0' TERM
+wait "$spid" && touch "$RELEASE"
+EOF
 
 # The wrapper's walk needs GNU find's -printf. CI and the server have it; a Mac may only have
 # bfs or findutils, and its own find may be a shell function the wrapper cannot inherit, so a
@@ -594,7 +600,7 @@ export STUB_RELEASE_MID=1
 rm -f "$RELEASE" "$CAP_TICKS"
 bash "$script" >"$work/out21" 2>&1 &
 wpid=$!
-( /bin/sleep 20 && touch "$RELEASE" ) &
+"$work/bin/watchdog" &
 wdog=$!
 for _ in $(seq 1 100); do
     grep -q '"files_done":1' "$live" 2>/dev/null && break
@@ -603,6 +609,7 @@ done
 grep -q '"files_done":1' "$live" || fail "the capped run's first file was not counted"
 wait "$wpid" || { cat "$work/out21"; fail "the capped run exited nonzero"; }
 kill "$wdog" 2>/dev/null || true
+wait "$wdog" 2>/dev/null || true
 grep -q "run cap of 25 minute" "$work/out21" \
     || fail "the cap firing is missing from the journal"
 grep -q "capped: offered 1 of 2 files" "$work/out21" \
@@ -633,7 +640,7 @@ printf 'photo 13\n' >"$work/photos/2026/01/p13.jpg"
 rm -f "$RELEASE" "$CAP_TICKS"
 bash "$script" >"$work/out22" 2>&1 &
 wpid=$!
-( /bin/sleep 20 && touch "$RELEASE" ) &
+"$work/bin/watchdog" &
 wdog=$!
 for _ in $(seq 1 100); do
     grep -q '"files_done":1' "$live" 2>/dev/null && break
@@ -642,6 +649,7 @@ done
 grep -q '"files_done":1' "$live" || fail "the capped probe run's first file was not counted"
 wait "$wpid" || { cat "$work/out22"; fail "the capped probe run exited nonzero"; }
 kill "$wdog" 2>/dev/null || true
+wait "$wdog" 2>/dev/null || true
 grep -q "run cap of 25 minute" "$work/out22" \
     || fail "the probe run's cap firing is missing from the journal"
 grep -q "starting: 5 files to upload of 13" "$work/out22" \

@@ -7,7 +7,9 @@
 StartLimitIntervalSec=0
 Description=Caddy reverse proxy
 # homelab-caddy-creds.service runs before this user's manager starts (see its
-# Before=user@901.service). User units can't depend on system units directly.
+# Before=user@901.service). User units can't depend on system units directly; skip cleanly
+# on a fresh install until cloudflare_token.cred has been decrypted.
+ConditionPathExists=/run/homelab-creds/caddy/cloudflare_token
 
 [Container]
 # Our own build, with the Cloudflare DNS plugin. Tracks latest, and Podman's daily

@@ -21,7 +21,7 @@ digest="$(docker buildx imagetools inspect "$image:$version_tag" \
     --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
 case "$digest" in
     sha256:*) ;;
-    *) digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)" ;;
+    *) digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2 || true)" ;;
 esac
 if [ -z "$digest" ]; then
     echo "could not read the pushed digest; not signing" >&2

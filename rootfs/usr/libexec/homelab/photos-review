@@ -15,6 +15,7 @@ import fcntl
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -66,9 +67,9 @@ PORT = int(os.environ.get("PHOTOS_REVIEW_PORT", "8765"))
 # local DNS name. IP addresses, localhost and the server's hostname always work.
 EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("PHOTOS_REVIEW_HOSTS", "").split(",") if h.strip()}
 
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
-OFFSET_RE = re.compile(r"^[+-]\d{2}:\d{2}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?\Z")
+OFFSET_RE = re.compile(r"^[+-]\d{2}:\d{2}\Z")
 MAX_BODY = 10_000
 
 
@@ -82,8 +83,8 @@ class IngestBusy(Exception):
 
 def inbox_file(name):
     """Return the path of a media file in inbox/, or raise BadRequest."""
-    if (not name or "/" in name or "\\" in name or "\x00" in name
-            or name.startswith(".")):
+    if (not isinstance(name, str) or not name or "/" in name or "\\" in name
+            or "\x00" in name or name.startswith(".")):
         raise BadRequest("bad file name")
     if not MEDIA_RE.search(name):
         raise BadRequest("not a photo or video")
@@ -177,6 +178,9 @@ def prune_thumbnails(current):
         # written has dots in its name, and is left alone.
         if len(cached.stem) == 16 and cached.stem not in current:
             cached.unlink(missing_ok=True)
+    with _thumb_locks_guard:
+        for stale_tag in [t for t, lk in _thumb_locks.items() if t not in current and not lk.locked()]:
+            del _thumb_locks[stale_tag]
 
 
 def pending():
@@ -228,7 +232,7 @@ def pending():
             "size": path.stat().st_size,
             "hint": hint,
             "has_gps": meta.get("GPSLatitude") is not None,
-            "thumb": f"/thumb/{quote(path.name)}?v={version_tag(path)}",
+            "thumb": f"/thumb/{quote(os.fsencode(path.name))}?v={version_tag(path)}",
         })
     # Forget cached results for files that have left the inbox.
     with _info_lock:
@@ -270,13 +274,13 @@ def read_tail(path, limit=4000):
 
 
 def _ingest_lock_held():
-    """True when .ingest.lock is currently held by a live process."""
+    """True when .ingest.lock is currently held exclusively by a live process."""
     if not LOCK.exists():
         return False
     try:
         with open(LOCK, "r") as fh:
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return True
             fcntl.flock(fh, fcntl.LOCK_UN)
@@ -288,7 +292,7 @@ def _ingest_lock_held():
 def ingest_state():
     """Whether a run is queued, the last run's status, and its output."""
     try:
-        status = json.loads(INGEST_STATUS.read_text())
+        status = json.loads(INGEST_STATUS.read_text(encoding="utf-8", errors="replace"))
     except (OSError, ValueError):
         status = {}
     if not isinstance(status, dict):
@@ -298,7 +302,7 @@ def ingest_state():
     # the brief ExecStartPre -> ExecStart handoff (and immediate status checks) stay "running".
     if status.get("state") == "running" and not _ingest_lock_held():
         started = status.get("started")
-        stale = False
+        stale = True
         if isinstance(started, str):
             try:
                 started_dt = dt.datetime.fromisoformat(started)
@@ -402,7 +406,7 @@ def write_metadata(path, local, offset, lat, lon, is_video):
 def record_review(name, reviewed_sha, original_sha):
     entries = []
     if REVIEW.exists():
-        for line in REVIEW.read_text().splitlines():
+        for line in REVIEW.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 entry = json.loads(line)
             except ValueError:
@@ -420,7 +424,7 @@ def parse_number(value, low, high, label):
         number = float(value)
     except (TypeError, ValueError):
         raise BadRequest(f"{label} must be a number") from None
-    if not low <= number <= high:
+    if not math.isfinite(number) or not low <= number <= high:
         raise BadRequest(f"{label} is out of range")
     return number
 
@@ -549,12 +553,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._host_ok():
             return
-        path = unquote(urlsplit(self.path).path)
+        path = unquote(urlsplit(self.path).path, errors="surrogateescape")
         if path in ("/", "/index.html"):
             csp = ("default-src 'self'; "
                    "script-src 'self' https://cdnjs.cloudflare.com; "
                    "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
-                   "img-src 'self' https://tile.openstreetmap.org; "
+                   "img-src 'self' data: https://cdnjs.cloudflare.com https://tile.openstreetmap.org; "
                    "connect-src 'self'; "
                    "frame-ancestors 'none'; "
                    "base-uri 'self'; "
@@ -618,8 +622,17 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlsplit(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
             return self._json(HTTPStatus.FORBIDDEN, {"error": "cross-site request refused"})
 
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad Content-Length"})
+        if length < 0 or length > MAX_BODY:
+            return self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        raw_body = self.rfile.read(length) if length else b""
+
         if path == "/api/ingest":
-            # The body is never read: the request can't pass arguments to photos-ingest.
+            # Drain the body above so closing the socket never sends TCP RST, then ignore it:
+            # the request cannot pass arguments to photos-ingest.
             try:
                 started = request_ingest()
             except OSError:
@@ -630,13 +643,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(HTTPStatus.ACCEPTED, ingest_state())
 
         try:
-            length = int(self.headers.get("Content-Length", "0") or 0)
-        except ValueError:
-            return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad Content-Length"})
-        if length < 0 or length > MAX_BODY:
-            return self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-        try:
-            body = json.loads(self.rfile.read(length) or b"{}")
+            body = json.loads(raw_body or b"{}")
             result = save(body)
         except BadRequest as exc:
             return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

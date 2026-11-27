@@ -12,6 +12,7 @@ export RESTIC_PASSWORD_FILE="$creds/restic_password"
 # rclone writes refreshed Google tokens back to its config file. The credentials directory is
 # read-only, so use a private copy in the cache directory, made each run (see drive-sync).
 cache="${CACHE_DIRECTORY:-/var/cache/restic}"
+install -d -m 0700 "$cache"
 install -m 600 "$creds/rclone.conf" "$cache/rclone.conf"
 export RCLONE_CONFIG="$cache/rclone.conf"
 export RESTIC_REPOSITORY="rclone:homelab:Backups"

@@ -27,7 +27,7 @@ notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 # ConnectTimeout keeps an off-but-blackholing device from eating minutes of TCP retries
 # per call: the skip decision below is made in seconds.
 remote() {
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$@"
+    ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$@"
 }
 
 # True when ssh could not reach the device at all. ssh exits 255 for connection errors and
@@ -139,9 +139,11 @@ backup_device() {
 prune_snapshots() {
     local d
     find "$1" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' \
-        | sort -r | tail -n +$(($2 + 1)) \
+        | LC_ALL=C sort -r | tail -n +$(($2 + 1)) \
         | while IFS= read -r d; do
-            [ -n "$d" ] && rm -rf -- "$d"
+            if [ -n "$d" ]; then
+                rm -rf -- "$d"
+            fi
         done
 }
 

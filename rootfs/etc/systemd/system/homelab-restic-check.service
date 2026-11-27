@@ -5,6 +5,7 @@ Wants=network-online.target
 # Skips, cleanly, until the restic setup has created the credentials (see
 # homelab-restic-backup.service).
 ConditionPathExists=/var/lib/homelab/secrets/restic_password.cred
+ConditionPathExists=/var/lib/homelab/secrets/rclone.conf.cred
 
 [Service]
 Type=oneshot
@@ -23,8 +24,8 @@ CacheDirectoryMode=0700
 # retried the next night, and losing one nightly backup beats delaying or killing
 # the check.
 # homelab-restic-backup.service is Type=oneshot (ActiveState=activating while running),
-# so check ActiveState directly rather than systemctl is-active.
-ExecStartPre=/bin/sh -c 'while case "$(systemctl show -p ActiveState --value homelab-restic-backup.service)" in active|activating|deactivating|reloading) true ;; *) false ;; esac; do sleep 60; done'
+# so poll unit_busy from lib.sh rather than systemctl is-active.
+ExecStartPre=/bin/bash -c '. /usr/libexec/homelab/lib.sh; while unit_busy homelab-restic-backup.service; do sleep 60; done'
 ExecStart=/usr/libexec/homelab/restic-backup check
 TimeoutStartSec=3h
 Nice=10

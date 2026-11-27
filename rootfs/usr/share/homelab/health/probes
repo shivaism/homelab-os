@@ -3,5 +3,6 @@
 # if it fails together with the local services, the server has lost its network;
 # if it alone fails, the loss is upstream of the server.
 caddy-health http://127.0.0.1:2020/health
+vaultwarden http://127.0.0.1:8000/alive
 beszel-hub http://127.0.0.1:8090/
 internet https://example.com

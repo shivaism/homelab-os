@@ -80,6 +80,26 @@ EOF
 cat > "$work/bin/curl" <<'EOF'
 #!/bin/bash
 printf 'argv: %s\n' "$*" >> "$CURL_LOG"
+prev=""
+need_stdin=0
+for a in "$@"; do
+    if [ "$prev" = "-K" ] || [ "$prev" = "--config" ]; then
+        if [ "$a" = "-" ]; then
+            cat >> "${CURL_CONFIG_LOG:-/dev/null}"
+        elif [ -r "$a" ]; then
+            cat "$a" >> "${CURL_CONFIG_LOG:-/dev/null}"
+        fi
+        prev=""
+        continue
+    fi
+    case "$a" in
+        -K|--config) prev="$a" ;;
+        --data-binary) need_stdin=1 ;;
+    esac
+done
+if [ "$need_stdin" = 1 ]; then
+    cat >> "${CURL_STDIN_LOG:-/dev/null}"
+fi
 exit 0
 EOF
 cat > "$work/bin/notify-stub" <<'EOF'
@@ -118,14 +138,44 @@ after_json="$(cat "$gotohp_json")"
 grep -q 'mirror job:' "$work/health-state/status.txt" || fail "mirror job note missing from status.txt"
 grep -q 'completed no file for' "$NOTIFY_LOG" || fail "stalled gotohp alert did not fire while unit was activating"
 
-# --- Test 2: homelab-notify keeps ntfy-topic out of curl argv and rejects empty topic ---
+# --- Test 1b: activating gotohp with last week's "done" status does not fire a false stall alert ---
+printf '{"state":"done","ok":true,"started":"2026-01-01T00:00:00","finished":"2026-01-01T00:05:00","files_total":0,"archive_total":24,"confirmed":24,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"0"}\n' > "$gotohp_json"
+: > "$NOTIFY_LOG"
+rm -rf "$work/health-state/alerts"
+PATH="$work/bin:$PATH" \
+STUB_GOTOHP_STATE=activating \
+NOTIFY_LOG="$NOTIFY_LOG" \
+CURL_LOG="$CURL_LOG" \
+HOMELAB_LIB="$libexec/lib.sh" \
+HOMELAB_HEALTH_STATE="$work/health-state" \
+HOMELAB_NOTIFY="$work/bin/notify-stub" \
+HOMELAB_HEALTH_DIR="$work/health-dir" \
+HOMELAB_ALERTING_DIR="$work/alerting" \
+HOMELAB_SECRETS_DIR="$work/secrets" \
+HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+HOMELAB_DATA_ROOT="$work/data" \
+    "$libexec/homelab-health"
+[ ! -s "$NOTIFY_LOG" ] || fail "false gotohp-stalled alert fired on done status: $(cat "$NOTIFY_LOG")"
+grep -q 'mirror job: running, status unreadable' "$work/health-state/status.txt" \
+    || fail "expected running, status unreadable note for pre-heartbeat done status"
+
+# --- Test 2: homelab-notify passes ntfy-topic via -K (not argv), sends body on stdin, and rejects empty topic ---
 printf 'super-secret-topic\n' > "$work/alerting/ntfy-topic"
+CURL_CONFIG_LOG="$work/curl-config.log"
+CURL_STDIN_LOG="$work/curl-stdin.log"
 : > "$CURL_LOG"
-PATH="$work/bin:$PATH" CURL_LOG="$CURL_LOG" HOMELAB_ALERTING_DIR="$work/alerting" \
+: > "$CURL_CONFIG_LOG"
+: > "$CURL_STDIN_LOG"
+PATH="$work/bin:$PATH" CURL_LOG="$CURL_LOG" CURL_CONFIG_LOG="$CURL_CONFIG_LOG" \
+    CURL_STDIN_LOG="$CURL_STDIN_LOG" HOMELAB_ALERTING_DIR="$work/alerting" \
     "$libexec/homelab-notify" low "Test title" "Test body"
+[ -s "$CURL_LOG" ] || fail "homelab-notify did not invoke curl"
 if grep -q 'super-secret-topic' "$CURL_LOG"; then
     fail "ntfy-topic leaked into curl argv"
 fi
+grep -q 'url = "https://ntfy.sh/super-secret-topic"' "$CURL_CONFIG_LOG" \
+    || fail "curl did not receive ntfy topic URL via -K"
+[ "$(cat "$CURL_STDIN_LOG")" = "Test body" ] || fail "curl did not receive message body on stdin"
 : > "$work/alerting/ntfy-topic"
 if PATH="$work/bin:$PATH" CURL_LOG="$CURL_LOG" HOMELAB_ALERTING_DIR="$work/alerting" \
     "$libexec/homelab-notify" low "Test title" "Test body" 2>/dev/null; then
@@ -172,5 +222,50 @@ fi
 if "$libexec/agent-journal" -u -f 2>/dev/null; then
     fail "agent-journal accepted -f as unit name"
 fi
+
+# --- Test 7: gotohp-upload-notify & smart-notify/smart-alert-send root handoffs ---
+mkdir -p "$work/gotohp-run" "$work/smart/homelab-alerts"
+printf 'low\0Photo upload finished\0uploaded 3\0' > "$work/gotohp-run/pending-notify"
+: > "$NOTIFY_LOG"
+NOTIFY_LOG="$NOTIFY_LOG" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    RUNTIME_DIRECTORY="$work/gotohp-run" SERVICE_RESULT=success \
+    "$libexec/gotohp-upload-notify"
+grep -q $'^low\tPhoto upload finished\tuploaded 3$' "$NOTIFY_LOG" \
+    || fail "gotohp-upload-notify did not deliver pending notification"
+[ ! -e "$work/gotohp-run/pending-notify" ] || fail "pending-notify was not cleaned up"
+
+: > "$NOTIFY_LOG"
+NOTIFY_LOG="$NOTIFY_LOG" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    RUNTIME_DIRECTORY="$work/gotohp-run" SERVICE_RESULT=oom-kill \
+    "$libexec/gotohp-upload-notify"
+grep -q 'stopped unexpectedly (oom-kill)' "$NOTIFY_LOG" \
+    || fail "gotohp-upload-notify did not alert on unexpected service termination"
+
+HOMELAB_SMART_ALERT_DIR="$work/smart/homelab-alerts" \
+    SMARTD_FAILTYPE=Temperature SMARTD_DEVICESTRING=/dev/sda SMARTD_MESSAGE="52 Celsius" \
+    "$libexec/smart-notify"
+[ "$(find "$work/smart/homelab-alerts" -name '*.alert' | wc -l | tr -d ' ')" = 1 ] \
+    || fail "smart-notify did not queue an alert file"
+: > "$NOTIFY_LOG"
+NOTIFY_LOG="$NOTIFY_LOG" NOTIFY_RC=1 HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_SMART_ALERT_DIR="$work/smart/homelab-alerts" \
+    HOMELAB_HEALTH_STATE="$work/health-state" \
+    "$libexec/smart-alert-send"
+[ "$(find "$work/smart/homelab-alerts" -name '*.alert' | wc -l | tr -d ' ')" = 0 ] \
+    || fail "smart-alert-send left failed alert in DirectoryNotEmpty queue"
+[ "$(find "$work/health-state/smart-pending" -name '*.alert' | wc -l | tr -d ' ')" = 1 ] \
+    || fail "smart-alert-send did not move failed alert to smart-pending"
+: > "$NOTIFY_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" NOTIFY_RC=0 \
+    CURL_LOG="$CURL_LOG" HOMELAB_LIB="$libexec/lib.sh" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" \
+    "$libexec/homelab-health"
+grep -q $'^high\tSMART Temperature\t/dev/sda: 52 Celsius$' "$NOTIFY_LOG" \
+    || fail "homelab-health did not retry pending SMART alert"
+[ "$(find "$work/health-state/smart-pending" -name '*.alert' | wc -l | tr -d ' ')" = 0 ] \
+    || fail "homelab-health did not remove delivered pending SMART alert"
 
 echo "PASS: all monitoring and service helper checks passed"

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Triggered by homelab-smart-alert.path whenever smart-notify queues an alert file.
+# Unlinks each file from the watched directory before/after sending so DirectoryNotEmpty=
+# never re-triggers in a tight loop if the network is down; failed sends move to
+# /var/lib/homelab-health/smart-pending/ for homelab-health to retry hourly.
+set -u
+
+queue_dir="${HOMELAB_SMART_ALERT_DIR:-/var/lib/smartmontools/homelab-alerts}"
+pending_dir="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}/smart-pending"
+NOTIFY="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
+
+[ -d "$queue_dir" ] || exit 0
+mkdir -p "$pending_dir"
+
+for f in "$queue_dir"/*.alert; do
+    [ -f "$f" ] || continue
+    title=""
+    body=""
+    { IFS= read -r title || true; body="$(cat)"; } < "$f"
+    base="$(basename "$f")"
+    mv -f "$f" "$pending_dir/$base" || rm -f "$f"
+    if "$NOTIFY" high "${title:-SMART warning}" "$body" < /dev/null; then
+        rm -f "$pending_dir/$base"
+    fi
+done
+exit 0

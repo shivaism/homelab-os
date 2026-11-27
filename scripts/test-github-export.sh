@@ -86,4 +86,29 @@ present b.txt
 present a.txt
 present c.txt
 
+# Version 3: file -> directory replacement (a.txt becomes a.txt/nested.txt) and malformed
+# empty group- topic / null pushed_at repos do not wedge or shift fields.
+rm "$work/repo/a.txt"
+mkdir -p "$work/repo/a.txt"
+echo nested > "$work/repo/a.txt/nested.txt"
+cat > "$work/repos.json" <<'EOF'
+[
+  {"name":"empty-topic","full_name":"me/empty-topic","pushed_at":"2026-04-01T00:00:00Z","topics":["group-"]},
+  {"name":"unpushed","full_name":"me/unpushed","pushed_at":null,"topics":["group-tools"]},
+  {"name":"demo","full_name":"me/demo","pushed_at":"2026-04-01T00:00:00Z","topics":["group-tools"]}
+]
+EOF
+run_export
+present a.txt/nested.txt
+[ ! -e "$work/projects/empty-topic" ] || fail "repo with bare group- topic was exported"
+[ ! -e "$work/projects/unpushed" ] || fail "repo with null pushed_at was exported"
+
+# Version 4: directory -> file replacement (a.txt/nested.txt becomes regular file a.txt).
+rm -rf "$work/repo/a.txt"
+echo back-to-file > "$work/repo/a.txt"
+set_pushed 2026-05-01T00:00:00Z
+run_export
+present a.txt
+[ "$(cat "$work/projects/demo/a.txt")" = "back-to-file" ] || fail "directory->file replacement failed"
+
 echo "ok: github-export keeps files it did not write"

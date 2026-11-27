@@ -67,13 +67,10 @@ mkdir -p "$dest"
 cp -R "$src/." "$dest/"
 EOF
 
-# The discovery call carries the full column list; the fstype re-query names FSTYPE alone.
+# The discovery call carries the full column list.
 cat >"$work/bin/lsblk" <<'EOF'
 #!/bin/bash
-case "$*" in
-    *NAME,FSTYPE,LABEL,MOUNTPOINT*) cat "$LSBLK_OUT" ;;
-    *) echo "${LSBLK_FSTYPE:-exfat}" ;;
-esac
+cat "$LSBLK_OUT"
 EOF
 
 cat >"$work/bin/mount" <<'EOF'
@@ -231,6 +228,19 @@ if ( prescan "$COLD_STATE" ) 2>/dev/null; then
 fi
 rm "$work/state/secrets/pipe"
 
+# Root-anchored excludes skip irregular files at the root path, without excluding nested user paths.
+mkfifo "$work/state/secrets/credential.secret"
+if ! ( prescan "$COLD_STATE" ) 2>/dev/null; then
+    fail "prescan rejected an irregular file at an excluded root-anchored path"
+fi
+rm "$work/state/secrets/credential.secret"
+mkdir -p "$work/docs/notes/secrets"
+mkfifo "$work/docs/notes/secrets/credential.secret"
+if ( prescan "$COLD_DOCS" ) 2>/dev/null; then
+    fail "root-anchored /secrets/credential.secret wrongly excluded a nested Documents path"
+fi
+rm -rf "$work/docs/notes/secrets"
+
 # --- a full run without photos ---
 make_sources
 reset_drive
@@ -258,10 +268,10 @@ fi
 grep -q "umount" "$work/mount.log" || fail "the drive was not unmounted"
 grep -q " low " "$work/notify.log" || fail "no success notification was sent"
 
-# The excludes file's two patterns are the contract with the drive's contents.
-grep -q '^vaultwarden/db.sqlite3\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the Vaultwarden pattern"
-grep -q '^beszel/data.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel pattern"
-grep -q '^secrets/credential.secret$' "$COLD_EXCLUDES" || fail "the excludes file lost the credential.secret exclusion"
+# The excludes file's root-anchored patterns are the contract with the drive's contents.
+grep -q '^/vaultwarden/db.sqlite3\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the Vaultwarden pattern"
+grep -q '^/beszel/data.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel pattern"
+grep -q '^/secrets/credential.secret$' "$COLD_EXCLUDES" || fail "the excludes file lost the credential.secret exclusion"
 
 # The tree lock is taken for the Documents transfer.
 grep -q "flock -w 300 8" "$work/mount.log" || fail "the Documents transfer took no tree lock"

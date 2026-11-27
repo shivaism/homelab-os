@@ -1,0 +1,14 @@
+[Unit]
+Description=Send queued SMART drive alerts via homelab-notify
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/homelab/smart-alert-send
+TimeoutStartSec=60
+ProtectSystem=strict
+ReadWritePaths=/var/lib/smartmontools/homelab-alerts /var/lib/homelab-health
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,2 +1,4 @@
-# macOS metadata
+# macOS metadata & Python bytecode
 .DS_Store
+__pycache__/
+*.py[cod]

@@ -32,7 +32,7 @@ Environment=HOME=/var/lib/github-export
 
 # Sandboxing. Network is needed for GitHub; only the documents tree is writable.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Documents
+ReadWritePaths=-/var/srv/data/Documents
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

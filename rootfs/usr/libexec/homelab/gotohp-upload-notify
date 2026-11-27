@@ -1,0 +1,35 @@
+#!/bin/bash
+# ExecStopPost helper for homelab-gotohp-upload.service (runs as root via +).
+# Delivers the notification queued by gotohp-upload in $RUNTIME_DIRECTORY/pending-notify,
+# or sends a fallback failure alert if the unit was killed before writing one.
+set -u
+
+NOTIFY="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
+runtime_dir="${RUNTIME_DIRECTORY:-/run/gotohp}"
+pending="$runtime_dir/pending-notify"
+
+if [ -f "$pending" ]; then
+    prio=""
+    title=""
+    body=""
+    {
+        IFS= read -r -d '' prio || true
+        IFS= read -r -d '' title || true
+        IFS= read -r -d '' body || true
+    } < "$pending"
+    rm -f "$pending"
+    case "$prio" in
+        low|high) ;;
+        *) prio=high ;;
+    esac
+    if [ -n "$title" ]; then
+        "$NOTIFY" "$prio" "$title" "$body" || true
+    fi
+    exit 0
+fi
+
+if [ "${SERVICE_RESULT:-success}" != "success" ]; then
+    "$NOTIFY" high "Photo upload failed" \
+        "homelab-gotohp-upload.service stopped unexpectedly (${SERVICE_RESULT:-unknown}). See: journalctl -u homelab-gotohp-upload" || true
+fi
+exit 0
