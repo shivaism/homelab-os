@@ -207,7 +207,7 @@ read_cli_stderr() {
     case "$errs" in ''|*[!0-9]*) errs=0 ;; esac
     while :; do
         rc=0
-        IFS= read -r -t 1 line || rc=$?
+        IFS= read -r -t 0.2 line || rc=$?
         if [ "$rc" -gt 128 ]; then
             if [ "$dirty" -eq 1 ]; then
                 printf '%s\n' "$count" > "$count_file"
@@ -343,8 +343,8 @@ run_batch() {
         fi
         ticks=$(( ticks + 1 ))
         [ $(( ticks % beats )) -eq 0 ] || continue
-        echo "gotohp-upload: $(progress_line)"
         cp "$live_status" "$status_file.tmp" && mv -f "$status_file.tmp" "$status_file"
+        echo "gotohp-upload: $(progress_line)"
     done
     wait "$cli_pid"
     rc=$?
