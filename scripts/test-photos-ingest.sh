@@ -21,11 +21,14 @@ mkdir -p "$inbox"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # add_photo <name> [<capture date>]: a copy of the fixture, with a date if one is given.
+# Stage exiftool writes on a short temp name first so testing near-NAME_MAX (250-byte)
+# filenames on ext4 does not exceed 255 bytes when exiftool appends "_exiftool_tmp".
 add_photo() {
-    cp "$fixture" "$inbox/$1"
+    cp "$fixture" "$work/staged.jpg"
     if [ -n "${2:-}" ]; then
-        exiftool -q -overwrite_original -DateTimeOriginal="$2" "$inbox/$1"
+        exiftool -q -overwrite_original -DateTimeOriginal="$2" "$work/staged.jpg"
     fi
+    mv "$work/staged.jpg" "$inbox/$1"
     # photos-ingest skips files modified in the last minute, so backdate this one.
     touch -t 202001010000 "$inbox/$1"
 }
