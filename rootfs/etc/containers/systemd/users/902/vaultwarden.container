@@ -15,17 +15,18 @@ Image=docker.io/vaultwarden/server:latest
 AutoUpdate=registry
 # Published on loopback only in an isolated rootless network namespace. Caddy is the
 # only route in, and Vaultwarden cannot reach other host loopback services.
-PublishPort=127.0.0.1:8000:80
+PublishPort=127.0.0.1:8000:8000
 NoNewPrivileges=true
 DropCapability=ALL
 ReadOnly=true
 ReadOnlyTmpfs=true
 PidsLimit=256
-HealthCmd=curl -fsS http://127.0.0.1:80/alive
+HealthCmd=curl -fsS http://127.0.0.1:8000/alive
 HealthInterval=30s
 HealthStartPeriod=30s
 Notify=healthy
 Environment=DOMAIN=https://vault.shiva.co
+Environment=ROCKET_PORT=8000
 # No ADMIN_TOKEN, so the admin page is off. SIGNUPS_ALLOWED comes from the file written
 # by vaultwarden-signups before each start.
 EnvironmentFile=%t/vaultwarden-signups.env

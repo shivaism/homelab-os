@@ -19,10 +19,6 @@ DropCapability=ALL
 ReadOnly=true
 ReadOnlyTmpfs=true
 PidsLimit=256
-HealthCmd=wget -q -O /dev/null http://127.0.0.1:8090/api/health
-HealthInterval=30s
-HealthStartPeriod=30s
-Notify=healthy
 Environment=APP_URL=https://dashboard.shiva.co
 Volume=/var/srv/data/Apps/beszel:/beszel_data:Z
 
