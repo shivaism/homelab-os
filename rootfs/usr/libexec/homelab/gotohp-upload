@@ -199,13 +199,27 @@ walk_archive() {
 # calls and a reader from one call may still be draining when the next one starts — the
 # status must never move backwards between batches.
 read_cli_stderr() {
-    local started="$1" total="$2" line marker count errs rest is_err now_s last_write_s=0
+    local started="$1" total="$2" line marker count errs rest is_err now_s last_write_s=0 dirty=0 rc
     marker='msg="upload success" path='
     count="$(cat "$count_file" 2>/dev/null || true)"
     case "$count" in ''|*[!0-9]*) count=0 ;; esac
     errs="$(cat "$err_file" 2>/dev/null || true)"
     case "$errs" in ''|*[!0-9]*) errs=0 ;; esac
-    while IFS= read -r line; do
+    while :; do
+        rc=0
+        IFS= read -r -t 1 line || rc=$?
+        if [ "$rc" -gt 128 ]; then
+            if [ "$dirty" -eq 1 ]; then
+                printf '%s\n' "$count" > "$count_file"
+                printf '%s\n' "$errs" > "$err_file"
+                write_status "$live_status" running "$started" "$(now)" "$count" "$total" "$errs"
+                last_write_s="${EPOCHSECONDS:-$(date +%s)}"
+                dirty=0
+            fi
+            continue
+        elif [ "$rc" -ne 0 ]; then
+            break
+        fi
         # A success line means the account confirmed the content, by skip or by upload. The
         # path is slog's last attribute; it is Go-quoted (strconv.Quote) when needed.
         case "$line" in
@@ -233,12 +247,14 @@ read_cli_stderr() {
             errs=$(( errs + 1 ))
             printf '%s\n' "$line" >> "$errors_raw"
         fi
+        dirty=1
         now_s="${EPOCHSECONDS:-$(date +%s)}"
         if [ "$now_s" -ne "$last_write_s" ]; then
             last_write_s="$now_s"
             printf '%s\n' "$count" > "$count_file"
             printf '%s\n' "$errs" > "$err_file"
             write_status "$live_status" running "$started" "$(now)" "$count" "$total" "$errs"
+            dirty=0
         fi
     done
     printf '%s\n' "$count" > "$count_file"
