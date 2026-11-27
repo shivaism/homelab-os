@@ -34,31 +34,30 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q shellcheck libimage-exiftool-perl
-          tag="$(curl --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/rhysd/actionlint/releases/latest)"
+          tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/rhysd/actionlint/releases/latest)"
           tag="${tag##*/}"
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || { echo "unexpected actionlint tag: $tag" >&2; exit 1; }
           ver="${tag#v}"
           base="https://github.com/rhysd/actionlint/releases/download/${tag}"
-          curl --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "$base/actionlint_${ver}_linux_amd64.tar.gz"
-          curl --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint_checksums.txt" "$base/actionlint_${ver}_checksums.txt"
-          (cd "$RUNNER_TEMP" && grep "actionlint_${ver}_linux_amd64.tar.gz\$" actionlint_checksums.txt \
-            | sed "s#actionlint_${ver}_linux_amd64.tar.gz\$#actionlint.tar.gz#" | sha256sum -c -)
-          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "$base/actionlint_${ver}_linux_amd64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint_checksums.txt" "$base/actionlint_${ver}_checksums.txt"
+          expected="$(awk -v f="actionlint_${ver}_linux_amd64.tar.gz" '$2 == f || $2 == "*" f { print $1; exit }' "$RUNNER_TEMP/actionlint_checksums.txt")"
+          [ -n "$expected" ] || { echo "missing actionlint checksum" >&2; exit 1; }
+          printf '%s  %s\n' "$expected" "$RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar --no-same-owner --no-same-permissions -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -version
 
       - name: shellcheck
-        # Every shell script in the repo. The .sh files come from git's file list,
-        # so a new script directory is covered automatically; the extensionless
-        # scripts live in these known places. photos-review and photos-index are
-        # Python, and would be rejected here: photos-review sits in the libexec
-        # directory with the unit-run scripts, so the pathspec below excludes it
-        # by name, and photos-index stays out of the libexec listing entirely.
+        # Every shell script in the repo. git ls-files covers new scripts automatically;
+        # the Python scripts (photos-review, photos-index, photos-ingest) are excluded here
+        # and checked by ruff below.
         run: |
           {
             git ls-files '*.sh'
             git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review'
-            printf '%s\n' rootfs/usr/bin/photos-ingest rootfs/usr/bin/cold-backup \
-              rootfs/etc/greenboot/check/required.d/* rootfs/etc/greenboot/red.d/*
-          } | xargs shellcheck
+            git ls-files 'rootfs/usr/bin/**' ':!rootfs/usr/bin/photos-index' ':!rootfs/usr/bin/photos-ingest'
+            git ls-files 'rootfs/etc/greenboot/**'
+          } | xargs -r shellcheck
 
       - name: Photo intake rules
         # Runs photos-ingest on a temporary inbox and checks where each file ends up.
@@ -108,6 +107,22 @@ jobs:
         # with the drive, rsync and the system tools stubbed out.
         run: scripts/test-cold-backup.sh
 
+      - name: Monitoring and service helper tests
+        run: scripts/test-monitoring.sh
+
+      - name: Validate Caddyfile
+        # Uses the already-published Caddy image (~5s) instead of rebuilding Caddy from Go source.
+        run: |
+          mkdir -p "$RUNNER_TEMP/caddy-etc"
+          printf '(home_networks) {\n\t@home remote_ip 127.0.0.1/32\n}\n' > "$RUNNER_TEMP/caddy-etc/allowed.caddyfile"
+          printf 'ci00000000000000000000000000000000000000' > "$RUNNER_TEMP/caddy-etc/cloudflare_token"
+          docker run --rm \
+            -v "$PWD/rootfs/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$RUNNER_TEMP/caddy-etc/allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro" \
+            -v "$RUNNER_TEMP/caddy-etc/cloudflare_token:/run/secrets/cloudflare_token:ro" \
+            "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/caddy-cloudflare:latest" \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
       - name: README stays in step with the units
         # Every shipped timer and path unit, and every site the Caddyfile serves, must
         # be named in the README, so its tables can't silently fall behind the code.
@@ -123,4 +138,8 @@ jobs:
         # old ruff.toml: 110 columns to match the scripts, and the E, F, W and B rule groups.
         run: |
           pip install -r .github/lint/requirements.txt
-          ruff check --line-length 110 --select E,F,W,B rootfs/usr/libexec/homelab/photos-review rootfs/usr/bin/photos-index
+          ruff check --line-length 110 --select E,F,W,B \
+            rootfs/usr/lib/homelab/photos_common.py \
+            rootfs/usr/libexec/homelab/photos-review \
+            rootfs/usr/bin/photos-index \
+            rootfs/usr/bin/photos-ingest

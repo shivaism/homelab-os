@@ -1,15 +1,23 @@
 name: Build bootc OS image
 
 on:
-  # Documentation changes don't affect the image, so they don't trigger a build.
+  # Documentation, unit tests, and lint config don't affect the OS image.
   pull_request:
     paths-ignore:
       - "**.md"
+      - "scripts/test-*.sh"
+      - "scripts/check-docs.sh"
+      - ".github/workflows/lint.yml"
+      - ".github/lint/**"
   push:
     branches:
       - main
     paths-ignore:
       - "**.md"
+      - "scripts/test-*.sh"
+      - "scripts/check-docs.sh"
+      - ".github/workflows/lint.yml"
+      - ".github/lint/**"
   # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC). It publishes only
   # when the image contents changed, so the server reboots only when there's
   # something new. The server upgrades two hours later; the schedule is in
@@ -82,7 +90,7 @@ jobs:
           tags: homelab-os:candidate
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
 
       - name: Smoke test
         # A failing check fails the job before anything is published, so a broken
@@ -144,16 +152,16 @@ jobs:
             publish=true
             reason="forced by workflow input"
           else
-            # Read the fingerprint label from the published image. skopeo reads
-            # only the manifest and config. docker pull is a fallback that
-            # downloads the whole image. If neither works, or there's no label,
-            # the published value is empty and we publish. That fails open: a
-            # publish is never skipped by mistake.
+            # Read the fingerprint label from the published image without downloading layers.
+            # If neither tool works, or there's no label, the published value is empty and we
+            # publish (failing open so a publish is never skipped by mistake).
             published=""
             if command -v skopeo >/dev/null 2>&1; then
               published="$(skopeo inspect --format "{{ index .Labels \"$label\" }}" "docker://$IMAGE:stable" 2>/dev/null || true)"
-            elif docker pull -q "$IMAGE:stable" >/dev/null 2>&1; then
-              published="$(docker image inspect --format "{{ index .Config.Labels \"$label\" }}" "$IMAGE:stable" 2>/dev/null || true)"
+            fi
+            if [ -z "$published" ]; then
+              published="$(docker buildx imagetools inspect "$IMAGE:stable" \
+                --format "{{ index .Image.Config.Labels \"$label\" }}" 2>/dev/null || true)"
             fi
             # Go templates print "<no value>" for a missing label.
             [ "$published" = "<no value>" ] && published=""
@@ -199,37 +207,8 @@ jobs:
           # Add the fingerprint as a label. The label is metadata, so the layers
           # and contents stay the same as the image that was fingerprinted.
           printf 'FROM homelab-os:candidate\nLABEL org.homelab.image-fingerprint=%s\n' "$FINGERPRINT" \
-            | docker build -t "$IMAGE:$VERSION_TAG" -
-          # Push the commit tag first. :stable isn't moved until this image is signed,
-          # so a failed signature never leaves an unsigned image as :stable.
-          push_output="$(docker push "$IMAGE:$VERSION_TAG" 2>&1)"
-          echo "$push_output"
-          # The registry is the source of truth for the digest. Parsing the push
-          # output is the fallback, in case the inspect form changes.
-          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION_TAG" \
-            --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
-          case "$digest" in
-            sha256:*) ;;
-            *) digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2)" ;;
-          esac
-          if [ -z "$digest" ]; then
-              echo "could not read the pushed digest; not signing" >&2
-              exit 1
-          fi
-          # Sign the pushed digest, not the tag, so the signature can't be moved
-          # to another image. The private key is a GitHub secret. Its public half is
-          # in the image, so servers can check the signature against it.
-          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$digest"
-          echo "Signed $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
-          # Same image, same digest, so this tag points at the signed content.
-          docker tag "$IMAGE:$VERSION_TAG" "$IMAGE:stable"
-          docker push "$IMAGE:stable"
-          stable_digest="$(docker buildx imagetools inspect "$IMAGE:stable" \
-            --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
-          if [ "$stable_digest" != "$digest" ]; then
-              echo ":stable is $stable_digest, not the signed $digest" >&2
-              exit 1
-          fi
+            | docker build -t homelab-os:labeled -
+          scripts/publish-image.sh homelab-os:labeled "$IMAGE" "$VERSION_TAG" stable
 
       - name: Notify on publish
         # Optional. Set the NTFY_TOPIC secret to a hard-to-guess ntfy.sh topic

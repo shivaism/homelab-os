@@ -1,7 +1,4 @@
-# Nothing the image build needs except rootfs/ and the Containerfile itself. Keeps
-# the build context small, and keeps repo docs and git history out of it.
-.git
-.claude
-.github
-scripts
-README.md
+# Allowlist: nothing enters the Docker build context except rootfs/ and Containerfile.
+*
+!rootfs/
+!Containerfile

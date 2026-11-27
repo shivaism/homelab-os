@@ -4,3 +4,9 @@ Description=Homelab health checks and alerts
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/homelab-health
+TimeoutStartSec=180
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab-health
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

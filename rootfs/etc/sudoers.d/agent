@@ -2,7 +2,8 @@
 # no service restarts, no SMART tests, no package or config changes.
 #
 # Each rule matches the whole command line. A trailing "*" would accept any extra option, so
-# the SMART rules name the device patterns exactly, and journal access goes through
-# agent-journal, which checks its own arguments. The unit-status rule uses "*", which is
-# safe here because "systemctl status" only reads.
-agent ALL=(root) NOPASSWD: /usr/bin/systemctl status *, /usr/libexec/homelab/agent-journal -u *, /usr/libexec/homelab/agent-journal -b, /usr/bin/bootc status, /usr/sbin/smartctl -a /dev/sd[a-z], /usr/sbin/smartctl -a /dev/nvme[0-9], /usr/sbin/smartctl -A /dev/sd[a-z], /usr/sbin/smartctl -A /dev/nvme[0-9], /usr/sbin/smartctl -H /dev/sd[a-z], /usr/sbin/smartctl -H /dev/nvme[0-9], /usr/sbin/smartctl -l selftest /dev/sd[a-z], /usr/sbin/smartctl -l selftest /dev/nvme[0-9], /usr/sbin/smartctl -l error /dev/sd[a-z], /usr/sbin/smartctl -l error /dev/nvme[0-9], /usr/sbin/smartctl --scan
+# the SMART rules name the device patterns exactly, and unit status / journal access go
+# through wrappers that validate their own arguments and disable paging. Direct binaries
+# also run under NOEXEC so they cannot spawn subshells or helpers.
+agent ALL=(root) NOPASSWD: /usr/libexec/homelab/agent-status *, /usr/libexec/homelab/agent-journal -u *, /usr/libexec/homelab/agent-journal -b
+agent ALL=(root) NOPASSWD: NOEXEC: /usr/bin/bootc status, /usr/sbin/smartctl -a /dev/sd[a-z], /usr/sbin/smartctl -a /dev/nvme[0-9], /usr/sbin/smartctl -A /dev/sd[a-z], /usr/sbin/smartctl -A /dev/nvme[0-9], /usr/sbin/smartctl -H /dev/sd[a-z], /usr/sbin/smartctl -H /dev/nvme[0-9], /usr/sbin/smartctl -l selftest /dev/sd[a-z], /usr/sbin/smartctl -l selftest /dev/nvme[0-9], /usr/sbin/smartctl -l error /dev/sd[a-z], /usr/sbin/smartctl -l error /dev/nvme[0-9], /usr/sbin/smartctl --scan

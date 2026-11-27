@@ -139,11 +139,24 @@ run_sync
 grep -q bisync "$work/rclone.calls" || fail "the sync did not run after clearing the stale lock"
 grep -q "removed a stale rclone lock" "$work/log" || fail "the removal was not logged"
 
-# 2. The lock's PID is alive (this shell): the lock is kept, and rclone is not run for it.
+# 2. PID reuse: a live non-rclone process (this shell) is treated as stale and cleared,
+#    while a live process whose /proc/<pid>/comm is "rclone" is kept (tested on Linux).
 rm -f "$work/rclone.calls"
 write_lock "$$"
 run_sync
-[ -e "$lock" ] || fail "a lock held by a live process was removed"
+[ ! -e "$lock" ] || fail "a stale lock whose PID was reused by a non-rclone process was not removed"
+
+if [ -r "/proc/$$/comm" ]; then
+    cp /bin/sleep "$work/rclone"
+    "$work/rclone" 30 &
+    live_rclone_pid=$!
+    rm -f "$work/rclone.calls"
+    write_lock "$live_rclone_pid"
+    run_sync
+    kill "$live_rclone_pid" 2>/dev/null || true
+    wait "$live_rclone_pid" 2>/dev/null || true
+    [ -e "$lock" ] || fail "a lock held by a live rclone process was removed"
+fi
 
 # 3. A healthy sync: one call, no recovery, and a leftover max-delete marker is cleared.
 rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*

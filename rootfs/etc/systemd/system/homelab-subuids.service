@@ -1,0 +1,18 @@
+[Unit]
+Description=Ensure subordinate UID/GID ranges exist for rootless container users
+After=systemd-sysusers.service
+Before=systemd-logind.service user@901.service user@902.service user@903.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/homelab/subuids-sync
+ProtectSystem=strict
+ReadWritePaths=/etc/subuid /etc/subgid
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

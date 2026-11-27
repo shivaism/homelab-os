@@ -21,7 +21,7 @@ mkdir -p "$work/bin" "$work/scratch" "$work/drive" "$work/tree-sync" \
 : >"$work/rsync.log"
 : >"$work/mount.log"
 : >"$work/notify.log"
-printf '/dev/sdb1 exfat COLD-BACKUP\n' >"$work/lsblk.out"
+printf '{"blockdevices":[{"name":"/dev/nvme0n1p1","fstype":"vfat","label":null,"mountpoint":"/boot/efi"},{"name":"/dev/sdb1","fstype":"exfat","label":"COLD-BACKUP","mountpoint":null}]}\n' >"$work/lsblk.out"
 
 # The stub rsync records its invocation, then imitates it: a sync copies with cp, a verify
 # (-c) says nothing when the copy is fine and one mismatch line when the trigger file exists,
@@ -409,19 +409,19 @@ grep -q "not enough space" "$work/out" || fail "the space failure was not report
 # --- drive discovery ---
 reset_drive
 make_sources
-printf '' >"$LSBLK_OUT"
+printf '{"blockdevices":[]}\n' >"$LSBLK_OUT"
 if run_backup; then
     fail "the run proceeded without a drive"
 fi
 grep -q "no drive with the volume label" "$work/out" || fail "a missing drive was not reported"
 
-printf '/dev/sdb1 exfat COLD-BACKUP\n/dev/sdc1 exfat COLD-BACKUP\n' >"$LSBLK_OUT"
+printf '{"blockdevices":[{"name":"/dev/sdb1","fstype":"exfat","label":"COLD-BACKUP","mountpoint":null},{"name":"/dev/sdc1","fstype":"exfat","label":"COLD-BACKUP","mountpoint":null}]}\n' >"$LSBLK_OUT"
 if run_backup; then
     fail "the run proceeded with two candidate drives"
 fi
 grep -q "more than one" "$work/out" || fail "two candidate drives were not reported"
 
-printf '/dev/sdb1 exfat COLD-BACKUP %s\n' "$work/drive" >"$LSBLK_OUT"
+printf '{"blockdevices":[{"name":"/dev/sdb1","fstype":"exfat","label":"COLD-BACKUP","mountpoint":"%s"}]}\n' "$work/drive" >"$LSBLK_OUT"
 if run_backup; then
     :
 else
@@ -429,7 +429,7 @@ else
     fail "a run against an already mounted drive failed"
 fi
 grep -q "already mounted" "$work/out" || fail "an already mounted drive was not reported"
-printf '/dev/sdb1 exfat COLD-BACKUP\n' >"$LSBLK_OUT"
+printf '{"blockdevices":[{"name":"/dev/sdb1","fstype":"exfat","label":"COLD-BACKUP","mountpoint":null}]}\n' >"$LSBLK_OUT"
 
 # --- usage errors and the dump-age warning ---
 if run_backup --bogus; then

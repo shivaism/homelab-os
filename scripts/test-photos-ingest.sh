@@ -31,7 +31,7 @@ add_photo() {
 }
 
 run_ingest() {
-    bash "$ingest" 2> "$work/log"
+    python3 "$ingest" 2> "$work/log"
 }
 
 add_photo IMG-20240105-WA0001.jpg "2019:06:01 12:00:00"

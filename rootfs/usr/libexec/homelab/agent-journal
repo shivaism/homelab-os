@@ -4,6 +4,7 @@
 # and the script accepts only these two forms.
 # Usage: agent-journal -u <unit> | -b
 set -eu
+export LC_ALL=C
 
 usage() { echo "usage: agent-journal -u <unit> | -b" >&2; exit 2; }
 
@@ -16,11 +17,11 @@ case "${1:-}" in
         case "$unit" in
             ""|-*|*[!A-Za-z0-9@_.:-]*) echo "invalid unit name" >&2; exit 2 ;;
         esac
-        exec /usr/bin/journalctl -u "$unit" --no-pager
+        exec /usr/bin/journalctl --no-pager -n 1000 -u "$unit"
         ;;
     -b)
         [ "$#" -eq 1 ] || usage
-        exec /usr/bin/journalctl -b --no-pager
+        exec /usr/bin/journalctl --no-pager -n 1000 -b
         ;;
     *)
         usage

@@ -110,8 +110,8 @@ parse_args() {
 # is what the README says to format.
 find_and_mount() {
     local devname fstype vlabel mpoint dev dev_fs
-    local -a devs=() mounts=()
-    while read -r devname fstype vlabel mpoint; do
+    local -a devs=() dev_fss=() mounts=()
+    while IFS=$'\t' read -r devname fstype vlabel mpoint; do
         [ "$vlabel" = "$label" ] || continue
         case "$fstype" in
             exfat | vfat) ;;
@@ -121,8 +121,12 @@ find_and_mount() {
             mounts+=("$mpoint")
         else
             devs+=("$devname")
+            dev_fss+=("$fstype")
         fi
-    done < <(lsblk -rpn -o NAME,FSTYPE,LABEL,MOUNTPOINT)
+    done < <(lsblk -J -p -o NAME,FSTYPE,LABEL,MOUNTPOINT | jq -r '
+        .. | objects | select(has("name") and has("fstype"))
+        | [(.name // ""), (.fstype // ""), (.label // ""), (.mountpoint // "")]
+        | @tsv')
     if [ $((${#mounts[@]} + ${#devs[@]})) -eq 0 ]; then
         die "no drive with the volume label $label found — plug it in and run again"
     elif [ $((${#mounts[@]} + ${#devs[@]})) -gt 1 ]; then
@@ -133,7 +137,7 @@ find_and_mount() {
         echo "found $label already mounted at $mnt"
     else
         dev="${devs[0]}"
-        dev_fs="$(lsblk -rno FSTYPE "$dev" | head -n 1)"
+        dev_fs="${dev_fss[0]}"
         mkdir -p "$mnt"
         # uid/gid/umask decide the modes, since exFAT and vfat have no permissions of their
         # own: files land world-readable, not world-writable, whoever copies them.
@@ -171,15 +175,40 @@ check_layout() {
 # files, the symlinks and the apparent sizes for check_space. The size sum counts each path,
 # so hard links count once per name — that is the more honest basis here anyway, since the
 # exFAT copy stores them as separate files, which du's per-inode sum would undercount.
-src_bytes=0
+src_bytes=""
+is_excluded() {
+    local rel="$1" base="$2" pat
+    for pat in "${exclude_pats[@]}"; do
+        # shellcheck disable=SC2053
+        if [[ "$rel" == $pat ]] || [[ "$rel" == */$pat ]] || [[ "$base" == $pat ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 prescan() {
-    local src ftype size path
+    local src ftype size path line rel
+    local -a exclude_pats=()
+    src_bytes=0
+    symlink_count=0
+    : >"$scratch/symlinks"
+    if [ -r "$excludes" ]; then
+        while IFS= read -r line; do
+            case "$line" in ''|'#'*) continue ;; esac
+            exclude_pats+=("${line%/}")
+        done <"$excludes"
+    fi
     for src in "$@"; do
         : > "$scratch/irregular"
         if ! find "$src" -printf '%y\t%s\t%p\0' >"$scratch/walk"; then
             die "could not walk $src to check it before the copy"
         fi
         while IFS=$'\t' read -r -d '' ftype size path; do
+            rel="${path#"$src"/}"
+            if [ "${#exclude_pats[@]}" -gt 0 ] && [ "$rel" != "$path" ] && is_excluded "$rel" "${path##*/}"; then
+                continue
+            fi
             case "$ftype" in
                 f) src_bytes=$(( src_bytes + size )) ;;
                 l) symlink_count=$(( symlink_count + 1 ))
@@ -273,10 +302,11 @@ run_rsync() {
         if [ "$rc" -eq 23 ] || [ "$rc" -eq 24 ]; then
             # grep exits 1 when the filter leaves nothing, which is the good case here: only
             # skips and vanished files, and rsync's own summary of them.
-            if ! grep -q -v -e 'skipping non-regular file' -e vanished \
-                -e 'rsync error: some files/attrs could not be transferred' \
+            if ! grep -q -v -e '^skipping non-regular file ' -e '^file has vanished: ' \
+                -e '^rsync warning: some files vanished before they could be transferred' \
+                -e '^rsync error: some files/attrs could not be transferred' \
                 "$scratch/rsync-$name.err"; then
-                skipped="$(grep -c -e 'skipping non-regular file' -e vanished "$scratch/rsync-$name.err" || true)"
+                skipped="$(grep -c -e '^skipping non-regular file ' -e '^file has vanished: ' "$scratch/rsync-$name.err" || true)"
                 warn "$name: $skipped file(s) skipped or vanished on the live tree; the next run picks them up"
                 return 0
             fi
@@ -304,14 +334,19 @@ verify_pair() {
         rc=$?
     fi
     cat "$scratch/verify-$name" "$scratch/verify-$name.err" >"$scratch/verify-$name.all"
-    grep -e 'skipping non-regular file' -e vanished "$scratch/verify-$name.all" \
+    grep -e '^skipping non-regular file ' -e '^file has vanished: ' "$scratch/verify-$name.all" \
         >"$scratch/verify-$name.skips" || true
-    grep -v -e 'skipping non-regular file' -e vanished \
-        -e 'rsync error: some files/attrs could not be transferred' \
+    grep -v -e '^skipping non-regular file ' -e '^file has vanished: ' \
+        -e '^rsync warning: some files vanished before they could be transferred' \
+        -e '^rsync error: some files/attrs could not be transferred' \
         "$scratch/verify-$name.all" >"$scratch/verify-$name.diff" || true
     if [ -s "$scratch/verify-$name.diff" ]; then
         echo "cold-backup: verification failed for $name — these differ from the source:" >&2
         head -n 20 "$scratch/verify-$name.diff" >&2
+        return 1
+    fi
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 23 ] && [ "$rc" -ne 24 ]; then
+        echo "cold-backup: verification failed for $name (rsync exit $rc)" >&2
         return 1
     fi
     if [ -s "$scratch/verify-$name.skips" ]; then
@@ -325,7 +360,7 @@ verify_pair() {
 check_dump_age() {
     local dump="$apps/vaultwarden/dumps/db.sqlite3"
     if [ -e "$dump" ]; then
-        if [ -n "$(find "$dump" -mtime +2)" ]; then
+        if [ -n "$(find "$dump" -mmin +2880)" ]; then
             warn "the Vaultwarden dump is older than 2 days — the dump job may have stopped"
         fi
     else
@@ -428,7 +463,12 @@ main() {
 
     if ! run_rsync "$apps" Apps; then failed=1; fi
     take_tree_lock
-    if ! run_rsync "$docs" Documents; then failed=1; fi
+    if ! run_rsync "$docs" Documents; then
+        failed=1
+    elif [ "$dry_run" = false ]; then
+        echo "verifying Documents (checksums)"
+        if ! verify_pair "$docs" Documents; then failed=1; fi
+    fi
     drop_tree_lock
     if ! run_rsync "$state" state; then failed=1; fi
     if [ "$want_photos" = true ]; then
@@ -439,7 +479,6 @@ main() {
     if [ "$failed" -eq 0 ] && [ "$dry_run" = false ]; then
         echo "verifying the copy (checksums)"
         if ! verify_pair "$apps" Apps; then failed=1; fi
-        if ! verify_pair "$docs" Documents; then failed=1; fi
         if ! verify_pair "$state" state; then failed=1; fi
         if [ "$want_verify" = true ]; then
             echo "verifying the photo archive too; this reads both sides and takes a while"

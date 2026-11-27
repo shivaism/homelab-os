@@ -13,6 +13,7 @@ Group=vaultwarden
 ExecStart=/usr/libexec/homelab/vaultwarden-dump
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
 ExecStartPost=+/usr/libexec/homelab/backup-succeeded vaultwarden-dump
+TimeoutStartSec=10min
 
 # Sandboxing. The dump is written to dumps/, and the backup record is written as root by the
 # post step. The database is in WAL mode, so reading it needs its -wal and -shm files, which
@@ -20,6 +21,7 @@ ExecStartPost=+/usr/libexec/homelab/backup-succeeded vaultwarden-dump
 # No network.
 ProtectSystem=strict
 ReadWritePaths=/var/srv/data/Apps/vaultwarden /var/lib/homelab-health
+ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes

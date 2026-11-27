@@ -6,21 +6,25 @@
 # leaves the upgrade queued, so it still applies at the next boot. A mismatch never reboots.
 set -uo pipefail
 
+# shellcheck source=/dev/null
+source "${HOMELAB_LIB:-/usr/libexec/homelab/lib.sh}"
+
 unattended=0
-[ "${1:-}" = "--unattended" ] && unattended=1
+case "${#}:${1:-}" in
+    0:) ;;
+    1:--unattended) unattended=1 ;;
+    *) echo "usage: homelab-upgrade [--unattended]" >&2; exit 2 ;;
+esac
 
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
-trap 'printf "\n"; say "Cancelled. The upgrade stays queued and applies at the next boot."; exit 130' INT
-
-# Read the digest from the JSON output, not the YAML one: piped YAML lists the staged
-# deployment before the booted one, so the first imageDigest line is the staged digest
-# whenever an upgrade is queued but not yet rebooted — and this run would then see itself
-# as already on the target, and leave the old image running forever. --json keys the
-# digests unambiguously, the way homelab-boot-report reads them.
-booted() { bootc status --json 2>/dev/null | jq -r '.status.booted.image.imageDigest // empty'; }
+tmp=""
+staged=0
+trap 'rm -f "$tmp"' EXIT
+trap 'printf "\n"; if [ "$staged" = 1 ]; then say "Cancelled. The upgrade stays queued and applies at the next boot."; else say "Cancelled."; fi; exit 130' INT
 
 say "Step 1/4: finding the target"
-say "Booted now: $(booted)"
+current="$(booted_digest)"
+say "Booted now: $current"
 # Both curls have a time limit: a hung connection would otherwise sit here forever, and
 # the weekly upgrade would silently never happen. A timeout exits and reports, like the
 # other failures below. jq runs with -e, so a missing token or a missing amd64 manifest
@@ -39,7 +43,7 @@ want="$(printf '%s' "$index" | jq -re '.manifests
     say "No amd64 image in :stable. Nothing changed."; exit 1; }
 say "Target (amd64 image in :stable): $want"
 
-if [ "$(booted)" = "$want" ]; then
+if [ "$current" = "$want" ]; then
     say "Already on the target. Nothing to do."
     exit 0
 fi
@@ -49,12 +53,15 @@ tmp="$(mktemp)"
 bootc upgrade 2>&1 | tee "$tmp"
 rc="${PIPESTATUS[0]}"
 if [ "$rc" -ne 0 ]; then
-    rm -f "$tmp"
     say "bootc upgrade failed (exit $rc). Nothing is queued. Check the output above."
     exit 1
 fi
-queued="$(grep -o 'Digest: sha256:[0-9a-f]*' "$tmp" | tail -1 | cut -d' ' -f2)"
-rm -f "$tmp"
+# Read the staged digest from bootc's structured JSON so re-running after a cancelled
+# countdown (when bootc prints "No changes" with no Digest line) still verifies cleanly.
+queued="$(staged_digest)"
+if [ -z "$queued" ]; then
+    queued="$(grep -o 'Digest: sha256:[0-9a-f]*' "$tmp" | tail -1 | cut -d' ' -f2)"
+fi
 
 say "Step 3/4: checking the queued image"
 say "bootc queued: ${queued:-nothing}"
@@ -63,6 +70,7 @@ if [ "$queued" != "$want" ]; then
     say "MISMATCH. Not rebooting. Check 'sudo bootc status' before trying again."
     exit 1
 fi
+staged=1
 say "OK: the queued image is the target."
 
 say "Step 4/4: finalise, check the default, and reboot"

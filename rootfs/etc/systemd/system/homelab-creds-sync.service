@@ -1,14 +1,24 @@
 [Unit]
 # Keeps a copy of the systemd-creds host key in /var/lib/homelab/secrets so the
 # nightly restic backup captures it, and copies a restored key back to the default
-# path after a rebuild. See the README, "Homelab state".
+# path after a rebuild. Runs early (before sysinit.target and credential consumers)
+# so restored hosts have their host key in place before LoadCredentialEncrypted= units start.
+# See the README, "Homelab state".
 Description=Sync the credential host key with the restic backup tree
-After=local-fs.target
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=sysinit.target homelab-caddy-creds.service beszel-agent.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/creds-key-sync
 RemainAfterExit=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/systemd /var/lib/homelab/secrets
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sysinit.target

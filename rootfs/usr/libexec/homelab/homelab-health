@@ -7,29 +7,38 @@
 # Monitoring must never roll the OS back, so these checks are not greenboot checks.
 set -u
 
-STATE=/var/lib/homelab-health
+# shellcheck source=/dev/null
+source "${HOMELAB_LIB:-/usr/libexec/homelab/lib.sh}"
+
+STATE="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}"
 ALERTS="$STATE/alerts"
-NOTIFY=/usr/libexec/homelab/homelab-notify
+NOTIFY="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
+HEALTH_DIR="${HOMELAB_HEALTH_DIR:-/usr/share/homelab/health}"
+ALERTING_DIR="${HOMELAB_ALERTING_DIR:-/var/lib/homelab/alerting}"
+SECRETS_DIR="${HOMELAB_SECRETS_DIR:-/var/lib/homelab/secrets}"
+GOTOHP_STATE="${HOMELAB_GOTOHP_STATE:-/var/lib/gotohp/state}"
+DATA_ROOT="${HOMELAB_DATA_ROOT:-/var/srv/data}"
+GITHUB_EXPORT_STAMP="${HOMELAB_GITHUB_EXPORT_STAMP:-/var/lib/github-export/last-success}"
 now="$(date +%s)"
 
-active="$(mktemp)"
-status="$(mktemp)"
-keep="$(mktemp)"
-trap 'rm -f "$active" "$status" "$keep"' EXIT
+ACTIVE_FILE="$(mktemp)"
+STATUS_FILE="$(mktemp)"
+KEEP_FILE="$(mktemp)"
+trap 'rm -f "$ACTIVE_FILE" "$STATUS_FILE" "$KEEP_FILE"' EXIT
 mkdir -p "$ALERTS" "$STATE/backups" "$STATE/probes"
 
 # raise <key> <priority> <message>: records a problem that is present now.
-raise() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$active"; }
+raise() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$ACTIVE_FILE"; }
 
 # note <text>: adds a line to the status summary.
-note() { printf '%s\n' "$*" >> "$status"; }
+note() { printf '%s\n' "$*" >> "$STATUS_FILE"; }
 
 # section <name>: marks where a new section of the summary starts. write_status turns the
 # marker into a header and indents the notes under it; a marker followed by no notes is an
 # empty section and is dropped, which is what makes the checks' silent early returns (the
 # export check returns without a note when the data disk is down, the photo check when the
 # inbox is missing) harmless to the layout.
-section() { printf '.section %s\n' "$*" >> "$status"; }
+section() { printf '.section %s\n' "$*" >> "$STATUS_FILE"; }
 
 # alert_file <key>: where the last alert time for a key is stored.
 alert_file() { printf '%s/%s' "$ALERTS" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"; }
@@ -37,23 +46,27 @@ alert_file() { printf '%s/%s' "$ALERTS" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._
 # Writable filesystems over 80%, and the data disk, which is optional, so a missing disk is
 # reported without being treated as a boot failure. / is left out: it's the read-only OS
 # image (composefs), so it always reads 100% and says nothing about free space.
+# Once alerted (>80%), the alert stays active until usage drops to <=78% to avoid flapping.
 check_disks() {
-    local mount pct
-    for mount in /var /var/srv/data; do
-        if [ "$mount" = /var/srv/data ] && ! mountpoint -q "$mount"; then
-            raise data-disk-missing high "The data disk is not mounted at /var/srv/data"
+    local mount pct threshold
+    for mount in /var "$DATA_ROOT"; do
+        if [ "$mount" = "$DATA_ROOT" ] && ! mountpoint -q "$mount"; then
+            raise data-disk-missing high "The data disk is not mounted at $DATA_ROOT"
             note "data disk: not mounted"
             continue
         fi
-        pct="$(df --output=pcent "$mount" | tail -n 1 | tr -dc '0-9')"
-        # An empty pct (df failed, or printed nothing usable) must not error the
-        # arithmetic and silently skip the check for this mount.
-        if [ -n "$pct" ] && [ "$pct" -gt 80 ]; then
+        pct="$(df --output=pcent "$mount" 2>/dev/null | tail -n 1 | tr -dc '0-9')"
+        threshold=80
+        if [ -f "$(alert_file "disk-$mount")" ]; then
+            threshold=78
+        fi
+        if [ -n "$pct" ] && [ "$pct" -gt "$threshold" ]; then
             raise "disk-$mount" high "$mount is ${pct}% full"
             note "❌ $mount: ${pct}% used"
         elif [ -n "$pct" ]; then
             note "✅ $mount: ${pct}% used"
         else
+            raise "disk-check-$mount" high "Could not read disk usage for $mount"
             note "⚠️ $mount: ?% used"
         fi
     done
@@ -64,7 +77,12 @@ check_disks() {
 # high by the disk check below, and an urgent "unit failed" on top of it contradicts
 # the intent that a missing disk is not a boot failure.
 check_units() {
-    local unit count=0
+    local out unit count=0
+    if ! out="$(systemctl --failed --plain --no-legend 2>/dev/null)"; then
+        raise systemd-failed-check high "Could not query failed systemd units"
+        note "⚠️ failed units: check failed"
+        return
+    fi
     while read -r unit _; do
         [ -n "$unit" ] || continue
         case "$unit" in *.mount)
@@ -74,7 +92,7 @@ check_units() {
         esac
         count=$((count + 1))
         raise "unit-$unit" urgent "systemd unit failed: $unit"
-    done < <(systemctl --failed --plain --no-legend)
+    done <<< "$out"
     if [ "$count" -eq 0 ]; then
         note "✅ failed units: 0"
     else
@@ -82,7 +100,7 @@ check_units() {
     fi
 }
 
-# Overall health of every drive in /usr/share/homelab/health/expected-drives.
+# Overall health of every drive in expected-drives.
 # smartd alerts on its own warnings. This check catches a drive whose
 # self-assessment fails, and a drive that has disappeared from the scan, which
 # a scan-only check would silently drop.
@@ -96,7 +114,7 @@ check_smart() {
             # A controller may appear as /dev/nvme0 or as a partition like
             # /dev/nvme0n1, so a device counts as present if the scan entry is
             # it or starts with it.
-            if [ "$scan" = "$dev" ] || [[ "$scan" == "$dev"n* ]] || [[ "$scan" == "$dev"/ ]]; then
+            if [ "$scan" = "$dev" ] || [[ "$scan" == "$dev"n* ]] || [[ "$scan" == "$dev"/* ]]; then
                 found=true
                 break
             fi
@@ -112,7 +130,7 @@ check_smart() {
             note "❌ $dev: not passed"
             raise "smart-$dev" urgent "SMART health check did not pass on $dev"
         fi
-    done < /usr/share/homelab/health/expected-drives
+    done < "$HEALTH_DIR/expected-drives"
 }
 
 # Backups listed in expected-backups. A backup calls backup-succeeded on success, so a
@@ -121,8 +139,8 @@ check_smart() {
 # repeating urgent alert when the expectation lives in the read-only image. Once the setup
 # is done, the check runs even if the timer has been stopped, which is when it matters.
 check_backups() {
-    local name stamp age_h
-    if [ ! -e /var/lib/homelab/secrets/restic_password.cred ]; then
+    local name stamp mtime age_h
+    if [ ! -e "$SECRETS_DIR/restic_password.cred" ]; then
         note "ℹ️ restic: setup not done"
         return
     fi
@@ -134,25 +152,32 @@ check_backups() {
             note "❌ $name: never succeeded"
             continue
         fi
-        age_h=$(( (now - $(stat -c %Y "$stamp")) / 3600 ))
+        mtime="$(stat -c %Y "$stamp" 2>/dev/null || true)"
+        case "$mtime" in ''|*[!0-9]*)
+            raise "backup-$name" urgent "Could not read timestamp for backup $name"
+            note "❌ $name: unreadable timestamp"
+            continue
+            ;;
+        esac
+        age_h=$(( (now - mtime) / 3600 ))
         if [ "$age_h" -gt 26 ]; then
             raise "backup-$name" urgent "Backup $name last succeeded ${age_h}h ago"
             note "❌ $name: last success ${age_h}h ago"
         else
             note "✅ $name: ${age_h}h ago"
         fi
-    done < /usr/share/homelab/health/expected-backups
+    done < "$HEALTH_DIR/expected-backups"
 }
 
 # The GitHub repo export. Only checked when its timer is running, since the
 # export stays off until the token is set up (see the README).
 check_exports() {
-    local stamp=/var/lib/github-export/last-success age_h
+    local stamp="$GITHUB_EXPORT_STAMP" mtime age_h
     if ! systemctl is-active --quiet github-export.timer; then
         note "ℹ️ GitHub export: timer not enabled"
         return
     fi
-    if ! mountpoint -q /var/srv/data; then
+    if ! mountpoint -q "$DATA_ROOT"; then
         return
     fi
     if [ ! -f "$stamp" ]; then
@@ -160,7 +185,14 @@ check_exports() {
         note "❌ GitHub export: never succeeded"
         return
     fi
-    age_h=$(( (now - $(stat -c %Y "$stamp")) / 3600 ))
+    mtime="$(stat -c %Y "$stamp" 2>/dev/null || true)"
+    case "$mtime" in ''|*[!0-9]*)
+        raise github-export high "Could not read timestamp for GitHub export"
+        note "❌ GitHub export: unreadable timestamp"
+        return
+        ;;
+    esac
+    age_h=$(( (now - mtime) / 3600 ))
     if [ "$age_h" -gt 26 ]; then
         raise github-export high "The GitHub export last succeeded ${age_h}h ago"
         note "❌ GitHub export: last success ${age_h}h ago"
@@ -176,15 +208,14 @@ check_exports() {
 # false page at high priority is worse than three hours' delay.
 check_cert() {
     local host cert end fails n
-    host="$(cat /usr/share/homelab/health/cert-host)"
+    host="$(cat "$HEALTH_DIR/cert-host")"
     cert="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null)"
     # The end date doubles as the parse check: openssl x509 fails on output it cannot
     # parse, so a hung connection, a garbage page or no answer all land in the
     # unreadable branch below.
     if ! end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate 2>/dev/null)"; then
         fails="$STATE/cert-unreadable"
-        n="$(cat "$fails" 2>/dev/null || true)"
-        case "$n" in ''|*[!0-9]*) n=0 ;; esac
+        n="$(int_or_zero "$(cat "$fails" 2>/dev/null || true)")"
         n=$((n + 1))
         echo "$n" > "$fails"
         if [ "$n" -ge 3 ]; then
@@ -220,8 +251,7 @@ check_probes() {
             note "✅ $name"
         else
             # An empty or torn count file counts as no failures yet.
-            n="$(cat "$fails" 2>/dev/null || true)"
-            case "$n" in ''|*[!0-9]*) n=0 ;; esac
+            n="$(int_or_zero "$(cat "$fails" 2>/dev/null || true)")"
             n=$((n + 1))
             echo "$n" > "$fails"
             if [ "$n" -ge 3 ]; then
@@ -231,14 +261,14 @@ check_probes() {
                 note "⚠️ $name: not responding ($n)"
             fi
         fi
-    done < /usr/share/homelab/health/probes
+    done < "$HEALTH_DIR/probes"
 }
 
 # Photos left in the inbox for more than a week. Photos are often reviewed over several
 # days, so a shorter age would alert on normal use. Dotfiles are review sidecars.
 check_photos() {
-    local inbox=/var/srv/data/Scratch/Photos/Inbox old
-    mountpoint -q /var/srv/data || return
+    local inbox="$DATA_ROOT/Scratch/Photos/Inbox" old
+    mountpoint -q "$DATA_ROOT" || return
     [ -d "$inbox" ] || return
     # mtime, not ctime: any metadata change resets ctime, so a file that keeps being
     # touched — an edit over Samba, a permission fix — never aged out of the alert.
@@ -259,16 +289,18 @@ check_photos() {
 # from the same file once the service is no longer active. homelab-health reads as root;
 # the gotohp user writes.
 check_gotohp() {
-    local status=/var/lib/gotohp/state/upload-status.json row
-    if systemctl is-active --quiet homelab-gotohp-upload.service; then
+    local status_file="$GOTOHP_STATE/upload-status.json" row
+    # homelab-gotohp-upload.service is Type=oneshot, so its ActiveState is "activating"
+    # while running; unit_busy checks both active and activating.
+    if unit_busy homelab-gotohp-upload.service; then
         local updated up_s age_m files_done files_total
-        if [ ! -r "$status" ]; then
+        if [ ! -r "$status_file" ]; then
             note "🔄 mirror job: running, no status yet"
             return
         fi
         # The status file is one JSON line that gotohp-upload wrote itself. jq reads it;
         # a torn file or a missing key reads as "unreadable" rather than as zeros.
-        row="$(jq -r '[.updated // "", .files_done // 0, .files_total // 0] | @tsv' "$status" 2>/dev/null)" || row=""
+        row="$(jq -r '[.updated // "", .files_done // 0, .files_total // 0] | @tsv' "$status_file" 2>/dev/null)" || row=""
         IFS=$'\t' read -r updated files_done files_total <<< "$row" || true
         if [ -z "$updated" ]; then
             note "🔄 mirror job: running, status unreadable"
@@ -284,7 +316,7 @@ check_gotohp() {
         fi
         return
     fi
-    if [ ! -r "$status" ]; then
+    if [ ! -r "$status_file" ]; then
         note "ℹ️ mirror job: no run recorded yet"
         return
     fi
@@ -293,7 +325,7 @@ check_gotohp() {
     local ok uploaded skipped failed archive_total archive_removed finished fin_s age_h
     row="$(jq -r 'select(.state == "done")
                   | [.ok, .uploaded, .skipped, .failed, .archive_total, .archive_removed, .finished]
-                  | @tsv' "$status" 2>/dev/null)" || row=""
+                  | @tsv' "$status_file" 2>/dev/null)" || row=""
     [ -n "$row" ] || return 0
     IFS=$'\t' read -r ok uploaded skipped failed archive_total archive_removed finished <<< "$row"
     fin_s="$(date -d "$finished" +%s 2>/dev/null || echo "$now")"
@@ -302,7 +334,7 @@ check_gotohp() {
     # The mirror-deletion figure comes from the last successful full walk, which can be
     # weeks older than the last run; the file carries its own epoch for the age.
     local mf mf_epoch="" mf_count="" mf_age mirror=""
-    mf="$(cat /var/lib/gotohp/state/mirror-deletions 2>/dev/null || true)"
+    mf="$(cat "$GOTOHP_STATE/mirror-deletions" 2>/dev/null || true)"
     case "$mf" in
         *$'\t'*) mf_epoch="${mf%%$'\t'*}"; mf_count="${mf#*$'\t'}" ;;
     esac
@@ -326,20 +358,19 @@ send_alerts() {
     local key prio msg file last
     while IFS=$'\t' read -r key prio msg; do
         file="$(alert_file "$key")"
-        printf '%s\n' "$file" >> "$keep"
+        printf '%s\n' "$file" >> "$KEEP_FILE"
         # An empty or torn timestamp file reads as "never alerted", not as an error:
         # an arithmetic error here would silence this alert key for good.
-        last="$(cat "$file" 2>/dev/null || true)"
-        case "$last" in ''|*[!0-9]*) last=0 ;; esac
+        last="$(int_or_zero "$(cat "$file" 2>/dev/null || true)")"
         if [ $((now - last)) -ge 86400 ] && "$NOTIFY" "$prio" "Homelab alert" "$msg" < /dev/null; then
             printf '%s\n' "$now" > "$file"
         fi
-    done < "$active"
+    done < "$ACTIVE_FILE"
 
     local old
     for old in "$ALERTS"/*; do
         [ -e "$old" ] || continue
-        grep -qxF "$old" "$keep" || rm -f "$old"
+        grep -qxF "$old" "$KEEP_FILE" || rm -f "$old"
     done
 }
 
@@ -361,11 +392,11 @@ write_status() {
                 emitted=1
             fi
             printf '  %s\n' "$line"
-        done < "$status"
+        done < "$STATUS_FILE"
         echo
         echo "Alerts"
-        if [ -s "$active" ]; then
-            cut -f3 "$active" | sed 's/^/  ❌ /'
+        if [ -s "$ACTIVE_FILE" ]; then
+            cut -f3 "$ACTIVE_FILE" | sed 's/^/  ❌ /'
         else
             echo "  ✅ none"
         fi
@@ -392,9 +423,12 @@ write_status
 
 # The heartbeat means this check ran, not that everything is healthy. If the server
 # goes down, the pings stop, and healthchecks.io alerts.
-url_file=/var/lib/homelab/alerting/healthchecks-url
+url_file="$ALERTING_DIR/healthchecks-url"
 if [ -r "$url_file" ]; then
-    curl -fsS -m 10 --retry 2 -o /dev/null "$(tr -d '[:space:]' < "$url_file")" \
-        || logger -t homelab-health -p user.warning -- "heartbeat ping failed"
+    hb_url="$(tr -d '[:space:]' < "$url_file")"
+    if [ -n "$hb_url" ]; then
+        printf 'url = "%s"\n' "$hb_url" | curl -fsS -m 10 --retry 2 -o /dev/null -K - \
+            || logger -t homelab-health -p user.warning -- "heartbeat ping failed"
+    fi
 fi
 exit 0

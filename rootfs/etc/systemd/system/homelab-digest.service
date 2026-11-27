@@ -1,6 +1,13 @@
 [Unit]
 Description=Send the weekly homelab status summary
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/homelab-digest
+TimeoutStartSec=60
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

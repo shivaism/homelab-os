@@ -6,11 +6,12 @@ FROM quay.io/fedora/fedora-bootc:latest
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
 # Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.
-# Backup: restic, rclone, sqlite (for consistent sqlite3 .backup dumps)
+# Backup & sync: restic, rclone, rsync, inotify-tools, sqlite (consistent sqlite3 .backup dumps)
 # Time: chrony (TLS certificates and TOTP codes depend on an accurate clock)
-# Admin: sudo (for the shiva account)
+# Admin & alerts: sudo, msmtp (email alerts), openssl (cert checks)
+# Boot health: greenboot, greenboot-default-health-checks
 # Data: jq
-# Photos: perl-Image-ExifTool (capture dates), python3 (photos-review),
+# Photos: perl-Image-ExifTool (capture dates), python3 (photos-ingest, photos-index, photos-review),
 #         vips-tools and vips-heif (photo and HEIC thumbnails),
 #         ffmpegthumbnailer (video thumbnails, for codecs Fedora's ffmpeg can decode)
 # Storage: e2fsprogs, smartmontools, nvme-cli, exfatprogs (mkfs.exfat for cold-backup drives)
@@ -18,6 +19,10 @@ FROM quay.io/fedora/fedora-bootc:latest
 # Remote access: openssh-server
 # Hardware: pciutils, usbutils
 # Utilities: git, curl, htop, bind-utils, iputils, iproute, tar, gzip
+#
+# Install, remove unused services (Bluetooth, mDNS, legacy iptables, NFS/RPC/Kerberos),
+# mask firewalld (filtering happens on the router), and purge dnf caches in one layer so
+# caches and removed packages don't stay behind in earlier OCI layers.
 RUN dnf install -y \
         cockpit-ws \
         cockpit-system \
@@ -56,33 +61,42 @@ RUN dnf install -y \
         gzip \
         greenboot \
         greenboot-default-health-checks \
-    && dnf clean all
+    && dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3-client-utils rpcbind gssproxy \
+    && dnf clean all \
+    && systemctl mask firewalld.service \
+    && rm -rf /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos /var/log/dnf5.log \
+        /var/lib/samba/drivers /var/cache/ldconfig/aux-cache
 
 # The Beszel agent, the host metrics collector for the Beszel hub. Tracks the latest release:
-# the build resolves its tag, then checks the archive against that release's checksum file.
-# The checksum guards against a corrupt or partial download, not a compromised release: the
-# release has no signature to check. The weekly build picks up new releases.
+# the build resolves its tag, validates its format, verifies the archive against the release
+# checksum file, and installs it with clean ownership and mode.
 RUN set -eux; \
-    tag="$(curl --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
+    tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
     tag="${tag##*/}"; \
+    case "$tag" in v[0-9]*) ;; *) echo "unexpected beszel tag: $tag" >&2; exit 1 ;; esac; \
     ver="${tag#v}"; \
     base="https://github.com/henrygd/beszel/releases/download/${tag}"; \
-    curl --retry 5 --retry-delay 10 -fsSL -o /tmp/beszel-checksums.txt "${base}/beszel_${ver}_checksums.txt"; \
-    curl --retry 5 --retry-delay 10 -fsSL -o /tmp/beszel-agent.tar.gz "${base}/beszel-agent_linux_amd64.tar.gz"; \
-    grep 'beszel-agent_linux_amd64.tar.gz$' /tmp/beszel-checksums.txt \
-        | sed 's#beszel-agent_linux_amd64.tar.gz$#/tmp/beszel-agent.tar.gz#' | sha256sum -c -; \
-    tar -xzf /tmp/beszel-agent.tar.gz -C /usr/bin beszel-agent; \
-    rm -f /tmp/beszel-checksums.txt /tmp/beszel-agent.tar.gz; \
+    work="$(mktemp -d)"; \
+    trap 'rm -rf "$work"' EXIT; \
+    curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$work/checksums.txt" "${base}/beszel_${ver}_checksums.txt"; \
+    curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$work/beszel-agent.tar.gz" "${base}/beszel-agent_linux_amd64.tar.gz"; \
+    expected="$(awk '$2 == "beszel-agent_linux_amd64.tar.gz" || $2 == "*beszel-agent_linux_amd64.tar.gz" { print $1; exit }' "$work/checksums.txt")"; \
+    [ -n "$expected" ]; \
+    printf '%s  %s\n' "$expected" "$work/beszel-agent.tar.gz" | sha256sum -c -; \
+    tar --no-same-owner --no-same-permissions -xzf "$work/beszel-agent.tar.gz" -C "$work" beszel-agent; \
+    install -m 0755 -o root -g root "$work/beszel-agent" /usr/bin/beszel-agent; \
     echo "beszel-agent ${ver}"
 
-# No host firewall. Filtering happens on the router in front of the VLAN.
-# Masking (not just disabling) stops firewalld from starting even if a package pulls it in.
-RUN systemctl mask firewalld.service
-
-# Remove services the server doesn't use: Bluetooth, mDNS (avahi), the legacy iptables
-# service (ip6tables), and NFS (with its RPC and Kerberos helpers). Podman and the host
-# firewall rules use nftables, which stays. mdadm and lvm2 stay: the disk tools need them.
-RUN dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3-client-utils rpcbind gssproxy && dnf clean all
+# gotohp-cli, the Google Photos uploader. Installed before COPY rootfs/ so unrelated
+# edits under rootfs/ do not bust this download layer. The weekly job installs newer
+# releases into /var/lib/gotohp/bin, which the upload job prefers; this copy is the fallback.
+COPY rootfs/usr/libexec/homelab/gotohp-update /usr/libexec/homelab/gotohp-update
+RUN mkdir -p /usr/share/homelab \
+    && GOTOHP_BIN_DIR=/usr/bin \
+        GOTOHP_VERSION_FILE=/usr/share/homelab/gotohp-version \
+        GOTOHP_NOTIFY=0 \
+        /usr/libexec/homelab/gotohp-update \
+    && gotohp-cli help >/dev/null
 
 # Users are defined in rootfs/usr/lib/sysusers.d/ and created at boot, not here.
 # The admin user, shiva, is in wheel for sudo. No password is set in the image.
@@ -92,25 +106,12 @@ RUN dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3
 # Repo-managed files: SSH policy, authorized keys, units, scripts and config.
 COPY rootfs/ /
 
-# The sudoers file must be 0440, which git can't store, so set it here and check it parses.
-RUN chmod 0440 /etc/sudoers.d/agent && visudo -cf /etc/sudoers.d/agent
-
-# /usr is read-only on the running system, so the short command name is linked at build
-# time. A tmpfiles rule can't create it at boot.
-RUN ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade
-
-# gotohp-cli, the Google Photos uploader. Installed from the latest release at build time, with
-# the same updater the server runs weekly (homelab-gotohp-update), which checks the download against
-# the release's checksums. The weekly job installs newer releases into /var/lib/gotohp/bin, which
-# the upload job prefers, so this copy is the fallback.
-RUN GOTOHP_BIN_DIR=/usr/bin \
-    GOTOHP_VERSION_FILE=/usr/share/homelab/gotohp-version \
-    GOTOHP_NOTIFY=0 \
-    /usr/libexec/homelab/gotohp-update \
-    && gotohp-cli help >/dev/null
-
-# Enabled after the COPY, because some of these unit files come from rootfs/.
-RUN systemctl enable \
+# Finalize permissions, symlinks, enabled units, subordinate ID ranges, runtime cleanup,
+# and bootc lint in a single layer.
+RUN chmod 0440 /etc/sudoers.d/agent \
+    && visudo -cf /etc/sudoers.d/agent \
+    && ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade \
+    && systemctl enable \
         cockpit.socket \
         sshd.service \
         chronyd.service \
@@ -121,6 +122,7 @@ RUN systemctl enable \
         var-srv-data.mount \
         homelab-data-dirs.service \
         homelab-creds-sync.service \
+        homelab-subuids.service \
         homelab-caddy-config.service \
         homelab-caddy-creds.service \
         photos-review.service \
@@ -136,27 +138,8 @@ RUN systemctl enable \
         homelab-restic-backup.timer \
         homelab-restic-check.timer \
         homelab-router-backup.timer \
-        beszel-agent.service
-
-# Rootless containers need a range of subordinate user IDs. useradd normally sets
-# these, but the caddy user is created at boot by sysusers, so its range is listed
-# here. The range sits well away from the ranges useradd gives normal users.
-RUN printf 'caddy:2000000:65536\n' >> /etc/subuid \
-    && printf 'caddy:2000000:65536\n' >> /etc/subgid \
-    && printf 'vaultwarden:2065536:65536\n' >> /etc/subuid \
-    && printf 'vaultwarden:2065536:65536\n' >> /etc/subgid \
-    && printf 'beszel:2131072:65536\n' >> /etc/subuid \
-    && printf 'beszel:2131072:65536\n' >> /etc/subgid
-
-# Podman's auto-update also runs for rootless containers. Enabling the user timer
-# globally turns it on for every user, including caddy.
-RUN systemctl --global enable podman-auto-update.timer
-
-# Remove build leftovers that lint reports: dnf and cockpit runtime files, logs
-# and caches. None of them belong in the image.
-RUN rm -rf /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos /var/log/dnf5.log \
-        /var/lib/samba/drivers /var/cache/ldconfig/aux-cache \
-    && find /run /tmp -mindepth 1 -delete 2>/dev/null || true
-
-# Fail the build if the image is not a valid bootc image.
-RUN bootc container lint
+        beszel-agent.service \
+    && /usr/libexec/homelab/subuids-sync \
+    && systemctl --global enable podman-auto-update.timer \
+    && find /run /tmp -mindepth 1 -delete 2>/dev/null || true \
+    && bootc container lint

@@ -2,8 +2,8 @@
 Description=Export GitHub repos into Documents/Projects
 # Runs after the data disk and its layout exist, when they exist. A missing disk
 # isn't an error here: the script skips, and homelab-health reports the disk.
-After=var-srv-data.mount homelab-data-dirs.service
-Wants=homelab-data-dirs.service
+After=var-srv-data.mount homelab-data-dirs.service network-online.target
+Wants=homelab-data-dirs.service network-online.target
 
 [Service]
 Type=oneshot
@@ -27,6 +27,7 @@ UMask=0002
 # where the Drive sync has never run. Two entries also change $STATE_DIRECTORY: it
 # becomes one colon-separated list of both paths, which the script takes apart.
 StateDirectory=github-export drive-sync
+StateDirectoryMode=0700
 Environment=HOME=/var/lib/github-export
 
 # Sandboxing. Network is needed for GitHub; only the documents tree is writable.

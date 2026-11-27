@@ -9,6 +9,12 @@ After=homelab-upgrade-verify.service
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/homelab-boot-report
+TimeoutStartSec=60
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab-health
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target

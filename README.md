@@ -55,7 +55,7 @@ The tree follows one rule: `/usr/libexec/homelab/` holds what systemd units run,
 | **Services** | |
 | `rootfs/etc/containers/systemd/users/` | The quadlets for Caddy, Vaultwarden and Beszel (see [Services](#services)) |
 | `rootfs/usr/share/homelab/caddy/Caddyfile` | Caddy's config (see [Caddy](#caddy)) |
-| `rootfs/etc/sudoers.d/agent`, `agent-journal` | The automation account's rights (see [Automation account](#automation-account)) |
+| `rootfs/etc/sudoers.d/agent`, `agent-status`, `agent-journal` | The automation account's rights (see [Automation account](#automation-account)) |
 | **CI** | |
 | `.github/workflows/build.yml` | Builds on pull requests, publishes from `main` when the image changes, rebuilds weekly (see [Image builds and signing](#image-builds-and-signing)) |
 | `scripts/image-fingerprint.sh` | Fingerprints the image contents, to skip publishing unchanged images |
@@ -1332,8 +1332,9 @@ forwarding and no terminal.
 
 Its sudo rights are listed in `rootfs/etc/sudoers.d/agent`. They cover service status,
 journal reads, `bootc status`, and SMART reads. They don't allow service restarts,
-SMART tests, or package or config changes. Journal reads go through
-`/usr/libexec/homelab/agent-journal`, which accepts only `-u <unit>` and `-b`, because sudo
+SMART tests, or package or config changes. Service status and journal reads go through
+`/usr/libexec/homelab/agent-status` and `/usr/libexec/homelab/agent-journal` (accepting
+only `<unit>` or `-u <unit>` / `-b`, with `--no-pager`), because sudo
 can't limit a command's extra options on its own. The SMART rules name the device patterns
 exactly, so a trailing option like `-t short` doesn't match. If a check needs another
 device or command form, add it to the sudoers file by name, not with a trailing `*`.

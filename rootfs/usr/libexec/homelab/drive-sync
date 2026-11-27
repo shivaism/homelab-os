@@ -12,6 +12,10 @@ set -euo pipefail
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
 state="${STATE_DIRECTORY:?run through systemd, with the state directory set}"
 mode="${1:-sync}"
+case "$mode" in
+    sync|resync) ;;
+    *) echo "usage: drive-sync [sync|resync]" >&2; exit 2 ;;
+esac
 
 # The GitHub export edits Documents/Projects on its own schedule, and a tree changing
 # under a running bisync aborts it and leaves the state dirty (see github-export, which
@@ -37,7 +41,9 @@ clear_stale_lock() {
     for lck in "$CACHE_DIRECTORY"/*.lck; do
         [ -e "$lck" ] || continue
         pid="$(sed -n 's/.*"PID": *"*\([0-9][0-9]*\).*/\1/p' "$lck" | head -n1)"
-        if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+        # Check /proc/$pid/comm = rclone (not just -d /proc/$pid) so PID reuse after a
+        # reboot does not mistake an unrelated daemon for a live rclone process.
+        if [ -n "$pid" ] && [ -r "/proc/$pid/comm" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "rclone" ]; then
             continue
         fi
         printf '%s removed a stale rclone lock, left by PID %s: %s\n' "$(date -Is)" "${pid:-unknown}" "$lck" >&2
@@ -45,6 +51,7 @@ clear_stale_lock() {
     done
 }
 clear_stale_lock
+find "$CACHE_DIRECTORY" -maxdepth 1 -name 'bisync-log.*' -type f -mtime +1 -delete 2>/dev/null || true
 
 resync=()
 if [ "$mode" = resync ]; then

@@ -13,12 +13,19 @@ Description=Vaultwarden password manager
 # pulls new builds.
 Image=docker.io/vaultwarden/server:latest
 AutoUpdate=registry
-# Host networking, as with Caddy. Caddy reaches it on 127.0.0.1:8000 and is the only
-# route in.
-Network=host
+# Published on loopback only in an isolated rootless network namespace. Caddy is the
+# only route in, and Vaultwarden cannot reach other host loopback services.
+PublishPort=127.0.0.1:8000:80
+NoNewPrivileges=true
+DropCapability=ALL
+ReadOnly=true
+ReadOnlyTmpfs=true
+PidsLimit=256
+HealthCmd=curl -fsS http://127.0.0.1:80/alive
+HealthInterval=30s
+HealthStartPeriod=30s
+Notify=healthy
 Environment=DOMAIN=https://vault.shiva.co
-Environment=ROCKET_ADDRESS=127.0.0.1
-Environment=ROCKET_PORT=8000
 # No ADMIN_TOKEN, so the admin page is off. SIGNUPS_ALLOWED comes from the file written
 # by vaultwarden-signups before each start.
 EnvironmentFile=%t/vaultwarden-signups.env
@@ -28,6 +35,7 @@ Volume=/var/srv/data/Apps/vaultwarden:/data:Z
 ExecStartPre=/usr/libexec/homelab/vaultwarden-signups %t/vaultwarden-signups.env
 Restart=always
 RestartSec=30s
+MemoryMax=512M
 
 [Install]
 WantedBy=default.target

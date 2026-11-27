@@ -16,7 +16,7 @@ rm -f "$tmp"
 # must not leave a torn dump behind: restic snapshots it that night, and only the next
 # night's rm would ever remove it.
 trap 'rm -f "$tmp"' EXIT
-sqlite3 "$db" ".backup '$tmp'"
+sqlite3 -cmd '.timeout 30000' "$db" ".backup '$tmp'"
 
 if [ "$(sqlite3 "$tmp" 'PRAGMA integrity_check;')" != "ok" ]; then
     rm -f "$tmp"

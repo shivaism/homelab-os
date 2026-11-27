@@ -60,7 +60,7 @@ count_file="$RUNTIME_DIRECTORY/done-count"
 err_file="$RUNTIME_DIRECTORY/err-count"
 confirmed_raw="$RUNTIME_DIRECTORY/confirmed-paths"
 errors_raw="$RUNTIME_DIRECTORY/error-lines"
-stderr_done="$RUNTIME_DIRECTORY/stderr-drained"
+stderr_fifo="$RUNTIME_DIRECTORY/stderr.fifo"
 walk_raw="$RUNTIME_DIRECTORY/walk-records"
 dropped_raw="$RUNTIME_DIRECTORY/dropped-paths"
 
@@ -199,18 +199,25 @@ walk_archive() {
 # calls and a reader from one call may still be draining when the next one starts — the
 # status must never move backwards between batches.
 read_cli_stderr() {
-    local started="$1" total="$2" line marker count errs rest is_err
+    local started="$1" total="$2" line marker count errs rest is_err now_s last_write_s=0
     marker='msg="upload success" path='
+    count="$(cat "$count_file" 2>/dev/null || true)"
+    case "$count" in ''|*[!0-9]*) count=0 ;; esac
+    errs="$(cat "$err_file" 2>/dev/null || true)"
+    case "$errs" in ''|*[!0-9]*) errs=0 ;; esac
     while IFS= read -r line; do
         # A success line means the account confirmed the content, by skip or by upload. The
-        # path is slog's last attribute; it is quoted only when the path needs quoting. A path
-        # that cannot be parsed cleanly yields a value no real file has, and the ledger's
-        # walk check drops it — a missed confirmation just costs one re-check next run.
+        # path is slog's last attribute; it is Go-quoted (strconv.Quote) when needed.
         case "$line" in
             *"$marker"*)
                 rest="${line##*"$marker"}"
                 case "$rest" in
-                    '"'*'"') rest="${rest#\"}"; rest="${rest%\"}" ;;
+                    '"'*'"')
+                        case "$rest" in
+                            *\\*) rest="$(printf '%s' "$rest" | jq -Rr 'fromjson? // .' 2>/dev/null || printf '%s' "$rest")" ;;
+                            *) rest="${rest#\"}"; rest="${rest%\"}" ;;
+                        esac
+                        ;;
                 esac
                 printf '%s\0' "$rest" >> "$confirmed_raw"
                 ;;
@@ -221,25 +228,22 @@ read_cli_stderr() {
         esac
         is_err=0
         case "$line" in *'msg="upload error"'*) is_err=1 ;; esac
-        {
-            flock 9
-            count="$(cat "$count_file" 2>/dev/null || true)"
-            case "$count" in ''|*[!0-9]*) count=0 ;; esac
-            count=$(( count + 1 ))
+        count=$(( count + 1 ))
+        if [ "$is_err" -eq 1 ]; then
+            errs=$(( errs + 1 ))
+            printf '%s\n' "$line" >> "$errors_raw"
+        fi
+        now_s="${EPOCHSECONDS:-$(date +%s)}"
+        if [ "$now_s" -ne "$last_write_s" ]; then
+            last_write_s="$now_s"
             printf '%s\n' "$count" > "$count_file"
-            errs="$(cat "$err_file" 2>/dev/null || true)"
-            case "$errs" in ''|*[!0-9]*) errs=0 ;; esac
-            if [ "$is_err" -eq 1 ]; then
-                errs=$(( errs + 1 ))
-                printf '%s\n' "$errs" > "$err_file"
-                printf '%s\n' "$line" >> "$errors_raw"
-            fi
+            printf '%s\n' "$errs" > "$err_file"
             write_status "$live_status" running "$started" "$(now)" "$count" "$total" "$errs"
-        } 9>> "$count_file.lock"
+        fi
     done
-    # Tells the main script the stream is drained, so the ledger is not read before the last
-    # confirmations have landed in it.
-    : > "$stderr_done"
+    printf '%s\n' "$count" > "$count_file"
+    printf '%s\n' "$errs" > "$err_file"
+    write_status "$live_status" running "$started" "$(now)" "$count" "$total" "$errs"
 }
 
 sum_uploaded=0; sum_skipped=0; sum_failed=0
@@ -248,7 +252,7 @@ have_uploaded=1; have_skipped=1; have_failed=1
 # One number out of the CLI's final JSON; empty when the summary is missing (a killed run).
 summary_num() {
     # <key>
-    grep -m1 -o "\"$1\": *[0-9]*" "$summary" 2>/dev/null | grep -o '[0-9]*' || true
+    jq -r --arg k "$1" 'if (.[$k] | type) == "number" then .[$k] else empty end' "$summary" 2>/dev/null || true
 }
 
 # Adds one batch's summary counts to the run's totals. A summary that lacks a key marks that
@@ -278,7 +282,7 @@ cap_fire() {
 # the CLI with its stderr reader, heartbeats until it exits, waits for the reader to drain,
 # and adds the batch's summary counts to the run's totals. Returns the CLI's exit code.
 run_batch() {
-    local rc dropped=0 p n tries
+    local rc dropped=0 p n reader_pid kill_wait
     local batch=()
     for p in "$@"; do
         if [ -e "$p" ]; then
@@ -296,10 +300,13 @@ run_batch() {
     fi
     n=${#batch[@]}
     [ "$n" -ge 1 ] || return 0
-    rm -f "$stderr_done"
+    rm -f "$stderr_fifo"
+    mkfifo "$stderr_fifo"
+    read_cli_stderr "$started" "$fed" < "$stderr_fifo" &
+    reader_pid=$!
     "$bin" --config "$config" upload "${batch[@]}" --recursive --threads 5 --no-tui --log-level debug \
         >"$summary" \
-        2> >(read_cli_stderr "$started" "$fed") &
+        2>"$stderr_fifo" &
     cli_pid=$!
 
     # A heartbeat every 5 minutes. The liveness tick is a fifth of that, so a finished run is
@@ -310,6 +317,12 @@ run_batch() {
         if [ "$cap_deadline" -gt 0 ] && [ "$(date +%s)" -ge "$cap_deadline" ]; then
             cap_fire
             kill "$cli_pid" 2>/dev/null || true
+            kill_wait=0
+            while kill -0 "$cli_pid" 2>/dev/null && [ "$kill_wait" -lt 30 ]; do
+                sleep 1
+                kill_wait=$(( kill_wait + 1 ))
+            done
+            kill -9 "$cli_pid" 2>/dev/null || true
             break
         fi
         ticks=$(( ticks + 1 ))
@@ -319,6 +332,8 @@ run_batch() {
     done
     wait "$cli_pid"
     rc=$?
+    wait "$reader_pid" || true
+    rm -f "$stderr_fifo"
     if [ "$capped" -eq 1 ]; then
         # The kill makes the exit code a side effect of the cap, not of the CLI's work. A
         # capped call also leaves no summary, so its counts read unknown — which keeps the
@@ -326,14 +341,6 @@ run_batch() {
         # cannot know what the account still holds.
         rc=0
     fi
-
-    # The reader drains the last lines shortly after the CLI exits; give it a moment, so the
-    # ledger sees every confirmation this batch produced.
-    tries=0
-    while [ ! -e "$stderr_done" ] && [ "$tries" -lt 20 ]; do
-        sleep 0.1
-        tries=$(( tries + 1 ))
-    done
     add_summary
     return "$rc"
 }
@@ -387,17 +394,17 @@ count_removed() {
 write_ledger() {
     local tmp rec size mtime p
     tmp="$ledger.tmp"
-    : > "$tmp"
     ledger_count=0
     for p in "${!walked[@]}"; do
         rec="${walked[$p]}"
         if [ "${ledger_state[$p]:-}" = "$rec" ] || [ -n "${success_paths[$p]:-}" ]; then
             size="${rec%%$'\t'*}"
             mtime="${rec#*$'\t'}"
-            printf '%s\t%s\t%s\0' "$size" "$mtime" "$p" >> "$tmp"
+            printf '%s\t%s\t%s\0' "$size" "$mtime" "$p"
             ledger_count=$(( ledger_count + 1 ))
         fi
-    done
+    done > "$tmp"
+    sync "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$ledger"
 }
 
@@ -580,7 +587,8 @@ if [ "$full" -eq 1 ] && [ "$have_skipped" -eq 1 ] && [ "$have_failed" -eq 1 ] \
     && { [ "$sum_skipped" -gt 0 ] || [ "$matched_in_walk" -eq 0 ]; }; then
     mirror_deleted=$(( matched_in_walk - matched_dropped - sum_skipped - sum_failed ))
     [ "$mirror_deleted" -ge 0 ] || mirror_deleted=0
-    printf '%s\t%s\n' "$(date +%s)" "$mirror_deleted" > "$mirror_file"
+    printf '%s\t%s\n' "$(date +%s)" "$mirror_deleted" > "$mirror_file.tmp"
+    mv -f "$mirror_file.tmp" "$mirror_file"
 fi
 
 # The counts are quoted so the file stays valid JSON even when a killed run left no summary

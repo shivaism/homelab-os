@@ -11,23 +11,34 @@ Description=Caddy reverse proxy
 
 [Container]
 # Our own build, with the Cloudflare DNS plugin. Tracks latest, and Podman's daily
-# auto-update pulls new builds. A failed start rolls back to the previous image.
+# auto-update pulls new builds. Notify=healthy + HealthCmd ensure a broken update
+# actually rolls back instead of being marked ready as soon as conmon spawns.
 Image=ghcr.io/shivaism/caddy-cloudflare:latest
 AutoUpdate=registry
 # Host networking keeps the real client address, which the VPN-only rule needs.
 # Rootless bridge networking would hide it behind a NAT address.
 Network=host
+NoNewPrivileges=true
+DropCapability=ALL
+ReadOnly=true
+ReadOnlyTmpfs=true
+PidsLimit=256
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:2020/health
+HealthInterval=30s
+HealthStartPeriod=30s
+Notify=healthy
 # No SELinux label option here: /usr is read-only, so it can't be relabelled.
 EnvironmentFile=/var/lib/homelab/config/caddy.env
 Volume=/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
 Volume=/var/lib/homelab/config/caddy-allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro,z
-Volume=/run/homelab-creds/caddy/cloudflare_token:/run/secrets/cloudflare_token:ro,z
+Volume=/run/homelab-creds/caddy/cloudflare_token:/run/secrets/cloudflare_token:ro,Z
 Volume=/var/srv/data/Apps/caddy/data:/data:Z
 Volume=/var/srv/data/Apps/caddy/config:/config:Z
 
 [Service]
 Restart=always
 RestartSec=30s
+MemoryMax=512M
 
 [Install]
 WantedBy=default.target

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Ensures the rootless container users have their subordinate UID/GID ranges in
+# /etc/subuid and /etc/subgid. On bootc/ostree, locally modified /etc files are
+# preserved whole across upgrades rather than line-merged, so this boot-time check
+# guarantees newly added container users never lose their ranges.
+set -euo pipefail
+
+ensure_range() {
+    local file="$1" entry="$2" user="${2%%:*}"
+    touch "$file"
+    if ! grep -q "^${user}:" "$file"; then
+        printf '%s\n' "$entry" >> "$file"
+    fi
+}
+
+for entry in \
+    'caddy:2000000:65536' \
+    'vaultwarden:2065536:65536' \
+    'beszel:2131072:65536'
+do
+    ensure_range /etc/subuid "$entry"
+    ensure_range /etc/subgid "$entry"
+done

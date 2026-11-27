@@ -69,7 +69,11 @@ check "creds key sync" bash -n /usr/libexec/homelab/creds-key-sync
 check_sysusers() {
     rm -rf /tmp/smoke_root && mkdir -p /tmp/smoke_root/etc
     cp /etc/passwd /etc/group /tmp/smoke_root/etc/
-    systemd-sysusers --root=/tmp/smoke_root /usr/lib/sysusers.d/homelab.conf
+    systemd-sysusers --root=/tmp/smoke_root /usr/lib/sysusers.d/*.conf
+    grep -q '^shiva:[^:]*:1000:' /tmp/smoke_root/etc/passwd
+    grep -q '^agent:[^:]*:1001:' /tmp/smoke_root/etc/passwd
+    grep -q '^foldersync:' /tmp/smoke_root/etc/passwd
+    grep -q '^gotohp:' /tmp/smoke_root/etc/passwd
     grep -q '^photos:' /tmp/smoke_root/etc/passwd
     grep -q '^photos:.*shiva' /tmp/smoke_root/etc/group
     grep -q '^docs-sync:' /tmp/smoke_root/etc/passwd
@@ -80,42 +84,46 @@ check_sysusers() {
 }
 check "service users" check_sysusers
 
-# The caddy user's subordinate ID range, needed for its rootless containers.
+# The rootless container users' subordinate ID ranges.
 check_subuid() {
-    grep -q '^caddy:2000000:65536$' /etc/subuid
-    grep -q '^caddy:2000000:65536$' /etc/subgid
+    for entry in 'caddy:2000000:65536' 'vaultwarden:2065536:65536' 'beszel:2131072:65536'; do
+        grep -q "^${entry}\$" /etc/subuid
+        grep -q "^${entry}\$" /etc/subgid
+    done
 }
 check "subuid range" check_subuid
 
-# The quadlets become systemd units only at boot, so a broken one fails late. quadlet
-# ignores file arguments and scans its unit dirs, and as root it skips the per-user
-# subdirectories, so each quadlet is checked from a copy in the system dir. --dryrun
-# prints the generated unit to stdout.
+# The quadlets become systemd units only at boot, so a broken one fails late. Run the
+# user-mode generator directly against each per-user directory and check its exit status.
 check_quadlet_for() {
-    local uid="$1" unit="$2" quadlet name rc
+    local uid="$1" unit="$2" quadlet out
     quadlet="$(command -v quadlet 2>/dev/null || true)"
     [ -x "$quadlet" ] || quadlet=/usr/lib/systemd/system-generators/quadlet
     [ -x "$quadlet" ] || quadlet=/usr/libexec/podman/quadlet
-    name="${unit%.container}"
-    cp "/etc/containers/systemd/users/$uid/$unit" "/etc/containers/systemd/$name-smoke.container"
-    # if, not "$?" after the fact: set -e would abort before rc was captured.
-    if "$quadlet" --dryrun | grep -q 'ExecStart=.*podman'; then
-        rc=0
-    else
-        rc=1
-    fi
-    rm -f "/etc/containers/systemd/$name-smoke.container"
-    return "$rc"
+    test -s "/etc/containers/systemd/users/$uid/$unit"
+    out="$(QUADLET_UNIT_DIRS="/etc/containers/systemd/users/$uid" "$quadlet" --user --dryrun)"
+    printf '%s' "$out" | grep -q 'ExecStart=.*podman'
 }
 check "caddy quadlet" check_quadlet_for 901 caddy.container
 
-# The photo scripts are installed and parse.
+# Every shipped script in /usr/libexec/homelab, /usr/bin/photos-*, /usr/bin/cold-backup,
+# and /usr/lib/homelab/*.py is present, executable (where applicable), and parses cleanly.
 check_scripts() {
-    bash -n /usr/bin/photos-ingest
-    python3 -c 'import ast; ast.parse(open("/usr/libexec/homelab/photos-review").read())'
+    local s
+    for s in /usr/libexec/homelab/* /usr/bin/photos-ingest /usr/bin/photos-index /usr/bin/cold-backup; do
+        test -x "$s"
+        if head -n 1 "$s" | grep -q python; then
+            python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$s"
+        else
+            bash -n "$s"
+        fi
+    done
+    for s in /usr/lib/homelab/*.py; do
+        python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$s"
+    done
     test -f /usr/share/homelab/photos-review/index.html
 }
-check "photo scripts" check_scripts
+check "shipped scripts" check_scripts
 
 # The .review and manifest files are JSON-lines, so any file name round-trips.
 # Exercise photos-ingest's parsing with a file name that holds spaces and a
@@ -217,16 +225,17 @@ check_agent() {
     test -s /usr/share/homelab/ssh/authorized_keys/agent
     test -x /usr/libexec/homelab/agent-journal
     bash -n /usr/libexec/homelab/agent-journal
+    test -x /usr/libexec/homelab/agent-status
+    bash -n /usr/libexec/homelab/agent-status
     visudo -cf /etc/sudoers.d/agent
 }
 check "automation account" check_agent
 
 # Vaultwarden: the user, its quadlet, and the signup script are present and parse.
-# The quadlet gets the same dry-run as caddy's: it only becomes a unit at boot, so
-# a broken one must fail here.
 check_vaultwarden() {
     grep -q '^u vaultwarden 902 ' /usr/lib/sysusers.d/homelab.conf
-    test -s /etc/containers/systemd/users/902/vaultwarden.container
+    test -x /usr/libexec/homelab/vaultwarden-signups
+    bash -n /usr/libexec/homelab/vaultwarden-signups
     check_quadlet_for 902 vaultwarden.container
 }
 check "vaultwarden units" check_vaultwarden
@@ -276,9 +285,9 @@ check_boot_mask() {
 check "boot automount masked" check_boot_mask
 
 # Samba shares the documents, the photo archive and the scratch area, and the phone's login
-# exists and is in the photos group. Samba's own check can't run here: its config includes a
-# host file that the image doesn't have.
+# exists and is in the photos group.
 check_samba() {
+    testparm -s /etc/samba/smb.conf >/dev/null
     grep -q '^\[Documents\]' /etc/samba/smb.conf
     grep -q '^\[Photos\]' /etc/samba/smb.conf
     grep -q '^\[Scratch\]' /etc/samba/smb.conf

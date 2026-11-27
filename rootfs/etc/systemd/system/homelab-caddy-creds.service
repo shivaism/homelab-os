@@ -1,6 +1,6 @@
 [Unit]
 Description=Decrypt the Caddy Cloudflare token for the rootless caddy user
-After=systemd-sysusers.service homelab-caddy-config.service
+After=systemd-sysusers.service homelab-creds-sync.service homelab-caddy-config.service
 Before=user@901.service
 # The encrypted token is created by the Caddy setup (see the README). Until then the
 # unit skips — cleanly, not as a failure — instead of failing at every boot and
@@ -14,6 +14,12 @@ RemainAfterExit=yes
 # Decrypted by root with the host key, which the caddy user can't read.
 LoadCredentialEncrypted=cloudflare_token:/var/lib/homelab/secrets/cloudflare_token.cred
 ExecStart=/usr/libexec/homelab/caddy-prepare token
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target

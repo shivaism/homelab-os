@@ -60,12 +60,14 @@ backup_device() {
     # design used for years; a later session can copy the file while it is still being
     # written. The first contact decides whether the device is there at all, so its stderr
     # is what the skip decision reads; a device that drops later in the run still fails it.
-    if ! remote "$alias" 'sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null && { cat /tmp/homelab-settings.tar.gz; rm -f /tmp/homelab-settings.tar.gz; }' > "$tmp/settings.tar.gz" 2> "$tmp/ssh.err"; then
+    if ! remote "$alias" 'trap "rm -f /tmp/homelab-settings.tar.gz" EXIT; sysupgrade -b /tmp/homelab-settings.tar.gz >/dev/null && cat /tmp/homelab-settings.tar.gz' > "$tmp/settings.tar.gz" 2> "$tmp/ssh.err"; then
         if unreachable "$(cat "$tmp/ssh.err")"; then
             rm -rf "$tmp"
             echo "$alias: unreachable, skipped"
             return 2
         fi
+        echo "backup failed: $alias: reading the settings archive failed:" >&2
+        cat "$tmp/ssh.err" >&2
         rm -rf "$tmp"
         return 1
     fi
@@ -80,6 +82,7 @@ backup_device() {
     # check is skipped) stays distinct from "the table list is empty" (the failure that
     # matters).
     if ! remote "$alias" '
+        trap "rm -rf /tmp/hb-bundle" EXIT
         rm -rf /tmp/hb-bundle &&
         mkdir -p /tmp/hb-bundle &&
         cp /etc/openwrt_release /etc/board.json /etc/apk/world /tmp/hb-bundle/ &&
@@ -96,7 +99,8 @@ backup_device() {
         rm -rf "$tmp"
         return 1
     fi
-    tar -xf "$tmp/metadata.tar" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+    tar --no-same-owner --no-same-permissions -xf "$tmp/metadata.tar" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+    rm -f "$tmp/metadata.tar" "$tmp/bundle.err"
     # Runtime state the backup cannot see: a correct config proves nothing about the
     # ruleset actually loaded, and a firewall restart that dies mid-load — a dropped
     # console session is enough — leaves no table at all. Every traffic check then
@@ -133,8 +137,12 @@ backup_device() {
 # Sorted by name, not by mtime: a stamp sorts like the time it names, and a clock jump or a
 # restored directory can't make a newer stamp look older than it is.
 prune_snapshots() {
+    local d
     find "$1" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' \
-        | sort -r | tail -n +$(($2 + 1)) | xargs -r rm -rf --
+        | sort -r | tail -n +$(($2 + 1)) \
+        | while IFS= read -r d; do
+            [ -n "$d" ] && rm -rf -- "$d"
+        done
 }
 
 # Sweep the scratch folders a killed run left behind: a timeout or a power loss skips the

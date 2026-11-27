@@ -11,7 +11,7 @@ current="${1:?usage: package-diff.sh <fingerprint-files.txt>}"
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 
 run_id="$(gh run list --repo "$repo" --workflow build.yml --branch main --status success \
-    -L 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null)"
+    -L 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null)"
 if [ -z "$run_id" ]; then
     echo "No earlier successful main build to compare with."
     exit 0

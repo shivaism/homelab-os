@@ -26,7 +26,7 @@ sync_running() {
 
 inotifywait -m -r -q \
     -e close_write,create,delete,moved_to,moved_from \
-    --exclude '/Projects/' "$docs" |
+    --exclude "^${docs}/Projects(/|\$)" "$docs" |
 while read -r _; do
     overlaps=0
     if sync_running; then
@@ -44,7 +44,9 @@ while read -r _; do
     quiet_left="$quiet"
     probe_s=0
     while [ "$quiet_left" -gt 0 ]; do
-        if read -r -t "$tick" _; then
+        rc=0
+        read -r -t "$tick" _ || rc=$?
+        if [ "$rc" -eq 0 ]; then
             quiet_left="$quiet"
             now_s="${EPOCHSECONDS:-$(date +%s)}"
             if [ "$now_s" -ne "$probe_s" ] && [ "$overlaps" = 0 ]; then
@@ -53,6 +55,9 @@ while read -r _; do
                     overlaps=1
                 fi
             fi
+        elif [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && [ "$rc" -le 128 ]; then
+            # Pipe reached EOF (inotifywait exited); don't treat EOF as a quiet timeout.
+            break 2
         else
             quiet_left=$(( quiet_left - tick ))
         fi

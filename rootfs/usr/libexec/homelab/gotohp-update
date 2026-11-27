@@ -33,7 +33,7 @@ die() {
 if [ -n "${GOTOHP_TAG:-}" ]; then
     tag="$GOTOHP_TAG"
 else
-    url="$(curl --retry 5 --retry-delay 10 -fsSLI -m 30 -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
+    url="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -m 30 -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
         || die "could not look up the latest release"
     tag="${url##*/}"
 fi
@@ -46,11 +46,16 @@ if [ "$current" = "$tag" ] && [ -x "$bin_dir/gotohp-cli" ]; then
     exit 0
 fi
 
+proto_args=()
+case "$base" in
+    https://*) proto_args=(--proto '=https' --proto-redir '=https') ;;
+esac
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-curl --retry 5 --retry-delay 10 -fsSL -m 600 -o "$work/gotohp-cli" "$base/$tag/gotohp-cli_amd64" \
+curl ${proto_args[@]+"${proto_args[@]}"} --retry 5 --retry-delay 10 -fsSL -m 600 -o "$work/gotohp-cli" "$base/$tag/gotohp-cli_amd64" \
     || die "could not download gotohp-cli $tag"
-curl --retry 5 --retry-delay 10 -fsSL -m 60 -o "$work/SHA256SUMS.txt" "$base/$tag/SHA256SUMS.txt" \
+curl ${proto_args[@]+"${proto_args[@]}"} --retry 5 --retry-delay 10 -fsSL -m 60 -o "$work/SHA256SUMS.txt" "$base/$tag/SHA256SUMS.txt" \
     || die "could not download the checksums for $tag"
 
 expected="$(awk '$2 == "gotohp-cli_amd64" || $2 == "*gotohp-cli_amd64" { print $1; exit }' "$work/SHA256SUMS.txt")"

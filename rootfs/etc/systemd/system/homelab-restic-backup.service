@@ -1,11 +1,11 @@
 [Unit]
 Description=Back up the homelab to Google Drive with restic
 Requires=var-srv-data.mount
-# The dump must have finished, so the backup takes a complete copy of it; the router
-# backups must have finished, so tonight's snapshot holds tonight's router config.
-# Wants= makes the ordering real even when the other unit's timer hasn't fired.
+# Order after the dump and router backup when timers overlap (e.g. catch-up after
+# downtime), without Wants= so this unit does not re-run those standalone timers a
+# second time every night.
 After=var-srv-data.mount homelab-data-dirs.service network-online.target homelab-vaultwarden-dump.service homelab-router-backup.service homelab-creds-sync.service
-Wants=network-online.target homelab-vaultwarden-dump.service homelab-router-backup.service
+Wants=network-online.target
 # The creds-key sync must have run, so a key created by yesterday's setup is in
 # tonight's backup, not the next one's.
 # The encrypted credentials are created by the restic setup (see the README). Until
@@ -38,6 +38,7 @@ IOSchedulingClass=idle
 # files of the service users — are still backed up.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/homelab-health
+ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes

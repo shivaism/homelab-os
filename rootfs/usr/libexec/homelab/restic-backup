@@ -32,7 +32,7 @@ case "${1:-backup}" in
         restic --retry-lock 10m forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
         ;;
     check)
-        restic check
+        restic --retry-lock 10m check
         ;;
     *)
         exec restic "$@"

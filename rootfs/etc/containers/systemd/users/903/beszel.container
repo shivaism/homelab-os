@@ -14,12 +14,22 @@ AutoUpdate=registry
 # Published on loopback only. Caddy is the only route in. The agents on the server and on the
 # routers connect out to the hub through Caddy, so nothing listens on the LAN.
 PublishPort=127.0.0.1:8090:8090
+NoNewPrivileges=true
+DropCapability=ALL
+ReadOnly=true
+ReadOnlyTmpfs=true
+PidsLimit=256
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:8090/api/health
+HealthInterval=30s
+HealthStartPeriod=30s
+Notify=healthy
 Environment=APP_URL=https://dashboard.shiva.co
 Volume=/var/srv/data/Apps/beszel:/beszel_data:Z
 
 [Service]
 Restart=always
 RestartSec=30s
+MemoryMax=512M
 
 [Install]
 WantedBy=default.target

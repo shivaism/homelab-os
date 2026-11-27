@@ -6,7 +6,6 @@
 # Run it once, before the first hourly ingest, and again after a large import. It reads the whole
 # archive, so it can take hours. Usage: photos-index [--dry-run]
 import fcntl
-import hashlib
 import json
 import os
 import sys
@@ -21,91 +20,91 @@ if os.geteuid() == 0:
     os.execvp("runuser", ["runuser", "-u", "photos", "--", sys.executable,
                           os.path.realpath(__file__), *sys.argv[1:]])
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "homelab"))
+from photos_common import MEDIA_EXTS, atomic_write_text, sha256  # noqa: E402
+
 ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
 SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
 MANIFEST = SCRATCH / "manifest"
 LOCK = SCRATCH / ".ingest.lock"
-MEDIA = (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".dng",
-         ".mp4", ".mov", ".m4v", ".3gp", ".avi", ".wmv", ".mpg")
-
-
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def main():
     dry_run = "--dry-run" in sys.argv[1:]
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    # The same lock photos-ingest uses, so an index and an ingest never write the manifest
-    # together. Held for the whole scan, which is why a save in photos-review refuses with
-    # a clear message instead of hanging, and why the hourly ingest skips (photos-ingest
-    # takes the lock non-blocking and exits 0).
+
+    # Hash the archive without holding .ingest.lock so photos-review saves and hourly
+    # ingests aren't blocked for hours. The lock is taken briefly below for the
+    # read-merge-write of the manifest.
+    by_hash = defaultdict(list)
+    scanned: dict[str, str] = {}
+    present: set[str] = set()
+    for path in sorted(ROOT.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel_path = path.relative_to(ROOT)
+        if any(part.startswith(".") for part in rel_path.parts):
+            continue
+        rel = str(rel_path)
+        present.add(rel)
+        if path.suffix.lower() not in MEDIA_EXTS:
+            continue
+        try:
+            digest = sha256(path)
+        except OSError as exc:
+            print(f"skipped unreadable file: {rel}: {exc}", file=sys.stderr)
+            continue
+        by_hash[digest].append(rel)
+        scanned[rel] = digest
+
     with open(LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        known = set()
-        existing = MANIFEST.read_text().splitlines() if MANIFEST.exists() else []
-        existing_pairs = []
+        known: set[str] = set()
+        existing = (
+            MANIFEST.read_text(encoding="utf-8", errors="replace").splitlines()
+            if MANIFEST.exists()
+            else []
+        )
+        kept_lines: list[str] = []
+        pruned = 0
+        refreshed = 0
         for line in existing:
             try:
-                rel = json.loads(line)["rel"]
-                known.add(rel)
+                entry = json.loads(line)
+                if not isinstance(entry, dict) or not isinstance(entry.get("rel"), str):
+                    raise TypeError("bad entry")
+                rel = entry["rel"]
             except (ValueError, KeyError, TypeError):
-                # TypeError is a line of valid JSON that isn't an object, like null:
-                # it must cost the line, not the run — this is reached after hours of
-                # hashing, with the exclusive ingest lock still held.
-                rel = None
-            existing_pairs.append((line, rel))
-
-        by_hash = defaultdict(list)
-        new_lines = []
-        present = set()
-        for path in sorted(ROOT.rglob("*")):
-            if not path.is_file() or path.name.startswith("."):
+                pruned += 1
                 continue
-            rel = str(path.relative_to(ROOT))
-            present.add(rel)
-            if path.suffix.lower() not in MEDIA:
+            # A file added by photos-ingest while we were scanning still exists on disk.
+            if rel not in present and not (ROOT / rel).is_file():
+                pruned += 1
                 continue
-            try:
-                digest = sha256(path)
-            except OSError as exc:
-                # An unreadable file must not cost the whole scan, which has already
-                # taken hours and holds the ingest lock.
-                print(f"skipped unreadable file: {rel}: {exc}", file=sys.stderr)
-                continue
-            by_hash[digest].append(rel)
-            if rel not in known:
-                # The archive's files are the originals, so the original and archived hash match.
-                new_lines.append(json.dumps({"orig": digest, "sha": digest, "rel": rel}))
+            known.add(rel)
+            if rel in scanned and entry.get("sha") != scanned[rel]:
+                entry["sha"] = scanned[rel]
+                kept_lines.append(json.dumps(entry))
+                refreshed += 1
+            else:
+                kept_lines.append(line)
 
-        # Compaction: drop entries whose archived file no longer exists (deleted over
-        # Samba, say) and lines that don't parse. photos-ingest copes with stale entries
-        # at read time; this collects them, so the manifest doesn't grow without bound.
-        # Only the index run compacts: it already walks the archive under the lock, and
-        # the hourly ingest stays append-only.
-        pruned = sum(1 for _, rel in existing_pairs if rel is None or rel not in present)
-        kept_lines = [line for line, rel in existing_pairs if rel is not None and rel in present]
+        new_lines = [
+            json.dumps({"orig": digest, "sha": digest, "rel": rel})
+            for rel, digest in scanned.items()
+            if rel not in known
+        ]
 
-        if not dry_run and (new_lines or pruned):
-            tmp = MANIFEST.with_name(MANIFEST.name + ".tmp")
-            with tmp.open("w") as fh:
-                fh.write("".join(line + "\n" for line in kept_lines + new_lines))
-                # On disk before the rename: a power loss otherwise leaves an empty or
-                # truncated manifest, and with it duplicate detection for the whole
-                # archive, silently.
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, MANIFEST)
+        if not dry_run and (new_lines or pruned or refreshed):
+            atomic_write_text(MANIFEST, "".join(line + "\n" for line in kept_lines + new_lines))
 
     dupes = {h: paths for h, paths in by_hash.items() if len(paths) > 1}
     for paths in dupes.values():
         print("duplicate: " + " = ".join(paths))
     if pruned:
         print(f"{'would prune' if dry_run else 'pruned'} {pruned} stale manifest line(s)")
+    if refreshed:
+        print(f"{'would refresh' if dry_run else 'refreshed'} {refreshed} modified manifest line(s)")
     verb = "would index" if dry_run else "indexed"
     print(f"{verb} {len(new_lines)} file(s); {len(by_hash)} distinct content(s); "
           f"{sum(len(p) - 1 for p in dupes.values())} duplicate file(s)")

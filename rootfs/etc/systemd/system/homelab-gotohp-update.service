@@ -13,7 +13,7 @@ TimeoutStartSec=15min
 # Sandboxing. The only writable path is the install directory. Nothing here runs the
 # downloaded binary; the upload job does that, as an unprivileged user.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/gotohp
+ReadWritePaths=/var/lib/gotohp/bin
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

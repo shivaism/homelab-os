@@ -26,6 +26,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "homelab"))
+from photos_common import (  # noqa: E402
+    FOLDER_RE,
+    MEDIA_RE,
+    VIDEO_RE,
+    WA_RE,
+    WECHAT_RE,
+    atomic_write_text,
+    filing_month,
+    is_trusted,
+    read_exif_batch,
+    read_exif_one,
+    read_review as _read_review_file,
+    sha256,
+)
+
 SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
 INBOX = SCRATCH / "Inbox"
 OUTBOX = SCRATCH / "Outbox"
@@ -50,21 +66,10 @@ PORT = int(os.environ.get("PHOTOS_REVIEW_PORT", "8765"))
 # local DNS name. IP addresses, localhost and the server's hostname always work.
 EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("PHOTOS_REVIEW_HOSTS", "").split(",") if h.strip()}
 
-MEDIA_RE = re.compile(r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$", re.IGNORECASE)
-VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp|avi|wmv|mpg)$", re.IGNORECASE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
 OFFSET_RE = re.compile(r"^[+-]\d{2}:\d{2}$")
-FOLDER_RE = re.compile(r"^(199\d|20\d{2})/(0[1-9]|1[0-2])$")
-# WhatsApp: the date the file was saved or received, not taken.
-WA_RE = re.compile(r"^(IMG|VID)-(\d{4})(\d{2})(\d{2})-WA\d+", re.IGNORECASE)
-# WeChat: epoch milliseconds, when WeChat created the file.
-WECHAT_RE = re.compile(r"^mmexport(\d{13})", re.IGNORECASE)
 MAX_BODY = 10_000
-
-# Must match photos-ingest. A file is trusted if it has a real capture date and
-# its name isn't a WhatsApp or WeChat one.
-DATE_TAGS = ("DateTimeOriginal", "CreateDate", "MediaCreateDate")
 
 
 class BadRequest(ValueError):
@@ -75,14 +80,6 @@ class IngestBusy(Exception):
     """The ingest lock was held by another run when a save wanted it."""
 
 
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def inbox_file(name):
     """Return the path of a media file in inbox/, or raise BadRequest."""
     if (not name or "/" in name or "\\" in name or "\x00" in name
@@ -91,70 +88,18 @@ def inbox_file(name):
     if not MEDIA_RE.search(name):
         raise BadRequest("not a photo or video")
     path = INBOX / name
-    if not path.is_file() or path.resolve().parent != INBOX.resolve():
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != INBOX.resolve():
         raise BadRequest("not in inbox")
     return path
 
 
 def read_review():
-    # One JSON object per line: {"reviewed": ..., "orig": ..., "name": ...}.
-    # Must match photos-ingest.
-    entries = {}
-    if REVIEW.exists():
-        for line in REVIEW.read_text().splitlines():
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if (isinstance(entry, dict)
-                    and isinstance(entry.get("reviewed"), str)
-                    and isinstance(entry.get("orig"), str)
-                    and isinstance(entry.get("name"), str)):
-                entries[entry["reviewed"]] = (entry["orig"], entry["name"])
-    return entries
+    return _read_review_file(REVIEW)
 
 
 def read_exif(path):
     """Read the tags we need in one call. Dates come back formatted as YYYY/MM."""
-    try:
-        out = subprocess.run(
-            ["exiftool", "-j", "-d", "%Y/%m",
-             *[f"-{t}" for t in DATE_TAGS],
-             "-GPSLatitude", "-GPSLongitude", str(path)],
-            capture_output=True, text=True, timeout=60,
-        )
-    except subprocess.TimeoutExpired:
-        # One file that makes exiftool hang must not break every poll from every
-        # open tab: the failure isn't cached, so without this each 30-second poll
-        # spawned another 60-second exiftool, indefinitely.
-        return {}
-    try:
-        return json.loads(out.stdout)[0]
-    except (ValueError, IndexError):
-        return {}
-
-
-def is_trusted(name, meta):
-    """True if photos-ingest will file this file without review."""
-    if WA_RE.search(name) or WECHAT_RE.search(name):
-        return False
-    # Zero dates (0000:00:00) and years before 1990 don't match FOLDER_RE.
-    return any(FOLDER_RE.match(str(meta.get(t) or "")) for t in DATE_TAGS)
-
-
-def filing_month(meta):
-    """The YYYY/MM photos-ingest will file under: the first date tag that is usable.
-
-    photos-ingest's folder_from prefers the tags in DATE_TAGS order, so this must
-    too. Returns None when no tag is usable, which is when ingest holds the file.
-    """
-    for tag in DATE_TAGS:
-        value = str(meta.get(tag) or "")
-        if FOLDER_RE.match(value):
-            return value
-    return None
+    return read_exif_one(path, extra_tags=("GPSLatitude", "GPSLongitude"), timeout=60)
 
 
 # Hashing and ExifTool are slow, and the page polls, so results are cached per
@@ -243,15 +188,33 @@ def pending():
     items = []
     present = set()
     current_tags = set()
+    candidates = []
     for path in sorted(INBOX.iterdir()):
-        if (not path.is_file() or path.name.startswith(".")
+        if (path.is_symlink() or not path.is_file() or path.name.startswith(".")
                 or not MEDIA_RE.search(path.name)):
             continue
+        candidates.append(path)
         present.add(path.name)
         current_tags.add(version_tag(path))
-        # Trusted files (camera originals) are decided by their EXIF alone, so the
-        # hash — the expensive read of the whole file — is only paid for files that
-        # need the reviewed check.
+
+    # Batch-read EXIF for all uncached files in chunks of 200 instead of one process per file.
+    uncached = []
+    keys = {}
+    with _info_lock:
+        for path in candidates:
+            key = file_key(path)
+            keys[path] = key
+            if key not in _exif_cache:
+                uncached.append(path)
+    if uncached:
+        fetched = read_exif_batch(uncached, extra_tags=("GPSLatitude", "GPSLongitude"))
+        with _info_lock:
+            for path, meta in fetched.items():
+                for stale in [k for k in _exif_cache if k[0] == path.name]:
+                    del _exif_cache[stale]
+                _exif_cache[keys[path]] = meta
+
+    for path in candidates:
         meta = cached_exif(path)
         if is_trusted(path.name, meta):
             continue  # trusted: photos-ingest will file it
@@ -284,7 +247,7 @@ def listing(folder):
         return {"files": [], "total": 0}
     files = []
     for path in sorted(folder.iterdir()):
-        if path.name.startswith(".") or not path.is_file():
+        if path.name.startswith(".") or path.is_symlink() or not path.is_file():
             continue
         try:
             st = path.stat()
@@ -306,6 +269,22 @@ def read_tail(path, limit=4000):
         return ""
 
 
+def _ingest_lock_held():
+    """True when .ingest.lock is currently held by a live process."""
+    if not LOCK.exists():
+        return False
+    try:
+        with open(LOCK, "r") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return False
+
+
 def ingest_state():
     """Whether a run is queued, the last run's status, and its output."""
     try:
@@ -314,6 +293,22 @@ def ingest_state():
         status = {}
     if not isinstance(status, dict):
         status = {}
+    # A power loss mid-ingest leaves .ingest-status as "running" without ExecStopPost
+    # clearing it. Wait 60s before treating an unlocked "running" state as interrupted so
+    # the brief ExecStartPre -> ExecStart handoff (and immediate status checks) stay "running".
+    if status.get("state") == "running" and not _ingest_lock_held():
+        started = status.get("started")
+        stale = False
+        if isinstance(started, str):
+            try:
+                started_dt = dt.datetime.fromisoformat(started)
+                now_dt = dt.datetime.now(started_dt.tzinfo)
+                stale = (now_dt - started_dt).total_seconds() > 60
+            except ValueError:
+                stale = True
+        if stale:
+            status["state"] = "interrupted"
+            status["ok"] = False
     return {"queued": INGEST_REQUEST.exists(), **status, "output": read_tail(INGEST_LOG)}
 
 
@@ -326,30 +321,47 @@ def request_ingest():
     return True
 
 
+_thumb_sem = threading.Semaphore(4)
+_thumb_locks_guard = threading.Lock()
+_thumb_locks: dict[str, threading.Lock] = {}
+
+
+def _thumb_lock_for(tag):
+    with _thumb_locks_guard:
+        lock = _thumb_locks.get(tag)
+        if lock is None:
+            lock = threading.Lock()
+            _thumb_locks[tag] = lock
+        return lock
+
+
 def thumbnail(name):
     """Return JPEG bytes for a thumbnail, or None if it can't be made."""
     path = inbox_file(name)
-    cached = CACHE / f"{version_tag(path)}.jpg"
+    tag = version_tag(path)
+    cached = CACHE / f"{tag}.jpg"
     if cached.exists():
         return cached.read_bytes()
 
-    CACHE.mkdir(parents=True, exist_ok=True)
-    # The thread id keeps concurrent requests for the same file from writing
-    # to the same temporary file.
-    tmp = CACHE / f"{version_tag(path)}.{threading.get_ident()}.tmp.jpg"
-    try:
-        if VIDEO_RE.search(name):
-            # Only works for codecs Fedora's ffmpeg can decode. Others show a placeholder.
-            cmd = ["ffmpegthumbnailer", "-i", str(path), "-o", str(tmp), "-s", "800", "-q", "8"]
-        else:
-            # vipsthumbnail reads JPEG, PNG, WebP and HEIC, and applies the EXIF rotation.
-            cmd = ["vipsthumbnail", str(path), "--size", "800x800", "-o", f"{tmp}[Q=80]"]
-        subprocess.run(cmd, check=True, capture_output=True, timeout=60)
-        os.replace(tmp, cached)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-        tmp.unlink(missing_ok=True)
-        return None
-    return cached.read_bytes()
+    with _thumb_lock_for(tag):
+        if cached.exists():
+            return cached.read_bytes()
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE / f"{tag}.{threading.get_ident()}.tmp.jpg"
+        try:
+            if VIDEO_RE.search(name):
+                # Only works for codecs Fedora's ffmpeg can decode. Others show a placeholder.
+                cmd = ["ffmpegthumbnailer", "-i", str(path), "-o", str(tmp), "-s", "800", "-q", "8"]
+            else:
+                # vipsthumbnail reads JPEG, PNG, WebP and HEIC, and applies the EXIF rotation.
+                cmd = ["vipsthumbnail", str(path), "--size", "800x800", "-o", f"{tmp}[Q=80]"]
+            with _thumb_sem:
+                subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+            os.replace(tmp, cached)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            tmp.unlink(missing_ok=True)
+            return None
+        return cached.read_bytes()
 
 
 def warning_for(name, local, utc_instant):
@@ -383,7 +395,7 @@ def write_metadata(path, local, offset, lat, lon, is_video):
     if lat is not None and lon is not None:
         args += [f"-GPSLatitude={abs(lat)}", f"-GPSLatitudeRef={'N' if lat >= 0 else 'S'}",
                  f"-GPSLongitude={abs(lon)}", f"-GPSLongitudeRef={'E' if lon >= 0 else 'W'}"]
-    subprocess.run(["exiftool", "-overwrite_original", "-q", *args, str(path)],
+    subprocess.run(["exiftool", "-config", "", "-overwrite_original", "-q", *args, str(path)],
                    check=True, capture_output=True, timeout=120)
 
 
@@ -398,15 +410,7 @@ def record_review(name, reviewed_sha, original_sha):
             if isinstance(entry, dict) and entry.get("name") != name:
                 entries.append(entry)
     entries.append({"reviewed": reviewed_sha, "orig": original_sha, "name": name})
-    tmp = REVIEW.with_name(REVIEW.name + ".tmp")
-    with tmp.open("w") as fh:
-        for entry in entries:
-            fh.write(json.dumps(entry) + "\n")
-        # On disk before the rename: a power loss otherwise leaves the review file
-        # truncated or missing, and with it every date this page ever saved.
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, REVIEW)
+    atomic_write_text(REVIEW, "".join(json.dumps(entry) + "\n" for entry in entries))
 
 
 def parse_number(value, low, high, label):
@@ -441,6 +445,8 @@ def save(body):
         local = dt.datetime.fromisoformat(f"{date_s}T{time_s}{offset}")
     except ValueError:
         raise BadRequest("that date and time don't exist") from None
+    if not FOLDER_RE.match(f"{local:%Y/%m}"):
+        raise BadRequest("year must be between 1990 and 2099")
     lat = parse_number(body.get("lat"), -90, 90, "latitude")
     lon = parse_number(body.get("lon"), -180, 180, "longitude")
 

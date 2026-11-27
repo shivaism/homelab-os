@@ -1,7 +1,7 @@
 # Opens a PR when a GitHub Action used in this repo publishes a new version.
 # It updates the SHA pin and the version comment together. Also tracks the
 # Python lint tools pinned in .github/lint/requirements.txt. Fedora releases
-# are updated by hand (see the README).
+# are tracked automatically via quay.io/fedora/fedora-bootc:latest.
 version: 2
 updates:
   - package-ecosystem: "github-actions"

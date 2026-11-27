@@ -5,26 +5,34 @@
 # already the sender's display name, so the subject does not repeat it.
 set -u
 
-status=/var/lib/homelab-health/status.txt
+status="${HOMELAB_HEALTH_STATUS:-/var/lib/homelab-health/status.txt}"
+notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 subject="Weekly Report"
 body=""
 if [ -r "$status" ]; then
-    body="$(tail -n +2 "$status")"
+    first=""
+    {
+        IFS= read -r first || true
+        body="$(cat)"
+    } < "$status"
     # The first line is health's "Checked <date> <time> <zone>" stamp. The date
-    # must match that shape exactly, or the subject stays undated rather than
-    # carrying a mangled value; %b is locale-dependent, so the month abbreviation
-    # is rendered under a fixed locale.
-    d="$(head -n 1 "$status")"
-    d="${d#Checked }"
-    d="${d%% *}"
-    case "$d" in
-        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
-            subject="Weekly Report ($(LC_ALL=C date -d "$d" +%d-%b))"
-            ;;
-        *)
-            subject="Weekly Report ($(LC_ALL=C date +%d-%b))"
+    # must match that shape and parse cleanly, or the subject stays undated rather
+    # than carrying a mangled value; %b is locale-dependent, so the month
+    # abbreviation is rendered under a fixed locale.
+    case "$first" in
+        "Checked "*)
+            d="${first#Checked }"
+            d="${d%% *}"
+            case "$d" in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+                    formatted="$(LC_ALL=C date -d "$d" +%d-%b 2>/dev/null || true)"
+                    if [ -n "$formatted" ]; then
+                        subject="Weekly Report ($formatted)"
+                    fi
+                    ;;
+            esac
             ;;
     esac
 fi
 [ -n "$body" ] || body="No health data yet. Check that homelab-health.timer is running."
-exec /usr/libexec/homelab/homelab-notify default "$subject" "$body"
+exec "$notify" default "$subject" "$body"

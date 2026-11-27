@@ -35,8 +35,10 @@ lines() {
     # A fixed hostname and no network keep Docker's injected files stable, and
     # they're excluded anyway.
     docker run --rm -i --network none --hostname fingerprint \
-        --entrypoint /bin/sh "$image" -s <<'SCRIPT'
-set -eu
+        --entrypoint /bin/bash "$image" -s <<'SCRIPT'
+set -euo pipefail
+export LC_ALL=C
+set -f
 skip='-path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp
       -o -path /etc/hostname -o -path /etc/hosts -o -path /etc/resolv.conf -o -path /.dockerenv
       -o -path /var/cache -o -path /var/log -o -path /var/tmp
@@ -44,12 +46,11 @@ skip='-path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp
       -o -path /usr/lib/sysimage/rpm -o -path /var/lib/rpm -o -path /usr/share/rpm
       -o -path /usr/lib/fontconfig/cache
       -o -path /etc/shadow -o -path /etc/shadow-'
+# shellcheck disable=SC2086
 find / -xdev \( $skip \) -prune -o -type f -print0 | sort -z | xargs -0 sha256sum
-# One walk carries the modes, the types and the symlink targets: %l is empty for
-# everything that isn't a symlink. This used to be two walks, one for the modes and
-# one for the targets; merging them changes the fingerprint's bytes, so the first
-# build after this change publishes once even though nothing in the image changed.
-find / -xdev \( $skip \) -prune -o \( -type d -o -type f -o -type l \) -printf '%m %y %p %l\n' | sort
+# One walk carries modes, ownership, types and symlink targets.
+# shellcheck disable=SC2086
+find / -xdev \( $skip \) -prune -o \( -type d -o -type f -o -type l \) -printf '%m %U %G %y %p %l\n' | sort
 rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH} %{SIGMD5}\n' | sort
 SCRIPT
 }

@@ -4,8 +4,11 @@
 # which is how a bootc upgrade shows up.
 set -u
 
-STATE=/var/lib/homelab-health
-NOTIFY=/usr/libexec/homelab/homelab-notify
+# shellcheck source=/dev/null
+source "${HOMELAB_LIB:-/usr/libexec/homelab/lib.sh}"
+
+STATE="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}"
+NOTIFY="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 mkdir -p "$STATE"
 
 pending="$STATE/greenboot-failed"
@@ -15,7 +18,7 @@ if [ -f "$pending" ]; then
     fi
 fi
 
-booted="$(bootc status --json 2>/dev/null | jq -r '.status.booted.image.imageDigest // empty')"
+booted="$(booted_digest)"
 if [ -z "$booted" ]; then
     logger -t homelab-boot-report -p user.warning -- "could not read the booted image digest"
     exit 0
@@ -23,7 +26,14 @@ fi
 
 last="$(cat "$STATE/booted-digest" 2>/dev/null || true)"
 if [ -n "$last" ] && [ "$last" != "$booted" ]; then
-    "$NOTIFY" default "Homelab image changed" "Booted image is now ${booted:0:19}..."
+    # Only advance booted-digest once the notification succeeds, so a transient
+    # post-boot network/DNS failure does not silently drop an image-change alert.
+    if "$NOTIFY" default "Homelab image changed" "Booted image is now ${booted:0:19}..."; then
+        printf '%s\n' "$booted" > "$STATE/booted-digest"
+    else
+        logger -t homelab-boot-report -p user.warning -- "could not send image-changed report; keeping previous booted-digest"
+    fi
+else
+    printf '%s\n' "$booted" > "$STATE/booted-digest"
 fi
-printf '%s\n' "$booted" > "$STATE/booted-digest"
 exit 0

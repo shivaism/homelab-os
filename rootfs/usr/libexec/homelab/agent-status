@@ -1,0 +1,16 @@
+#!/bin/bash
+# Read-only unit status access for the automation account. sudo can't limit systemctl's
+# own options (such as -H/--host or interactive pagers), so the account runs only this
+# script, which validates a single unit name and disables paging.
+# Usage: agent-status <unit>
+set -eu
+export LC_ALL=C
+
+usage() { echo "usage: agent-status <unit>" >&2; exit 2; }
+
+[ "$#" -eq 1 ] || usage
+unit="$1"
+case "$unit" in
+    ""|-*|*[!A-Za-z0-9@_.:-]*) echo "invalid unit name" >&2; exit 2 ;;
+esac
+exec /usr/bin/systemctl status --no-pager -- "$unit"

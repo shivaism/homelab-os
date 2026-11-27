@@ -9,6 +9,7 @@ auth on
 tls on
 tls_starttls on
 tls_trust_file /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+timeout 30
 syslog on
 
 account gmail

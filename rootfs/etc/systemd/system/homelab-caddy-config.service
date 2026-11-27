@@ -11,6 +11,12 @@ Before=user@901.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/libexec/homelab/caddy-prepare config
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab/config
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target

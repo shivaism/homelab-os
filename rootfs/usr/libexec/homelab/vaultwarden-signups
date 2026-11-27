@@ -4,7 +4,10 @@
 # restart turns signups off, so no manual edit is needed.
 set -u
 
-out="$1"
+out="${1:?usage: vaultwarden-signups <output-file>}"
+# Refuse to start if the data disk is not mounted; otherwise [ -f "$db" ] would
+# evaluate false and fail open with SIGNUPS_ALLOWED=true.
+mountpoint -q /var/srv/data || exit 1
 db=/var/srv/data/Apps/vaultwarden/db.sqlite3
 users=0
 if [ -f "$db" ]; then

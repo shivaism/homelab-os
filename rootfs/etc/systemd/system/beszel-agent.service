@@ -1,6 +1,6 @@
 [Unit]
 Description=Beszel agent: host metrics for the Beszel hub
-After=network-online.target
+After=network-online.target homelab-creds-sync.service
 Wants=network-online.target
 # The token is created by the Beszel setup (see the README). Until then the agent skips,
 # cleanly, instead of failing at every boot and raising an alert.
@@ -24,6 +24,10 @@ RestartSec=30
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

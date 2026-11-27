@@ -9,11 +9,30 @@
 # the image doesn't contain. Without it, the defaults point at loopback, so those two sites
 # fail with a 502 but Caddy still starts.
 
+# Disable the unauthenticated localhost:2019 admin API so other host-networked
+# containers and local users cannot reconfigure Caddy at runtime.
+{
+	admin off
+}
+
 # The DNS challenge uses the Cloudflare token that the caddy-prepare script decrypts at boot.
 (public_tls) {
 	tls {
 		dns cloudflare {file./run/secrets/cloudflare_token}
 	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}
+
+# Read-only loopback health responder for homelab-health probes.
+http://127.0.0.1:2020 {
+	respond /health 200
 }
 
 # Defines the (home_networks) snippet: the networks allowed to reach these sites.
@@ -25,6 +44,7 @@ import /etc/caddy/allowed.caddyfile
 # matcher on its host name. Unknown names get a 404.
 *.shiva.co {
 	import public_tls
+	import security_headers
 	import home_networks
 
 	@vault host vault.shiva.co

@@ -25,6 +25,8 @@ done
 if [[ -e $sys ]]; then chmod 400 "$sys"; fi
 if [[ -e $sec ]]; then chmod 400 "$sec"; fi
 
+install -d -m 0700 /var/lib/homelab/secrets /var/lib/systemd
+
 if [[ -e $sys && ! -e $sec ]]; then
     install -m 400 "$sys" "$sec"
 elif [[ -e $sec && ! -e $sys ]]; then

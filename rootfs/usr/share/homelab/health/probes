@@ -2,6 +2,6 @@
 # after three consecutive failed hourly checks. The internet canary is external:
 # if it fails together with the local services, the server has lost its network;
 # if it alone fails, the loss is upstream of the server.
-caddy-admin http://127.0.0.1:2019/config/
+caddy-health http://127.0.0.1:2020/health
 beszel-hub http://127.0.0.1:8090/
 internet https://example.com

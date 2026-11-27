@@ -13,11 +13,9 @@ ExecStart=/usr/libexec/homelab/photos-ingest-run
 User=photos
 Group=photos
 UMask=0002
-# HOME points at the thumbnail cache the review service shares: the photos user has
-# no real home, and exiftool probes $HOME for its config file.
-Environment=HOME=/var/cache/photos-review
-CacheDirectory=photos-review
-CacheDirectoryMode=0700
+# Keep HOME non-writable and separate from photos-review's cache so a compromise of
+# photos-review cannot plant ~/.ExifTool_config for this service to execute.
+Environment=HOME=/nonexistent
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=2h
@@ -27,12 +25,13 @@ ExecStartPre=-/usr/libexec/homelab/photos-ingest-status running
 ExecStartPre=/usr/bin/rm -f /var/srv/data/Scratch/Photos/.ingest-request
 ExecStopPost=/usr/libexec/homelab/photos-ingest-status
 
-# Sandboxing. Only the archive, the scratch area and the cache are writable.
+# Sandboxing. Only the archive and photo scratch area are writable; no network needed.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Photos /var/srv/data/Scratch
+ReadWritePaths=/var/srv/data/Photos /var/srv/data/Scratch/Photos
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+PrivateNetwork=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectKernelTunables=yes
@@ -45,6 +44,6 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service

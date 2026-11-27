@@ -1,10 +1,10 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # Ingests photos and videos uploaded from the phone.
 #
 # The archive is in $PHOTOS_ROOT (default /var/srv/data/Photos). The staging files are in
 # $PHOTOS_SCRATCH (default /var/srv/data/Scratch/Photos):
-#   inbox/    new uploads (FolderSync writes here). Only top-level files are read.
-#   outbox/   copies of newly added files, synced to the Pixels. Copies, not hard links, so
+#   Inbox/    new uploads (FolderSync writes here). Only top-level files are read.
+#   Outbox/   copies of newly added files, synced to the Pixels. Copies, not hard links, so
 #             the phone's account can't reach the archive through the outbox.
 #   manifest  one JSON object per archived file:
 #               {"orig": <original sha256>, "sha": <archived sha256>, "rel": <path>}
@@ -15,387 +15,294 @@
 #                "name": <file name>}
 # Both files are JSON-lines, so any file name round-trips safely.
 #
-# A file in inbox/ is ingested only if it's:
-#   - a file with a real capture date (year 1990 or later) and a non-messenger
-#     filename, or
-#   - reviewed in photos-review, and unchanged since the review.
-# WhatsApp and WeChat files always need review.
-# Anything else stays in inbox/ and is listed as needing a date.
-#
-# Each ingested file is either a duplicate of an archived file (removed from the
-# inbox), or moved into YYYY/MM/ and copied into outbox/.
-#
 # Usage: sudo photos-ingest [--dry-run]
-set -euo pipefail
+import datetime as dt
+import fcntl
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
 
 # Run as the photos user. When started with sudo, switch to it, so files sent by
 # other people are never parsed or written as root.
-if [ "$(id -u)" -eq 0 ]; then
-    # Start from a directory the photos user can read. Otherwise find can't return to the
-    # caller's directory (for example, an admin's home), and it reports an error.
-    cd /
-    exec runuser -u photos -- "$0" "$@"
-fi
-umask 0002
+if os.geteuid() == 0:
+    os.chdir("/")
+    os.execvp("runuser", ["runuser", "-u", "photos", "--", sys.executable,
+                          os.path.realpath(__file__), *sys.argv[1:]])
 
-root="${PHOTOS_ROOT:-/var/srv/data/Photos}"
-scratch="${PHOTOS_SCRATCH:-/var/srv/data/Scratch/Photos}"
-inbox="$scratch/Inbox"
-outbox="$scratch/Outbox"
-manifest="$scratch/manifest"
-review="$scratch/.review"
-dry_run=false
-for arg in "$@"; do
-    case "$arg" in
-        --dry-run) dry_run=true ;;
-        *) printf 'usage: photos-ingest [--dry-run]\n' >&2; exit 2 ;;
-    esac
-done
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "homelab"))
+from photos_common import (  # noqa: E402
+    atomic_write_text,
+    filing_month,
+    is_media,
+    is_messenger,
+    read_exif_batch,
+    read_manifest,
+    read_review,
+    sha256,
+)
 
-# Logs go to stderr, so they never mix with values captured by $(...).
-log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
+os.umask(0o002)
 
-# Run a command, or only log it in dry-run mode.
-run() {
-    if $dry_run; then
-        log "dry-run: $*"
-    else
-        "$@"
-    fi
-}
+NAME_MAX = 255
 
-# Only one ingest at a time. photos-review takes the same lock when it saves.
-mkdir -p "$scratch"
-exec 9>"$scratch/.ingest.lock"
-flock -n 9 || { log "another ingest is running; exiting"; exit 0; }
 
-mkdir -p "$inbox" "$outbox" "$root"
-touch "$manifest" "$review"
+def log(msg: str) -> None:
+    stamp = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    sys.stderr.write(f"{stamp} {msg}\n")
+    sys.stderr.flush()
 
-# Copies left over from an interrupted run: the lock means no other ingest was
-# running, so nothing here can be a copy in progress. Without this, a dotfile
-# from a crash would sit in the outbox for FolderSync to pick up.
-rm -f -- "$outbox"/.cp.* 2>/dev/null || true
 
-media_re='\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)$'
+def unique_dest(directory: Path, name: str, digest: str) -> Path:
+    """Return a non-existing path in directory, truncating stem if needed for NAME_MAX."""
+    dest = directory / name
+    if not dest.exists():
+        return dest
+    stem, ext = os.path.splitext(name)
+    suffix_base = f"_{digest[:8]}"
+    max_stem = max(1, NAME_MAX - len(suffix_base) - len(ext) - 10)
+    short_stem = stem[:max_stem]
+    dest = directory / f"{short_stem}{suffix_base}{ext}"
+    n = 1
+    while dest.exists():
+        dest = directory / f"{short_stem}{suffix_base}_{n}{ext}"
+        n += 1
+    return dest
 
-# Read the manifest once: original hash -> archived path, first entry wins. jq parses the
-# whole file in one pass, which does both jobs the two passes used to do: each good record
-# becomes four NUL-terminated fields (a marker, then the values), and each line that fails
-# to parse — or parses to something that isn't an object — becomes a "bad" field carrying
-# the line, reported below. A path with a newline or a tab still round-trips whole. A
-# corrupt line used to stop jq and silently disable duplicate detection for every file
-# after it; now a bad line loses only itself. An object without orig or rel is silently
-# ignored, as before. The archived hash is kept too, so a deletion can be checked against
-# what the manifest recorded.
-declare -A copies=()
-declare -A archived_sha=()
-while IFS= read -r -d '' kind; do
-    if [ "$kind" = ok ]; then
-        if ! { IFS= read -r -d '' orig && IFS= read -r -d '' rel && IFS= read -r -d '' sha; }; then
-            break
-        fi
-        [ -n "${copies[$orig]+x}" ] || copies["$orig"]="$rel"
-        archived_sha["$rel"]="$sha"
-    else
-        if ! IFS= read -r -d '' bad; then break; fi
-        log "skipping bad manifest line: ${bad:0:100}"
-    fi
-done < <(jq -jR '
-    (try fromjson catch null) as $j |
-    if ($j | type) == "object" then
-        select($j.orig? and $j.rel?)
-        | "ok", "\u0000", $j.orig, "\u0000", $j.rel, "\u0000", ($j.sha // ""), "\u0000"
-    else
-        "bad", "\u0000", (if $j == null then . else ($j | tojson) end), "\u0000"
-    end' "$manifest" 2>/dev/null || true)
 
-# The review file, read once the same way: reviewed hash -> original hash, first
-# entry wins. photos-review takes the same lock when it writes, so the file can't
-# change under this run. Re-reading the whole file per inbox file made a backlog
-# of a few thousand cost minutes of jq alone.
-declare -A reviewed=()
-while IFS= read -r -d '' kind; do
-    if [ "$kind" = ok ]; then
-        if ! { IFS= read -r -d '' rev && IFS= read -r -d '' orig; }; then
-            break
-        fi
-        [ -n "${reviewed[$rev]+x}" ] || reviewed["$rev"]="$orig"
-    else
-        if ! IFS= read -r -d '' bad; then break; fi
-        log "skipping bad review line: ${bad:0:100}"
-    fi
-done < <(jq -jR '
-    (try fromjson catch null) as $j |
-    if ($j | type) == "object" then
-        select($j.reviewed? and $j.orig?)
-        | "ok", "\u0000", $j.reviewed, "\u0000", $j.orig, "\u0000"
-    else
-        "bad", "\u0000", (if $j == null then . else ($j | tojson) end), "\u0000"
-    end' "$review" 2>/dev/null || true)
+def safe_move_no_clobber(src: Path, dest: Path) -> bool:
+    """Move src to dest without overwriting an existing dest."""
+    if dest.exists():
+        return False
+    try:
+        os.link(src, dest)
+    except FileExistsError:
+        return False
+    except OSError:
+        # Cross-device move: fall back to temp copy + atomic link/rename.
+        tmp = dest.parent / f".mv.{os.getpid()}.{dest.name[:120]}"
+        try:
+            shutil.copy2(src, tmp)
+            if dest.exists():
+                tmp.unlink(missing_ok=True)
+                return False
+            os.link(tmp, dest)
+            tmp.unlink(missing_ok=True)
+            src.unlink()
+            return True
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            return False
+    try:
+        src.unlink()
+    except OSError:
+        dest.unlink(missing_ok=True)
+        return False
+    return True
 
-# Print the archived path of the file with this original hash, if the copy is
-# still on disk. A manifest line alone isn't enough.
-existing_copy() {
-    local rel="${copies[$1]-}"
-    [ -n "$rel" ] && [ -f "$root/$rel" ] && printf '%s' "$rel"
-}
 
-# Read the capture-date tags of one file in one ExifTool call, as JSON. Dates come
-# back formatted as YYYY/MM. Only the fallback below uses this; the main path reads
-# every file's tags in chunked calls.
-read_meta() {
-    exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "$1" 2>/dev/null || echo '[{}]'
-}
+def main() -> int:
+    dry_run = False
+    for arg in sys.argv[1:]:
+        if arg == "--dry-run":
+            dry_run = True
+        else:
+            sys.stderr.write("usage: photos-ingest [--dry-run]\n")
+            return 2
 
-# Print YYYY/MM from the first usable capture date, read from stdin. Prints
-# nothing if there's none. Zero dates (0000:00:00, which some messenger apps
-# write) and years before 1990 don't match, so the file is held rather than
-# filed under a guessed month.
-folder_from() {
-    jq -r '.[0] | [.DateTimeOriginal, .CreateDate, .MediaCreateDate]
-           | map(select(. != null) | tostring)
-           | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$")))
-           | first // empty' 2>/dev/null || true
-}
+    root = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
+    scratch = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
+    inbox = scratch / "Inbox"
+    outbox = scratch / "Outbox"
+    manifest = scratch / "manifest"
+    review = scratch / ".review"
 
-# True for WhatsApp and WeChat filenames. Their dates are the save or receive
-# time, and WeChat videos can carry a date that isn't the capture time, so these
-# always go to review.
-is_messenger() {
-    [[ "$1" =~ ^(img|vid)-[0-9]{8}-wa[0-9]+ || "$1" =~ ^mmexport[0-9]{13} ]]
-}
+    scratch.mkdir(parents=True, exist_ok=True)
+    lock_fh = open(scratch / ".ingest.lock", "a")
+    try:
+        try:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another ingest is running; exiting")
+            return 0
 
-added=0
-dupes=0
-held=0
-skipped=0
+        inbox.mkdir(parents=True, exist_ok=True)
+        outbox.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
+        manifest.touch(exist_ok=True)
+        review.touch(exist_ok=True)
 
-# The inbox listing, taken once: the loop below moves files out, and find works from
-# a snapshot either way.
-files=()
-while IFS= read -r -d '' f; do
-    files+=("$f")
-done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin +1 -print0)
-# Files changed in the last minute wait for the next run, so an upload still being written
-# isn't read half-done. Say so, since the page only shows what this run logs.
-recent=0
-while IFS= read -r -d '' f; do
-    log "waiting, changed in the last minute: ${f##*/}"
-    recent=$((recent + 1))
-done < <(find "$inbox" -maxdepth 1 -type f ! -name '.*' -mmin -1 -print0)
+        # Copies left over from an interrupted run: the lock means no other ingest is running.
+        for leftover in outbox.glob(".cp.*"):
+            leftover.unlink(missing_ok=True)
 
-# ExifTool costs about 100 ms to start, and one call per file made a backlog of a
-# few thousand take many minutes of process starts alone. Read every media file's
-# tags in one call per chunk instead, and record the usable capture month per file. The key is the path
-# ExifTool echoes back (SourceFile) — the same string find printed, so a file name
-# with spaces or a newline round-trips whole. read_meta and folder_from remain for
-# the fallback below.
-declare -A metas=()
-chunk=()
-read_chunk() {
-    local out f src dir
-    if out="$(exiftool -j -d '%Y/%m' -DateTimeOriginal -CreateDate -MediaCreateDate "${chunk[@]}" 2>/dev/null)" && [ -n "$out" ]; then
-        while IFS= read -r -d '' src && IFS= read -r -d '' dir; do
-            metas["$src"]="$dir"
-        done < <(printf '%s' "$out" | jq -j '.[]? | (.SourceFile // empty) as $s |
-                ([.DateTimeOriginal, .CreateDate, .MediaCreateDate]
-                 | map(select(. != null) | tostring)
-                 | map(select(test("^(199[0-9]|20[0-9]{2})/(0[1-9]|1[0-2])$"))))
-                | first // empty | $s, "\u0000", ., "\u0000"' 2>/dev/null || true)
-    else
-        # ExifTool failed for the whole chunk: fall back to one call per file, so a
-        # broken chunk costs the old speed, not every file in it being held.
-        for f in "${chunk[@]}"; do
-            metas["$f"]="$(read_meta "$f" | folder_from)"
-        done
-    fi
-    chunk=()
-}
-for f in "${files[@]}"; do
-    lower="${f##*/}"; lower="${lower,,}"
-    [[ "$lower" =~ $media_re ]] || continue
-    chunk+=("$f")
-    if [ "${#chunk[@]}" -ge 200 ]; then
-        read_chunk
-    fi
-done
-if [ "${#chunk[@]}" -gt 0 ]; then
-    read_chunk
-fi
+        copies, archived_sha = read_manifest(
+            manifest, log_bad=lambda b: log(f"skipping bad manifest line: {b}")
+        )
+        reviewed = read_review(
+            review, log_bad=lambda b: log(f"skipping bad review line: {b}")
+        )
 
-for f in "${files[@]}"; do
-    name="$(basename "$f")"
-    lower="${name,,}"
+        # Snapshot top-level regular non-dot files in inbox.
+        cutoff = time.time() - 60.0
+        files: list[Path] = []
+        recent = 0
+        for entry in sorted(inbox.iterdir()):
+            if entry.name.startswith(".") or entry.is_symlink() or not entry.is_file():
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if mtime > cutoff:
+                log(f"waiting, changed in the last minute: {entry.name}")
+                recent += 1
+            else:
+                files.append(entry)
 
-    # Only photos and videos. Anything else is left alone.
-    if [[ ! "$lower" =~ $media_re ]]; then
-        log "skip (not a photo or video): $name"
-        skipped=$((skipped + 1))
-        continue
-    fi
+        media_files = [f for f in files if is_media(f.name)]
+        exif_by_path = read_exif_batch(media_files)
 
-    # The file goes in by stdin: a file name with a newline or backslash makes
-    # sha256sum escape its output, which would corrupt the hash. Guarded, because
-    # one unreadable file — copied in with the wrong permissions, gone since the
-    # listing — must cost that file, not the whole run: under set -e an unguarded
-    # failure here stopped the loop, and every later file in the snapshot sat in
-    # the inbox until the health check noticed, a week later.
-    if ! sha="$(sha256sum < "$f" | cut -d' ' -f1)" || [ -z "$sha" ]; then
-        log "could not read, left in inbox: $name"
-        held=$((held + 1))
-        continue
-    fi
-    meta_dir="${metas[$f]-}"
+        added = 0
+        dupes = 0
+        held = 0
+        skipped = 0
 
-    # The original hash is the content as it arrived, before any review edits.
-    # Trusted: reviewed and unchanged, or a non-messenger file with a real
-    # capture date. Everything else needs a date from photos-review.
-    if orig="${reviewed[$sha]-}" && [ -n "$orig" ]; then
-        :
-    elif ! is_messenger "$lower" && [ -n "$meta_dir" ]; then
-        orig="$sha"
-    elif [ -n "${copies[$sha]+x}" ]; then
-        # A messenger file forwarded again: the same bytes were reviewed and archived
-        # before, so this as-arrived hash is the recorded original. No new review is
-        # needed; the duplicate check below removes it.
-        orig="$sha"
-    else
-        log "needs a date (open photos-review): $name"
-        held=$((held + 1))
-        continue
-    fi
+        for f in files:
+            name = f.name
+            if not is_media(name):
+                log(f"skip (not a photo or video): {name}")
+                skipped += 1
+                continue
 
-    # Already archived: the inbox copy is redundant — but only if the archived file is
-    # still the content the manifest recorded. An in-place edit under the same name
-    # (the Photos share is writable over Samba) would otherwise make the deletion
-    # lose the only good copy.
-    if rel="$(existing_copy "$orig")" && [ -n "$rel" ]; then
-        recorded="${archived_sha[$rel]-}"
-        if [ -n "$recorded" ] && [ "$recorded" = "$(sha256sum < "$root/$rel" | cut -d' ' -f1)" ]; then
-            log "duplicate, removing from inbox: $name (already at $rel)"
-            run rm -f -- "$f"
-            dupes=$((dupes + 1))
-            continue
-        fi
-        log "the archived copy at $rel no longer matches the manifest; keeping the inbox copy"
-        # The entry is stale: its file is there, but its content isn't what was
-        # recorded. Drop it now so the fresh copy filed below takes the mapping over,
-        # like the vanish case already does. Without this, every later upload of the
-        # same content repeated the mismatch path and filed yet another copy.
-        unset 'copies[$orig]'
-    fi
+            try:
+                sha = sha256(f)
+            except OSError:
+                log(f"could not read, left in inbox: {name}")
+                held += 1
+                continue
 
-    rel_dir="$meta_dir"
-    if [ -z "$rel_dir" ]; then
-        log "no usable capture date, held: $name"
-        held=$((held + 1))
-        continue
-    fi
+            meta_dir = filing_month(exif_by_path.get(f, {}))
+            dupe_only = False
+            if sha in reviewed:
+                orig = reviewed[sha][0]
+            elif not is_messenger(name) and meta_dir:
+                orig = sha
+            elif sha in copies:
+                # Re-forwarded messenger file: only eligible for duplicate removal, never
+                # for unreviewed filing if the archived copy was deleted or edited.
+                orig = sha
+                dupe_only = True
+            else:
+                log(f"needs a date (open photos-review): {name}")
+                held += 1
+                continue
 
-    dest_dir="$root/$rel_dir"
-    stem="${name%.*}"
-    ext="${name##*.}"
-    dest="$dest_dir/$name"
+            rel = copies.get(orig)
+            if rel and (root / rel).is_file():
+                recorded = archived_sha.get(rel, "")
+                try:
+                    current_archived = sha256(root / rel) if recorded else ""
+                except OSError:
+                    current_archived = ""
+                if recorded and recorded == current_archived:
+                    log(f"duplicate, removing from inbox: {name} (already at {rel})")
+                    if dry_run:
+                        log(f"dry-run: rm -f {f}")
+                    else:
+                        f.unlink(missing_ok=True)
+                    dupes += 1
+                    continue
+                log(f"the archived copy at {rel} no longer matches the manifest; keeping the inbox copy")
+                copies.pop(orig, None)
 
-    # Same name, different content: keep both, with a short hash in the name. If even
-    # that name is taken — the same content re-uploaded while its duplicate entry was
-    # broken — add a counter rather than leaving the file stuck in the inbox: mv -n
-    # would refuse, and every later run would log it without ever filing it.
-    if [ -e "$dest" ]; then
-        dest="$dest_dir/${stem}_${sha:0:8}.${ext}"
-        n=1
-        while [ -e "$dest" ]; do
-            dest="$dest_dir/${stem}_${sha:0:8}_$n.${ext}"
-            n=$((n + 1))
-        done
-    fi
+            if dupe_only:
+                log(f"needs a date (open photos-review): {name}")
+                held += 1
+                continue
 
-    # Guarded like the hash above: a destination that can't be created, or a move
-    # that fails (a file gone since the listing), costs this file, not the run.
-    if ! run mkdir -p -- "$dest_dir"; then
-        log "could not create $rel_dir, left in inbox: $name"
-        held=$((held + 1))
-        continue
-    fi
-    if ! run mv -n -- "$f" "$dest"; then
-        log "could not move, left in inbox: $name"
-        held=$((held + 1))
-        continue
-    fi
+            if not meta_dir:
+                log(f"no usable capture date, held: {name}")
+                held += 1
+                continue
 
-    if $dry_run; then
-        log "would add: $name -> ${dest#"$root"/}"
-        added=$((added + 1))
-        continue
-    fi
+            dest_dir = root / meta_dir
+            dest = unique_dest(dest_dir, name, sha)
+            rel_dest = str(dest.relative_to(root))
 
-    # Only record the file once it has really moved. mv -n refuses to overwrite,
-    # so a file that appeared at $dest meanwhile leaves the inbox copy in place.
-    if [ -e "$f" ] || [ ! -f "$dest" ]; then
-        log "could not move, left in inbox: $name"
-        held=$((held + 1))
-        continue
-    fi
+            if dry_run:
+                log(f"dry-run: mkdir -p {dest_dir}")
+                log(f"dry-run: mv -n {f} {dest}")
+                log(f"would add: {name} -> {rel_dest}")
+                added += 1
+                continue
 
-    # A manifest write that fails (a full disk, say) must not abort the run with
-    # later files unprocessed: the file is already archived, so this loses only
-    # its duplicate entry, which the next index run or the next upload repairs.
-    if ! printf '%s\n' "$(jq -cn --arg orig "$orig" --arg sha "$sha" \
-        --arg rel "${dest#"$root"/}" '{orig:$orig, sha:$sha, rel:$rel}')" >> "$manifest"; then
-        log "could not record in the manifest: $name"
-    fi
-    # Remember where this content lives, for later runs' duplicate checks. A stale
-    # entry — the archived file deleted over Samba, say — must not block a good one:
-    # if the recorded copy is gone, the fresh path replaces it.
-    if [ -z "${copies[$orig]+x}" ] || [ ! -f "$root/${copies[$orig]}" ]; then
-        copies["$orig"]="${dest#"$root"/}"
-    fi
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                log(f"could not create {meta_dir}, left in inbox: {name}")
+                held += 1
+                continue
 
-    # The archive is the copy of record, so a failed outbox copy is logged, not
-    # fatal: the run goes on to the next file. The copy lands at a temporary name
-    # and is renamed into place: a cp killed mid-write (OOM, the unit's timeout,
-    # power loss) must not leave a truncated file that looks finished, since no
-    # later run revisits a file already recorded in the manifest, and FolderSync
-    # would push the truncated copy onward.
-    out="$outbox/$(basename "$dest")"
-    if [ -e "$out" ]; then
-        # The same counter the archive path uses, so a collision picks the next free
-        # name instead of the single fallback overwriting whatever sits there.
-        out="$outbox/${stem}_${sha:0:8}.${ext}"
-        n=1
-        while [ -e "$out" ]; do
-            out="$outbox/${stem}_${sha:0:8}_$n.${ext}"
-            n=$((n + 1))
-        done
-    fi
-    # The temporary name doesn't include the file's: a 255-byte name plus this
-    # prefix would not fit in a directory entry, and the copy would be skipped.
-    # The content hash is unique per file here.
-    tmp="$outbox/.cp.$$.${sha:0:12}"
-    if run cp -- "$dest" "$tmp" && run mv -T -- "$tmp" "$out"; then
-        :
-    else
-        log "could not copy into outbox: $name"
-        run rm -f -- "$tmp"
-    fi
+            if not safe_move_no_clobber(f, dest) or f.exists() or not dest.is_file():
+                log(f"could not move, left in inbox: {name}")
+                held += 1
+                continue
 
-    log "added: $name -> ${dest#"$root"/}"
-    added=$((added + 1))
-done
+            try:
+                with manifest.open("a", encoding="utf-8") as mfh:
+                    mfh.write(json.dumps({"orig": orig, "sha": sha, "rel": rel_dest}) + "\n")
+                    mfh.flush()
+            except OSError:
+                log(f"could not record in the manifest: {name}")
 
-# Drop review entries for files that are no longer in the inbox. Each line is
-# JSON, so any file name round-trips, including ones with spaces or quotes.
-if ! $dry_run; then
-    tmp="$review.tmp"
-    : > "$tmp"
-    while IFS= read -r line; do
-        entry_name="$(printf '%s' "$line" | jq -r '.name // empty' 2>/dev/null || true)"
-        if [ -n "$entry_name" ] && [ -e "$inbox/$entry_name" ]; then
-            printf '%s\n' "$line" >> "$tmp"
-        fi
-    done < "$review"
-    mv -f -- "$tmp" "$review"
-fi
+            # Update both maps so a second identical file in the same run is caught as a dupe.
+            if orig not in copies or not (root / copies[orig]).is_file():
+                copies[orig] = rel_dest
+            archived_sha[rel_dest] = sha
 
-log "done: added=$added duplicates_removed=$dupes held=$held skipped=$skipped waiting=$recent"
+            out = unique_dest(outbox, dest.name, sha)
+            tmp = outbox / f".cp.{os.getpid()}.{sha[:12]}"
+            try:
+                shutil.copy2(dest, tmp)
+                os.replace(tmp, out)
+            except OSError:
+                log(f"could not copy into outbox: {name}")
+                tmp.unlink(missing_ok=True)
+
+            log(f"added: {name} -> {rel_dest}")
+            added += 1
+
+        # Compact .review: drop entries for files that have left the inbox.
+        if not dry_run and review.exists():
+            kept_lines: list[str] = []
+            changed = False
+            for line in review.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    entry = json.loads(line)
+                    entry_name = entry.get("name", "") if isinstance(entry, dict) else ""
+                except ValueError:
+                    entry_name = ""
+                if isinstance(entry_name, str) and entry_name and (inbox / entry_name).exists():
+                    kept_lines.append(line)
+                else:
+                    changed = True
+            if changed:
+                atomic_write_text(
+                    review,
+                    "".join(line + "\n" for line in kept_lines),
+                )
+
+        log(
+            f"done: added={added} duplicates_removed={dupes} "
+            f"held={held} skipped={skipped} waiting={recent}"
+        )
+        return 0
+    finally:
+        lock_fh.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

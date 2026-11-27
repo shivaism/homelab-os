@@ -2,6 +2,7 @@
   const $ = (id) => document.getElementById(id);
   let items = [];
   let lastListJson = '';
+  let lastListingJson = '';
   let current = null;
   let saving = false;
   const checked = new Set();
@@ -255,8 +256,16 @@
     await loadPending();
   });
 
-  $('select-all').addEventListener('click', () => { items.forEach((i) => checked.add(i.name)); render(); });
-  $('select-none').addEventListener('click', () => { checked.clear(); render(); });
+  function setAllChecked(value) {
+    if (value) items.forEach((i) => checked.add(i.name));
+    else checked.clear();
+    for (const box of $('list').querySelectorAll('input[type="checkbox"]')) {
+      box.checked = value;
+    }
+    updateSaveLabel();
+  }
+  $('select-all').addEventListener('click', () => setAllChecked(true));
+  $('select-none').addEventListener('click', () => setAllChecked(false));
   $('clear-loc').addEventListener('click', clearLocation);
   $('lat').addEventListener('change', syncMarkerFromInputs);
   $('lon').addEventListener('change', syncMarkerFromInputs);
@@ -272,8 +281,15 @@
   async function loadListings() {
     const res = await fetch('/api/listing');
     if (!res.ok) return;  // keep the last listing on screen
-    const data = await res.json().catch(() => null);
-    if (!data) return;
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (text === lastListingJson) return;
+    lastListingJson = text;
     for (const key of ['inbox', 'outbox']) {
       const { files, total } = data[key];
       $(`${key}-count`).textContent = `(${total})`;
@@ -358,9 +374,12 @@
     pollIngest();
   });
 
+  async function refreshLoop() {
+    await Promise.allSettled([loadPending(), loadListings()]);
+    setTimeout(refreshLoop, 30000);
+  }
+
   $('offset').value = defaultOffset();
-  loadPending();
-  loadListings();
   pollIngest();
-  setInterval(() => { loadPending(); loadListings(); }, 30000);
+  refreshLoop();
 })();

@@ -20,7 +20,6 @@ pending="$state/changes-position.pending"
 trigger="$state/trigger"
 last_trigger="$state/last-trigger"
 access="$state/access-token"
-copy="$state/rclone-changes.conf"
 # Google's tokens last an hour. The watcher keeps one for 50 minutes.
 token_life=3000
 # After a failed sync, wait this long before asking for another.
@@ -35,30 +34,40 @@ config_value() {
         inside && $1 == key { sub(/^[^=]*= */, ""); print; exit }' "$1"
 }
 
-# access_token: prints a usable access token. rclone refreshes the token on the private copy when
-# the watcher's saved one is too old, and the copy is written from the encrypted credential first.
+# access_token: prints a usable access token. rclone refreshes the token on a private temp copy
+# when the watcher's saved one is too old, serialized with flock so drive-changes check and
+# drive-changes start never race on refresh.
 access_token() {
-    local issued token now
-    now="$(date +%s)"
-    if [ -f "$access" ]; then
-        read -r issued token < "$access" || true
-        # A damaged file reads as "no token yet": the age arithmetic must not break.
-        case "${issued:-}" in ''|*[!0-9]*) issued=0 ;; esac
-        if [ -n "${token:-}" ] && [ $((now - issued)) -lt "$token_life" ]; then
-            printf '%s' "$token"
-            return 0
+    (
+        flock 9
+        local issued token now copy tmp
+        now="$(date +%s)"
+        if [ -f "$access" ]; then
+            read -r issued token < "$access" || true
+            # A damaged file reads as "no token yet": the age arithmetic must not break.
+            case "${issued:-}" in ''|*[!0-9]*) issued=0 ;; esac
+            if [ -n "${token:-}" ] && [ "$token" != null ] && [ $((now - issued)) -lt "$token_life" ]; then
+                printf '%s' "$token"
+                return 0
+            fi
         fi
-    fi
-    install -m 600 "$creds/rclone-personal.conf" "$copy"
-    # Any rclone command refreshes an expired token. about is a single small request.
-    rclone --config "$copy" about personal: >/dev/null
-    token="$(config_value "$copy" token | jq -r .access_token)"
-    umask 077
-    # Temp file then rename, so a reader never sees a torn write: a half-written
-    # timestamp would break the age arithmetic on every later run.
-    printf '%s %s\n' "$now" "$token" > "$access.tmp"
-    mv "$access.tmp" "$access"
-    printf '%s' "$token"
+        umask 077
+        copy="$(mktemp "$state/rclone-changes.XXXXXX")"
+        tmp="$(mktemp "$state/access-token.XXXXXX")"
+        trap 'rm -f -- "$copy" "$tmp"' EXIT
+        install -m 600 "$creds/rclone-personal.conf" "$copy"
+        # Any rclone command refreshes an expired token. about is a single small request.
+        rclone --config "$copy" about personal: >/dev/null
+        token="$(config_value "$copy" token | jq -r '.access_token // empty')"
+        case "$token" in
+            ""|null) log "rclone returned no access token"; return 1 ;;
+        esac
+        # Temp file then rename, so a reader never sees a torn write: a half-written
+        # timestamp would break the age arithmetic on every later run.
+        printf '%s %s\n' "$now" "$token" > "$tmp"
+        mv "$tmp" "$access"
+        printf '%s' "$token"
+    ) 9>"$state/.token.lock"
 }
 
 # api_get <path>: prints the JSON from a Drive API call. The token goes to curl on stdin, so it
@@ -122,8 +131,9 @@ check() {
     # here. The call reads the HTTP status instead of failing on it, because the status
     # is what decides the handling: 410 means the position expired; anything else is
     # trouble a resync can't fix.
-    local raw changes code rc=0
-    raw="$(printf 'header = "Authorization: Bearer %s"\n' "$(access_token)" \
+    local token raw changes code rc=0
+    token="$(access_token)"
+    raw="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
         | curl -sS --max-time 30 --config - -w '\n%{http_code}' \
             "$api/changes?pageToken=$(cat "$position")&spaces=drive&pageSize=1&fields=changes(fileId)")" || rc=$?
     code="${raw##*$'\n'}"

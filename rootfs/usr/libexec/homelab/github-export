@@ -94,6 +94,7 @@ chmod 700 "$work/askpass"
 export GIT_ASKPASS="$work/askpass"
 
 printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$token_file")" > "$work/auth"
+chmod 600 "$work/auth"
 
 # List owned repos, following pagination.
 repos="$work/repos.jsonl"
@@ -165,7 +166,7 @@ export_repo() {
     sha="$(git -C "$src" rev-parse HEAD)" || return 1
     mkdir -p "$dest" || return 1
     rsync -rlc --exclude=.git "$src/" "$dest/" || return 1
-    (cd "$src" && find . -type f -not -path './.git/*' | sed 's#^\./##' | LC_ALL=C sort) \
+    (cd "$src" && find . \( -type f -o -type l \) -not -path './.git/*' | sed 's#^\./##' | LC_ALL=C sort) \
         > "$work/$name.files" || return 1
     drop_stale "$name" "$dest" "$work/$name.files" || return 1
     mv -f "$work/$name.files" "$state/$name.files" || return 1
@@ -197,6 +198,11 @@ flock -w 300 8 || { log "a Drive sync held the tree lock for 5 minutes; exiting"
 # end of the run: a run killed between the first removal and the end (the unit timeout,
 # OOM, the 04:00 reboot) used to leave the tree changed with no marker, and the next
 # sync then wanted to delete the files itself and tripped its guard.
+prior_mass_delete=0
+if [ -f "$drive_state/mass-delete" ]; then
+    read -r prior_mass_delete < "$drive_state/mass-delete" || true
+    case "$prior_mass_delete" in ''|*[!0-9]*) prior_mass_delete=0 ;; esac
+fi
 mass_delete=0
 failed=0
 # A ceiling on what one run may remove. The sync's guard is raised by this count, so a wrong
@@ -207,16 +213,12 @@ max_removals=1000
 # reserve <count>: books <count> removals for this run and records the total for the Drive sync.
 # Returns 1, and books nothing, past the ceiling.
 reserve() {
-    local n="$1" prev=0 total
+    local n="$1" total
     if [ $((mass_delete + n)) -gt "$max_removals" ]; then
         return 1
     fi
     mass_delete=$((mass_delete + n))
-    if [ -f "$drive_state/mass-delete" ]; then
-        read -r prev < "$drive_state/mass-delete" || true
-        case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
-    fi
-    total=$((prev + n))
+    total=$((prior_mass_delete + mass_delete))
     # Below the sync's guard of 20 nothing is recorded, as before: a sync deletes up to
     # that many files in a run without help. A leftover marker from an earlier run counts
     # toward the total, so its removals stay recorded too.
@@ -228,7 +230,7 @@ reserve() {
 
 removed() {
     local n
-    n="$(find "$1" -type f 2>/dev/null | wc -l)"
+    n="$(find "$1" \( -type f -o -type l \) 2>/dev/null | wc -l)"
     if ! reserve "$n"; then
         log "refusing to remove $1: this run would remove more than $max_removals files"
         failed=1
@@ -258,6 +260,9 @@ while IFS=$'\t' read -r group name full pushed; do
         if [ -f "$projects/$name/.export" ]; then
             log "removing the archived copy: $name"
             removed "${projects:?}/${name:?}"
+            if [ ! -d "$projects/$name" ]; then
+                rm -f -- "$state/$name.files" "$state/$name.pushed_at"
+            fi
         fi
         continue
     fi
