@@ -25,7 +25,10 @@ done
 if [[ -e $sys ]]; then chmod 400 "$sys"; fi
 if [[ -e $sec ]]; then chmod 400 "$sec"; fi
 
-install -d -m 0700 /var/lib/homelab/secrets /var/lib/systemd
+install -d -m 0700 /var/lib/homelab/secrets
+# /var/lib/systemd holds world-readable files like catalog/database; keep it 0755
+# while credential.secret itself stays 0400.
+install -d -m 0755 /var/lib/systemd
 
 if [[ -e $sys && ! -e $sec ]]; then
     install -m 400 "$sys" "$sec"
