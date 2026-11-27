@@ -20,6 +20,9 @@ AutoUpdate=registry
 Network=host
 NoNewPrivileges=true
 DropCapability=ALL
+# /usr/bin/caddy in the official image carries file capability cap_net_bind_service=+ep;
+# keeping NET_BIND_SERVICE in the bounding set avoids EPERM on execve under NoNewPrivileges.
+AddCapability=NET_BIND_SERVICE
 PidsLimit=256
 HealthCmd=wget -q -O /dev/null http://127.0.0.1:2020/health
 HealthInterval=30s
