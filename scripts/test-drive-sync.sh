@@ -147,8 +147,11 @@ run_sync
 [ ! -e "$lock" ] || fail "a stale lock whose PID was reused by a non-rclone process was not removed"
 
 if [ -r "/proc/$$/comm" ]; then
-    cp /bin/sleep "$work/rclone"
-    "$work/rclone" 30 &
+    # Use a small script rather than copying /bin/sleep: Ubuntu 26.04's uutils coreutils
+    # is a multicall binary that rejects an unknown argv[0] ("rclone").
+    printf '#!/bin/bash\nsleep 30\n' > "$work/rclone"
+    chmod +x "$work/rclone"
+    "$work/rclone" &
     live_rclone_pid=$!
     rm -f "$work/rclone.calls"
     write_lock "$live_rclone_pid"
