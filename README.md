@@ -651,4 +651,3 @@ curl -sI https://vault.shiva.co | head -n 1             # trusted TLS from LAN/V
 
 - **Scheduled CI workflows auto-disable after 60 days without commits:** Re-enable from the Actions tab or push a commit.
 - **Homepage quadlet not defined yet:** Caddy, Vaultwarden, and Beszel are defined; Homepage still needs its quadlet and backup dump step.
-- **Photo archive has no offsite restic copy:** `Photos/` (~779 GB) exceeds the Backup Account's Drive space, so local redundancy is the cold-backup SSD (fire/theft loses both) plus Google Photos (Main + Mirror accounts, managed copies rather than a raw file archive).
