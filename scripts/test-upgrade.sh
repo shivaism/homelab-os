@@ -123,11 +123,12 @@ chmod +x "$work/bin/"*
 export CALLS="$work/calls" NOTIFY_LOG="$work/notify.log"
 export STAGED_MARKER="$work/staged-deployment" PENDING_IDX="$work/pending-idx"
 
-# 2a. Already on target: no upgrade or reboot.
+# 2a. Already on target: invoke through a symlink (as /usr/bin/homelab-upgrade does) to verify lib.sh lookup.
+ln -sf "$libexec/homelab-upgrade" "$work/bin/homelab-upgrade"
 : > "$CALLS"
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$new_digest" WANT_DIGEST="$new_digest" \
     HOMELAB_HEALTH_STATE="$work/state" HOMELAB_OSTREE_STAGED="$STAGED_MARKER" \
-    bash "$libexec/homelab-upgrade" --unattended > "$work/up.out"
+    "$work/bin/homelab-upgrade" --unattended > "$work/up.out"
 [ ! -s "$CALLS" ] || fail "already-current upgrade still ran ostree/reboot"
 
 # 2b. Digest mismatch: aborts before reboot or writing upgrade-expect.

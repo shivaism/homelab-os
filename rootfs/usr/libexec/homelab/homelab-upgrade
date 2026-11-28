@@ -7,7 +7,7 @@
 set -uo pipefail
 
 # shellcheck source=/dev/null
-source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
+source "${HOMELAB_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh}"
 
 STATE="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}"
 OSTREE_STAGED="${HOMELAB_OSTREE_STAGED:-/run/ostree/staged-deployment}"
