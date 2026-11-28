@@ -58,6 +58,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Checkout client-setup shell configs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: shivaism/client-setup
+          ssh-key: ${{ secrets.CLIENT_SETUP_DEPLOY_KEY }}
+          path: build-deps/client-setup
+
       - name: Compute image name
         run: |
           {

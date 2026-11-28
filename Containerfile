@@ -16,6 +16,7 @@ FROM quay.io/fedora/fedora-bootc:latest
 # Storage: e2fsprogs, smartmontools, nvme-cli, exfatprogs (mkfs.exfat for cold-backup drives)
 # Sharing: samba, samba-client
 # Remote access: openssh-server
+# Shell: fish, ncurses (tic for Ghostty terminfo)
 # Hardware: pciutils, usbutils
 # Utilities: git, curl, htop, bind-utils, iputils, iproute, tar, gzip
 #
@@ -43,6 +44,8 @@ RUN dnf install -y \
         rsync \
         inotify-tools \
         openssh-server \
+        fish \
+        ncurses \
         pciutils \
         usbutils \
         git \
@@ -102,9 +105,18 @@ RUN mkdir -p /usr/share/homelab \
 # Repo-managed files: SSH policy, authorized keys, units, scripts and config.
 COPY rootfs/ /
 
+# Interactive shell (Fish + vendored Tide v6) and Ghostty terminfo, pulled at build time
+# from shivaism/client-setup so shell config has a single source of truth.
+COPY build-deps/client-setup/shared/fish/config.fish /etc/fish/config.fish
+COPY build-deps/client-setup/shared/fish/conf.d/ /etc/fish/conf.d/
+COPY build-deps/client-setup/shared/fish/functions/ /etc/fish/functions/
+COPY build-deps/client-setup/shared/fish/completions/ /etc/fish/completions/
+COPY build-deps/client-setup/shared/terminfo/xterm-ghostty.terminfo /tmp/xterm-ghostty.terminfo
+
 # Finalize permissions, symlinks, enabled units, subordinate ID ranges, runtime cleanup,
 # and bootc lint in a single layer.
-RUN chmod 0440 /etc/sudoers.d/agent \
+RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
+    && chmod 0440 /etc/sudoers.d/agent \
     && visudo -cf /etc/sudoers.d/agent \
     && ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade \
     && systemctl enable \

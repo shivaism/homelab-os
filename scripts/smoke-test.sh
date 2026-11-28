@@ -34,7 +34,7 @@ check() {
 }
 
 # Every tool the server or the photo workflow runs.
-for tool in sshd chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
+for tool in sshd fish tic chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
             sqlite3 podman sudo setpriv python3 jq git curl tar bootc msmtp gotohp-cli mkfs.exfat; do
     check "tool $tool" command -v "$tool"
 done
@@ -46,6 +46,16 @@ check_sshd() {
     sshd -t -o HostKey=/tmp/smoke_hostkey
 }
 check "sshd config" check_sshd
+
+# Interactive Fish shell, vendored Tide v6, and Ghostty terminfo from client-setup.
+check_shell() {
+    test -f /etc/fish/config.fish
+    test -f /etc/fish/conf.d/_tide_init.fish
+    test -f /etc/fish/functions/fish_prompt.fish
+    fish --no-execute /etc/fish/config.fish
+    infocmp xterm-ghostty >/dev/null
+}
+check "fish shell and terminfo" check_shell
 
 # Units we ship parse and their dependencies resolve. find covers every unit in
 # /etc/systemd/system — services, timers, paths and the mount — so a unit added later is
@@ -73,7 +83,7 @@ check_sysusers() {
     rm -rf /tmp/smoke_root && mkdir -p /tmp/smoke_root/etc
     cp /etc/passwd /etc/group /tmp/smoke_root/etc/
     systemd-sysusers --root=/tmp/smoke_root /usr/lib/sysusers.d/*.conf
-    grep -q '^shiva:[^:]*:1000:' /tmp/smoke_root/etc/passwd
+    grep -q '^shiva:[^:]*:1000:.*:/usr/bin/fish$' /tmp/smoke_root/etc/passwd
     grep -q '^agent:[^:]*:1001:' /tmp/smoke_root/etc/passwd
     grep -q '^foldersync:' /tmp/smoke_root/etc/passwd
     grep -q '^gotohp:' /tmp/smoke_root/etc/passwd

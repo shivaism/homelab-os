@@ -1,4 +1,5 @@
-# macOS metadata & Python bytecode
+# macOS metadata, Python bytecode & CI build inputs
 .DS_Store
 __pycache__/
 *.py[cod]
+build-deps/
