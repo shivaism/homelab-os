@@ -26,10 +26,10 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 
 ## Overview and layout
 
-The image is **public**, so it contains no secrets, passwords, private keys, or real IP addresses. Real LAN/WAN addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share, so it is synced to Drive and backed up by restic and cold backup).
+This repository and its published image are **public**, so neither contains secrets, passwords, private keys, or real IP addresses. Real LAN/WAN addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share, so it is synced to Drive and backed up by restic and cold backup).
 
 - **In the image:** packages, systemd units, rootless quadlets, `sshd` policy, authorized public keys, and service users (`rootfs/usr/lib/sysusers.d/homelab.conf`).
-- **On the host only:** sudo/Samba passwords, encrypted `systemd-creds` secrets (`/var/lib/homelab/secrets/`), alerting config, network allow-lists, and data disk contents.
+- **On the host only:** console break-glass and Samba passwords, encrypted `systemd-creds` secrets (`/var/lib/homelab/secrets/`), alerting config, network allow-lists, and data disk contents.
 
 **Google accounts:** Data protection and photo backups span three separate Google accounts:
 
@@ -48,7 +48,7 @@ The image is **public**, so it contains no secrets, passwords, private keys, or 
 | `rootfs/usr/lib/sysusers.d/homelab.conf` | All accounts (including `shiva`) created at boot — never add users with `useradd` in `Containerfile` (bootc preserves local `/etc/passwd`) |
 | `rootfs/usr/lib/tmpfiles.d/` | Boot-time directories, including `/var/lib/homelab/` |
 | `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorized_keys/` | `sshd` policy and per-user public keys |
-| `rootfs/etc/sudoers.d/agent` | Read-only automation account sudoers rules |
+| `rootfs/etc/sudoers.d/` | Passwordless admin sudo (`shiva`) and read-only automation rules (`agent`) |
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`) |
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
@@ -77,7 +77,7 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
      ghcr.io/shivaism/homelab-os:stable \
      bootc install to-disk /dev/<nvme-device>
    ```
-3. **First boot:** Remove the USB, SSH in as `shiva` (root login is off; examples below assume a local `~/.ssh/config` alias `homelab` pointing to `shiva@<server-address>`), verify `bootc status` tracks `:stable`, and set `shiva`'s sudo password with `passwd` (keep it safe until Vaultwarden is up in step 8).
+3. **First boot:** Remove the USB, SSH in as `shiva` (root login is off and `sudo` is passwordless; examples below assume a local `~/.ssh/config` alias `homelab` pointing to `shiva@<server-address>`), verify `bootc status` tracks `:stable`, and set `shiva`'s console break-glass password with `sudo passwd shiva` (store in Vaultwarden once step 8 is complete).
 4. **Format and mount the data disk:**
 
    > [!WARNING]
@@ -275,7 +275,7 @@ All backup timers ship enabled and skip cleanly until configured (`homelab-route
 
 ### Offsite copy on the Oracle VM
 
-The Oracle VM (documented in [oracle-vps](https://github.com/shivaism/oracle-vps)) runs two independent offsite jobs not managed or monitored by this server:
+The Oracle VM (documented in the private [oracle-vps](https://github.com/shivaism/oracle-vps) repository) runs two independent offsite jobs not managed or monitored by this server:
 
 - **`repo-copy` (daily 03:00 UTC):** Pulls the raw encrypted restic repository from the Backup Account's Drive onto the VM (ciphertext only; VM has no restic password).
 - **Google account mirrors (nightly):** One-way copy of the Main Account's Drive, Gmail, and Contacts into the Mirror Account (protecting Gmail/Contacts, which aren't in restic, and surviving loss of the Main Account).
@@ -338,7 +338,7 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
    - If restoring `Documents/` on a fresh NVMe (no prior `/var/lib/drive-sync/` state), run the manual `drive-sync resync` command from *Drive sync* before enabling the sync timers.
 4. **Restore `Photos/` and recreate host-only state outside `/var/lib/homelab/`:**
    - Restore `Photos/` from the cold-backup SSD (preferred) or Google Takeout (Main/Mirror Accounts). Gmail/Contacts recover from the Mirror Account.
-   - Recreate host state not stored in `/var/lib/homelab/`: `passwd` (for `shiva`), `smbpasswd` (`shiva`, `foldersync`, and `pixel`) + enable `smb.service` (`smb.service.d/homelab.conf` sets SELinux `samba_export_all_rw` automatically), `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*), and optional router NTP (`confdir /etc/chrony.d` in `/etc/chrony.conf` + `server <router-address> iburst prefer` in `/etc/chrony.d/homelab-router.conf`, then `sudo systemctl restart chronyd`).
+   - Recreate host state not stored in `/var/lib/homelab/`: `sudo passwd shiva` (console break-glass), `smbpasswd` (`shiva`, `foldersync`, and `pixel`) + enable `smb.service` (`smb.service.d/homelab.conf` sets SELinux `samba_export_all_rw` automatically), `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*), and optional router NTP (`confdir /etc/chrony.d` in `/etc/chrony.conf` + `server <router-address> iburst prefer` in `/etc/chrony.d/homelab-router.conf`, then `sudo systemctl restart chronyd`).
 
 **Opening Vaultwarden without the server:** Copy `Apps/vaultwarden/dumps/db.sqlite3` and `attachments/` into `./data` on any machine with Docker and run `docker run -d -p 8080:80 -v "$PWD/data:/data" vaultwarden/server:latest` — fastest way to retrieve `credential.secret`. Test a scratch restore every few months.
 
@@ -522,7 +522,7 @@ Host metrics and systemd service monitoring for the server, router, and AP along
 
 ## SSH access
 
-`rootfs/etc/ssh/sshd_config.d/10-homelab.conf` enforces key-only auth, `PermitRootLogin no`, `X11Forwarding no`, `AllowUsers shiva agent`, and reads keys from `/usr/share/homelab/ssh/authorized_keys/%u` (managed in git). Physical console login (keyboard + monitor with `shiva`'s password) is the break-glass fallback if SSH is unavailable.
+`rootfs/etc/ssh/sshd_config.d/10-homelab.conf` enforces key-only auth, `PermitRootLogin no`, `X11Forwarding no`, `AllowUsers shiva agent`, and reads keys from `/usr/share/homelab/ssh/authorized_keys/%u` (managed in git). `shiva` has passwordless `sudo` via `rootfs/etc/sudoers.d/shiva`; `shiva`'s local password is only for physical console login (keyboard + monitor) as the break-glass fallback if SSH is unavailable.
 
 > [!WARNING]
 > Always test SSH config or key changes from a second terminal before closing your active session.

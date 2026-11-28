@@ -236,6 +236,15 @@ check_agent() {
 }
 check "automation account" check_agent
 
+# The admin account has passwordless sudo with 0440 mode and valid sudoers syntax.
+check_admin_sudo() {
+    test -s /etc/sudoers.d/shiva
+    test "$(stat -c '%a' /etc/sudoers.d/shiva)" = 440
+    visudo -cf /etc/sudoers.d/shiva
+    visudo -cf /etc/sudoers
+}
+check "admin sudoers" check_admin_sudo
+
 # Vaultwarden: the user and its quadlet are present and parse.
 check_vaultwarden() {
     grep -q '^u vaultwarden 902 ' /usr/lib/sysusers.d/homelab.conf

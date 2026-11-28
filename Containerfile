@@ -99,9 +99,9 @@ RUN --mount=type=secret,id=github_token \
     && gotohp-cli help >/dev/null
 
 # Users are defined in rootfs/usr/lib/sysusers.d/ and created at boot, not here.
-# The admin user, shiva, is in wheel for sudo. No password is set in the image.
-# SSH keys come from rootfs/usr/share/homelab/ssh/authorized_keys/ (see the README),
-# and the sudo password is set at install time.
+# The admin user, shiva, has passwordless sudo via /etc/sudoers.d/shiva (and stays in wheel
+# for journal access). SSH keys come from rootfs/usr/share/homelab/ssh/authorized_keys/
+# (see the README), and a local password for physical console break-glass login is set at install time.
 
 # Repo-managed files: SSH policy, authorized keys, units, scripts and config.
 COPY rootfs/ /
@@ -117,8 +117,9 @@ COPY build-deps/client-setup/shared/terminfo/xterm-ghostty.terminfo /tmp/xterm-g
 # Finalize permissions, symlinks, enabled units, subordinate ID ranges, runtime cleanup,
 # and bootc lint in a single layer.
 RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
-    && chmod 0440 /etc/sudoers.d/agent \
+    && chmod 0440 /etc/sudoers.d/agent /etc/sudoers.d/shiva \
     && visudo -cf /etc/sudoers.d/agent \
+    && visudo -cf /etc/sudoers.d/shiva \
     && ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade \
     && systemctl enable \
         sshd.service \
