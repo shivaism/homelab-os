@@ -247,19 +247,20 @@ read_cli_stderr() {
         elif [ "$rc" -ne 0 ]; then
             break
         fi
-        # A success line means the account confirmed the content, by skip or by upload. The
-        # path is slog's last attribute; it is Go-quoted (strconv.Quote) when needed.
+        # A success line means the account confirmed the content, by skip or by upload. Extract
+        # the path attribute (Go-quoted with strconv.Quote when needed, or unquoted) even if
+        # newer releases append additional slog attributes after it.
         case "$line" in
             *"$marker"*)
                 rest="${line##*"$marker"}"
-                case "$rest" in
-                    '"'*'"')
-                        case "$rest" in
-                            *\\*) rest="$(printf '%s' "$rest" | jq -Rr 'fromjson? // .' 2>/dev/null || printf '%s' "$rest")" ;;
-                            *) rest="${rest#\"}"; rest="${rest%\"}" ;;
-                        esac
-                        ;;
-                esac
+                if [[ "$rest" =~ ^\"(([^\"\\]|\\.)*)\" ]]; then
+                    rest="${BASH_REMATCH[1]}"
+                    case "$rest" in
+                        *\\*) rest="$(printf '"%s"' "$rest" | jq -Rr 'fromjson? // .' 2>/dev/null || printf '%s' "$rest")" ;;
+                    esac
+                else
+                    rest="${rest%% *}"
+                fi
                 printf '%s\0' "$rest" >> "$confirmed_raw"
                 ;;
         esac
@@ -465,7 +466,12 @@ full_due && full=1
 # RAM file first, because a NUL-separated stream cannot pass through a shell variable. A walk
 # that fails fails the run: feeding the CLI nothing and calling that success would silently
 # skip the whole archive.
-if ! find "$source_dir" -type f ! -name '.*' -printf '%s\t%T@\t%p\0' > "$walk_raw"; then
+if ! find "$source_dir" -mindepth 1 -name '.*' -prune -o -type f \
+    \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.heic' \
+       -o -iname '*.heif' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.dng' \
+       -o -iname '*.mp4' -o -iname '*.mov' -o -iname '*.m4v' -o -iname '*.3gp' \
+       -o -iname '*.avi' -o -iname '*.wmv' -o -iname '*.mpg' \) \
+    -printf '%s\t%T@\t%p\0' > "$walk_raw"; then
     echo "gotohp-upload: could not walk $source_dir; nothing was uploaded" >&2
     send_notify high "Photo upload failed" \
         "could not walk $source_dir. See: journalctl -u homelab-gotohp-upload"
@@ -497,18 +503,22 @@ fi
 # re-offer of confirmed content. A full walk feeds everything already, so it needs no probe
 # of its own. The front matters with the run cap: a capped run may never reach the tail,
 # and the probe's signal must survive every capped run.
+new_count=${#todo[@]}
+probed=0
 if [ "$full" -eq 0 ] && [ "$probe_count" -gt 0 ]; then
-    probed=0
     probes=()
+    confirmed_candidates=()
     for p in "${!walked[@]}"; do
-        [ "$probed" -lt "$probe_count" ] || break
         if [ "${ledger_state[$p]:-}" = "${walked[$p]}" ]; then
-            probes+=("$p")
-            confirmed=$(( confirmed - 1 ))
-            probed=$(( probed + 1 ))
+            confirmed_candidates+=("$p")
         fi
     done
-    todo=("${probes[@]}" "${todo[@]}")
+    if [ "${#confirmed_candidates[@]}" -gt 0 ]; then
+        mapfile -d '' -t probes < <(printf '%s\0' "${confirmed_candidates[@]}" | shuf -z -n "$probe_count")
+        probed=${#probes[@]}
+        confirmed=$(( confirmed - probed ))
+        todo=("${probes[@]}" "${todo[@]}")
+    fi
 fi
 fed=${#todo[@]}
 total_files=$(( fed + confirmed ))
@@ -676,6 +686,10 @@ elif [ "$capped" -eq 1 ]; then
     echo "gotohp-upload: capped: offered $attempted of $fed files in $(human_secs "$dur"), uploaded $uploaded, skipped $skipped, failed $failed — the rest retries next run"
     send_notify low "Photo upload finished" \
         "stopped by the run cap after $(human_secs "$dur"): offered $attempted of $fed files, the rest retries next run"
+elif [ "$final_rc" -eq 0 ] && [ "$new_count" -eq 0 ]; then
+    echo "gotohp-upload: finished: nothing new to upload in $(human_secs "$dur") ($probed probe(s) checked: skipped $skipped, uploaded $uploaded; $ledger_count files in the ledger)"
+    send_notify low "Photo upload finished" \
+        "nothing new to upload: all $total_files archive files are confirmed ($probed probe(s) checked)"
 elif [ "$final_rc" -eq 0 ]; then
     echo "gotohp-upload: finished: uploaded $uploaded, skipped $skipped, failed $failed in $(human_secs "$dur") (ledger holds $ledger_count files)"
     send_notify low "Photo upload finished" \

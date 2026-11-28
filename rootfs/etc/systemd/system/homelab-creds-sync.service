@@ -13,7 +13,6 @@ Before=sysinit.target shutdown.target homelab-caddy-creds.service beszel-agent.s
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/creds-key-sync
-RemainAfterExit=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/systemd /var/lib/homelab/secrets
 ProtectHome=yes

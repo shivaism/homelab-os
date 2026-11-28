@@ -20,6 +20,9 @@
 # Usage: sudo systemctl start github-export.service
 set -euo pipefail
 
+# shellcheck source=/dev/null
+source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
+
 umask 0002
 
 projects="${PROJECTS_ROOT:-/var/srv/data/Documents/Projects}"
@@ -163,7 +166,11 @@ export_repo() {
     # Drop stale tracked files before rsync so file<->directory replacements never fail with
     # "Is a directory" (rm) or "cannot delete non-empty directory" (rsync without --delete).
     git clone --quiet --depth 1 "https://github.com/$full.git" "$src" || return 1
-    sha="$(git -C "$src" rev-parse HEAD)" || return 1
+    if ! sha="$(git -C "$src" rev-parse --verify -q HEAD)"; then
+        rm -rf "$src"
+        log "skipping $full: repository has no commits"
+        return 0
+    fi
     mkdir -p "$dest" || return 1
     (cd "$src" && find . \( -type f -o -type l \) -not -path './.git/*' | sed 's#^\./##' | LC_ALL=C sort) \
         > "$work/$name.files" || return 1
@@ -200,8 +207,7 @@ flock -w 300 8 || { log "a Drive sync held the tree lock for 5 minutes; exiting"
 # sync then wanted to delete the files itself and tripped its guard.
 prior_mass_delete=0
 if [ -f "$drive_state/mass-delete" ]; then
-    read -r prior_mass_delete < "$drive_state/mass-delete" || true
-    case "$prior_mass_delete" in ''|*[!0-9]*) prior_mass_delete=0 ;; esac
+    prior_mass_delete="$(int_or_zero "$(head -n1 "$drive_state/mass-delete" || true)")"
 fi
 mass_delete=0
 failed=0
@@ -219,10 +225,7 @@ reserve() {
     fi
     mass_delete=$((mass_delete + n))
     total=$((prior_mass_delete + mass_delete))
-    # Below the sync's guard of 20 nothing is recorded, as before: a sync deletes up to
-    # that many files in a run without help. A leftover marker from an earlier run counts
-    # toward the total, so its removals stay recorded too.
-    if [ "$total" -gt 20 ]; then
+    if [ "$total" -gt 0 ]; then
         printf '%s\n' "$total" > "$drive_state/mass-delete.tmp"
         mv "$drive_state/mass-delete.tmp" "$drive_state/mass-delete"
     fi
@@ -287,13 +290,10 @@ done < <(jq -r 'select(.pushed_at != null and .pushed_at != "")
                    (.name // ""), (.full_name // ""), (.pushed_at // "")]
                 | map(tostring) | join("\u001f")' "$repos")
 
-# The raise for anything above the sync's guard was already recorded by removed() as the
-# removals happened, so nothing is written here — a run killed part-way through still
-# leaves the marker consistent with the tree. This only reports what happened.
-if [ "$mass_delete" -gt 20 ]; then
-    log "recorded $mass_delete removal(s) for the next Drive sync"
-elif [ "$mass_delete" -gt 0 ]; then
-    log "removed $mass_delete file(s) from Projects"
+# The raise was already recorded by reserve() as removals happened, so a run killed
+# part-way through still leaves the marker consistent with the tree.
+if [ "$mass_delete" -gt 0 ]; then
+    log "recorded $mass_delete removal(s) from Projects for the next Drive sync"
 fi
 
 if [ "$failed" -ne 0 ]; then

@@ -107,6 +107,16 @@ cat > "$work/bin/notify-stub" <<'EOF'
 printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$NOTIFY_LOG"
 exit "${NOTIFY_RC:-0}"
 EOF
+if ! stat -c %Y "$work" >/dev/null 2>&1; then
+    cat > "$work/bin/stat" <<'EOF'
+#!/bin/bash
+if [ "${1:-}" = "-c" ] && [ "${2:-}" = "%Y" ]; then
+    /usr/bin/stat -f %m "$3"
+    exit $?
+fi
+exec /usr/bin/stat "$@"
+EOF
+fi
 chmod +x "$work/bin/"*
 
 # --- Test 1: homelab-health check_gotohp does not corrupt upload-status.json and detects Type=oneshot activating ---
@@ -267,5 +277,43 @@ grep -q $'^high\tSMART Temperature\t/dev/sda: 52 Celsius$' "$NOTIFY_LOG" \
     || fail "homelab-health did not retry pending SMART alert"
 [ "$(find "$work/health-state/smart-pending" -name '*.alert' | wc -l | tr -d ' ')" = 0 ] \
     || fail "homelab-health did not remove delivered pending SMART alert"
+
+# --- Test 8: per-backup gating and symlinked expected-drives resolution ---
+printf 'vaultwarden-dump\nrestic\nrouters\n' > "$work/health-dir/expected-backups"
+touch "$work/secrets/restic_password.cred" "$work/secrets/rclone.conf.cred"
+mkdir -p "$work/health-state/backups"
+touch "$work/health-state/backups/restic"
+mkdir -p "$work/dev/disk/by-label"
+touch "$work/dev/sdb1" "$work/dev/sdb"
+ln -s "../../sdb1" "$work/dev/disk/by-label/data"
+printf '%s\n' "$work/dev/disk/by-label/data" > "$work/health-dir/expected-drives"
+cat > "$work/bin/readlink" <<EOF
+#!/bin/bash
+echo "$work/dev/sdb1"
+EOF
+cat > "$work/bin/lsblk" <<'EOF'
+#!/bin/bash
+echo "sdb"
+EOF
+cat > "$work/bin/smartctl" <<EOF
+#!/bin/bash
+case "\$*" in
+    --scan) echo "/dev/sdb -d sat # /dev/sdb, ATA device" ;;
+    "-H /dev/sdb") echo "SMART overall-health self-assessment test result: PASSED" ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$work/bin/readlink" "$work/bin/lsblk" "$work/bin/smartctl"
+: > "$NOTIFY_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+[ ! -s "$NOTIFY_LOG" ] || fail "unconfigured routers/vaultwarden fired false alerts or by-label SMART failed: $(cat "$NOTIFY_LOG")"
+grep -q 'vaultwarden-dump: setup not done' "$work/health-state/status.txt" || fail "vaultwarden-dump was not skipped cleanly"
+grep -q 'routers: setup not done' "$work/health-state/status.txt" || fail "routers was not skipped cleanly"
+grep -q 'by-label/data: passed' "$work/health-state/status.txt" || fail "by-label drive did not resolve to /dev/sdb"
 
 echo "PASS: all monitoring and service helper checks passed"

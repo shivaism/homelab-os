@@ -14,9 +14,14 @@ trap 'rm -rf "$work"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-mkdir -p "$work/bin" "$work/runtime" "$work/creds" "$work/state" "$work/photos/2026/01"
+mkdir -p "$work/bin" "$work/runtime" "$work/creds" "$work/state" \
+    "$work/photos/2026/01" "$work/photos/.Trash-1000/files" "$work/photos/.Trash-1000/info"
 printf 'token\n' >"$work/creds/gotohp.config"
 for i in 1 2 3 4 5; do printf 'photo %d\n' "$i" >"$work/photos/2026/01/p$i.jpg"; done
+# Hidden trash directories and non-media files in Photos/ must be ignored by the walk.
+printf 'trashed\n' >"$work/photos/.Trash-1000/files/old.jpg"
+printf 'trashinfo\n' >"$work/photos/.Trash-1000/info/old.jpg.trashinfo"
+printf 'note\n' >"$work/photos/2026/01/notes.txt"
 : >"$work/notify.log"
 : >"$work/args.log"
 : >"$work/remote"
@@ -66,10 +71,10 @@ for i in "${!paths[@]}"; do
         printf 'time=2026-11-11T05:30:00+09:00 level=ERROR msg="upload error" path=%s error="stub failure"\n' "$pq" >&2
         failed=$(( failed + 1 ))
     elif grep -qxF "$p" "$STUB_REMOTE"; then
-        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s\n' "$pq" >&2
+        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s extra=1\n' "$pq" >&2
         skipped=$(( skipped + 1 ))
     else
-        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s\n' "$pq" >&2
+        printf 'time=2026-11-11T05:30:00+09:00 level=INFO msg="upload success" path=%s extra=1\n' "$pq" >&2
         succeeded=$(( succeeded + 1 ))
         printf '%s\n' "$p" >>"$STUB_REMOTE"
     fi
@@ -133,6 +138,16 @@ if ! env find . -maxdepth 0 -printf '' >/dev/null 2>&1; then
         exit 1
     fi
     printf '#!/bin/sh\nexec %s "$@"\n' "$gnu" >"$work/bin/find"
+fi
+if ! printf 'a\0' | shuf -z -n 1 >/dev/null 2>&1; then
+    cat >"$work/bin/shuf" <<'EOF'
+#!/usr/bin/env python3
+import random, sys
+n = int(sys.argv[sys.argv.index("-n") + 1])
+items = [x for x in sys.stdin.buffer.read().split(b"\0") if x]
+for x in random.sample(items, min(n, len(items))):
+    sys.stdout.buffer.write(x + b"\0")
+EOF
 fi
 
 # The stubs must be executable, or exec skips them and the real tools answer instead.
@@ -543,6 +558,8 @@ grep -q "(7 confirmed by the ledger)" "$work/out18" \
     || fail "the probe run did not reclassify the probes out of the confirmed count"
 grep -q "the account hash check answered" "$work/out18" \
     || fail "the skipped probe did not log that the hash check answered"
+grep -q "nothing new to upload" "$work/out18" \
+    || fail "a probe-only quiet week did not report nothing new to upload"
 grep -q '"files_total":3,"archive_total":10,"confirmed":7,"archive_removed":0,"uploaded":"0","skipped":"3","failed":"0"' "$status" \
     || fail "the probe run's final status is wrong"
 [ -e "$probe" ] || fail "the skipped probe did not mark the hash check as answering"

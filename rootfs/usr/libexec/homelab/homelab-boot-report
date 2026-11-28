@@ -5,7 +5,7 @@
 set -u
 
 # shellcheck source=/dev/null
-source "${HOMELAB_LIB:-/usr/libexec/homelab/lib.sh}"
+source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
 
 STATE="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}"
 NOTIFY="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"

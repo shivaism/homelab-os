@@ -11,15 +11,11 @@ import threading
 from pathlib import Path
 from typing import Callable, Iterable
 
-MEDIA_EXTS = (
+MEDIA_EXTS = frozenset({
     ".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".dng",
     ".mp4", ".mov", ".m4v", ".3gp", ".avi", ".wmv", ".mpg",
-)
-MEDIA_RE = re.compile(
-    r"\.(jpe?g|png|heic|heif|webp|gif|dng|mp4|mov|m4v|3gp|avi|wmv|mpg)\Z",
-    re.IGNORECASE,
-)
-VIDEO_RE = re.compile(r"\.(mp4|mov|m4v|3gp|avi|wmv|mpg)\Z", re.IGNORECASE)
+})
+VIDEO_EXTS = frozenset({".mp4", ".mov", ".m4v", ".3gp", ".avi", ".wmv", ".mpg"})
 DATE_TAGS = ("DateTimeOriginal", "CreateDate", "MediaCreateDate")
 FOLDER_RE = re.compile(r"^(199\d|20\d{2})/(0[1-9]|1[0-2])\Z")
 # WhatsApp: the date the file was saved or received, not taken.
@@ -29,7 +25,11 @@ WECHAT_RE = re.compile(r"^mmexport(\d{13})", re.IGNORECASE)
 
 
 def is_media(name: str) -> bool:
-    return bool(MEDIA_RE.search(name))
+    return os.path.splitext(name)[1].lower() in MEDIA_EXTS
+
+
+def is_video(name: str) -> bool:
+    return os.path.splitext(name)[1].lower() in VIDEO_EXTS
 
 
 def is_messenger(name: str) -> bool:

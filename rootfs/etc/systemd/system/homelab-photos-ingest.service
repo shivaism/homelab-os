@@ -22,12 +22,12 @@ TimeoutStartSec=2h
 # The review page's Ingest button starts this unit through homelab-photos-ingest.path. The
 # status is written first, then the request file is removed, so the page never sees neither.
 ExecStartPre=-/usr/libexec/homelab/photos-ingest-status running
-ExecStartPre=/usr/bin/rm -f /var/srv/data/Scratch/Photos/.ingest-request
+ExecStartPre=/usr/bin/rm -f /var/srv/data/Apps/photos/.ingest-request
 ExecStopPost=/usr/libexec/homelab/photos-ingest-status
 
-# Sandboxing. Only the archive and photo scratch area are writable; no network needed.
+# Sandboxing. Only the archive, photo state, and scratch area are writable; no network needed.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Photos /var/srv/data/Scratch/Photos
+ReadWritePaths=/var/srv/data/Photos /var/srv/data/Scratch/Photos /var/srv/data/Apps/photos
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

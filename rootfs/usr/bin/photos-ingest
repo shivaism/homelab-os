@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 # Ingests photos and videos uploaded from the phone.
 #
-# The archive is in $PHOTOS_ROOT (default /var/srv/data/Photos). The staging files are in
-# $PHOTOS_SCRATCH (default /var/srv/data/Scratch/Photos):
+# The archive is in $PHOTOS_ROOT (default /var/srv/data/Photos). Staging folders are in
+# $PHOTOS_SCRATCH (default /var/srv/data/Scratch/Photos), and pipeline state lives outside
+# Samba in $PHOTOS_STATE (default /var/srv/data/Apps/photos):
 #   Inbox/    new uploads (FolderSync writes here). Only top-level files are read.
-#   Outbox/   copies of newly added files, synced to the Pixels. Copies, not hard links, so
-#             the phone's account can't reach the archive through the outbox.
-#   manifest  one JSON object per archived file:
+#   Outbox/   copies of newly added files, synced to the Pixel XL via the [Outbox] share.
+#   manifest  one JSON object per archived file (in $PHOTOS_STATE):
 #               {"orig": <original sha256>, "sha": <archived sha256>, "rel": <path>}
 #             rel is relative to the archive, so it's the same wherever the manifest is.
-#   .review   one JSON object per reviewed file, written by photos-review when
-#             you save a date in the web page:
+#   .review   one JSON object per reviewed file (in $PHOTOS_STATE), written by photos-review:
 #               {"reviewed": <sha256 after review>, "orig": <original sha256>,
 #                "name": <file name>}
 # Both files are JSON-lines, so any file name round-trips safely.
 #
 # Usage: sudo photos-ingest [--dry-run]
+from __future__ import annotations
+
 import ctypes
 import datetime as dt
 import errno
@@ -161,13 +162,15 @@ def main() -> int:
 
     root = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
     scratch = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
+    state = Path(os.environ.get("PHOTOS_STATE", "/var/srv/data/Apps/photos"))
     inbox = scratch / "Inbox"
     outbox = scratch / "Outbox"
-    manifest = scratch / "manifest"
-    review = scratch / ".review"
+    manifest = state / "manifest"
+    review = state / ".review"
 
     scratch.mkdir(parents=True, exist_ok=True)
-    lock_fh = open(scratch / ".ingest.lock", "a")
+    state.mkdir(parents=True, exist_ok=True)
+    lock_fh = open(state / ".ingest.lock", "a")
     try:
         try:
             fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -216,6 +219,7 @@ def main() -> int:
         dupes = 0
         held = 0
         skipped = 0
+        errors = 0
 
         for f in files:
             name = f.name
@@ -317,6 +321,7 @@ def main() -> int:
                     mfh.flush()
             except OSError:
                 log(f"could not record in the manifest: {name}")
+                errors += 1
 
             # Update both maps so a second identical file in the same run is caught as a dupe.
             rels = copies.setdefault(orig, [])
@@ -333,6 +338,7 @@ def main() -> int:
             except OSError:
                 log(f"could not copy into outbox: {name}")
                 tmp.unlink(missing_ok=True)
+                errors += 1
 
             log(f"added: {name} -> {rel_dest}")
             added += 1
@@ -359,9 +365,9 @@ def main() -> int:
 
         log(
             f"done: added={added} duplicates_removed={dupes} "
-            f"held={held} skipped={skipped} waiting={recent}"
+            f"held={held} skipped={skipped} waiting={recent} errors={errors}"
         )
-        return 0
+        return 1 if errors else 0
     finally:
         lock_fh.close()
 

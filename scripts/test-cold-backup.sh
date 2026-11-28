@@ -87,6 +87,9 @@ echo "flock $*" >>"$MOUNT_LOG"
 EOF
 cat >"$work/bin/mountpoint" <<'EOF'
 #!/bin/bash
+if [ "${UNMOUNTED_DATA:-0}" = 1 ] && [ "${2:-}" = "$COLD_DATA_MOUNT" ]; then
+    exit 1
+fi
 exit 0
 EOF
 cat >"$work/bin/id" <<'EOF'
@@ -140,6 +143,7 @@ chmod +x "$work/bin"/*
 
 export COLD_LABEL="COLD-BACKUP"
 export COLD_MOUNT="$work/drive"
+export COLD_DATA_MOUNT="$work/data-root"
 export COLD_LOCK="$work/lock"
 export COLD_APPS="$work/apps"
 export COLD_DOCS="$work/docs"
@@ -470,5 +474,15 @@ else
     fail "a run without a dump failed"
 fi
 grep -q "no Vaultwarden dump found" "$work/out" || fail "a missing dump was not flagged"
+
+# --- unmounted /var/srv/data refuses before mounting or running rsync ---
+reset_drive
+make_sources
+if UNMOUNTED_DATA=1 run_backup; then
+    fail "cold-backup ran when /var/srv/data was not mounted"
+fi
+grep -q "data disk is not mounted" "$work/out" || fail "unmounted data disk was not reported"
+[ "$(grep -c '^rsync ' "$work/rsync.log" || true)" = 0 ] || fail "rsync ran when data disk was unmounted"
+[ "$(grep -c '^mount ' "$work/mount.log" || true)" = 0 ] || fail "USB drive was mounted when data disk was unmounted"
 
 echo "cold-backup: PASS"

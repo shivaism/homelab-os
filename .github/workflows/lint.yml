@@ -106,6 +106,9 @@ jobs:
       - name: Monitoring and service helper tests
         run: scripts/test-monitoring.sh
 
+      - name: Upgrade and credential sync tests
+        run: scripts/test-upgrade.sh
+
       - name: Validate Caddyfile
         # Uses the already-published Caddy image (~5s) instead of rebuilding Caddy from Go source.
         run: |

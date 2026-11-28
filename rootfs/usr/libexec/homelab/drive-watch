@@ -9,6 +9,9 @@
 # during a sync waits for the next edit, or for the hourly backstop timer.
 set -euo pipefail
 
+# shellcheck source=/dev/null
+source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
+
 docs=/var/srv/data/Documents
 # Seconds with no change before a burst counts as finished. DRIVE_WATCH_QUIET is for tests.
 quiet="${DRIVE_WATCH_QUIET:-5}"
@@ -16,20 +19,12 @@ quiet="${DRIVE_WATCH_QUIET:-5}"
 # state is probed while events arrive.
 tick=1
 
-# sync_running: succeeds while the Drive sync unit is starting, running or stopping.
-sync_running() {
-    case "$(systemctl show -p ActiveState --value homelab-drive-sync.service)" in
-        active|activating|deactivating|reloading) return 0 ;;
-    esac
-    return 1
-}
-
 inotifywait -m -r -q \
     -e close_write,create,delete,moved_to,moved_from \
     --exclude "^${docs}/Projects(/|\$)" "$docs" |
 while read -r _; do
     overlaps=0
-    if sync_running; then
+    if unit_busy homelab-drive-sync.service; then
         overlaps=1
     fi
     # Wait until the quiet period passes with no change, reading the events that arrive
@@ -51,7 +46,7 @@ while read -r _; do
             now_s="${EPOCHSECONDS:-$(date +%s)}"
             if [ "$now_s" -ne "$probe_s" ] && [ "$overlaps" = 0 ]; then
                 probe_s="$now_s"
-                if sync_running; then
+                if unit_busy homelab-drive-sync.service; then
                     overlaps=1
                 fi
             fi

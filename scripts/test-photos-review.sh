@@ -24,10 +24,10 @@ trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-mkdir -p "$work/Scratch/Inbox" "$work/Scratch/Outbox"
+mkdir -p "$work/Scratch/Inbox" "$work/Scratch/Outbox" "$work/State"
 echo "not a photo" > "$work/Scratch/Inbox/held.jpg"
 echo "not a photo" > "$work/Scratch/Outbox/copy.jpg"
-PHOTOS_SCRATCH="$work/Scratch" PHOTOS_REVIEW_STATIC="$static" \
+PHOTOS_SCRATCH="$work/Scratch" PHOTOS_STATE="$work/State" PHOTOS_REVIEW_STATIC="$static" \
     PHOTOS_REVIEW_CACHE="$work/cache" PHOTOS_REVIEW_PORT="$port" PHOTOS_REVIEW_HOSTS="$host" \
     python3 "$repo/rootfs/usr/libexec/homelab/photos-review" 2> "$work/log" &
 pid=$!
@@ -69,30 +69,33 @@ status="$(post /api/ingest text/plain)"
 [ "$status" = 415 ] || fail "a non-JSON ingest request was accepted ($status)"
 status="$(post /api/ingest application/json)"
 [ "$status" = 202 ] || fail "the ingest was not requested ($status)"
-[ -f "$work/Scratch/.ingest-request" ] || fail "the request file was not written"
+[ -f "$work/State/.ingest-request" ] || fail "the request file was not written in PHOTOS_STATE"
+[ ! -e "$work/Scratch/.ingest-request" ] || fail "request file leaked into Samba Scratch"
 status="$(post /api/ingest application/json)"
 [ "$status" = 409 ] || fail "a second request while one is queued was accepted ($status)"
 
 # The ingest unit's status script, run as systemd would run it. Its state shows on the page.
 status_script="$repo/rootfs/usr/libexec/homelab/photos-ingest-status"
-PHOTOS_SCRATCH="$work/Scratch" sh "$status_script" running
+PHOTOS_STATE="$work/State" sh "$status_script" running
 get /api/ingest > /dev/null
 grep -q '"state": "running"' "$work/body" || fail "a running ingest was not shown"
-PHOTOS_SCRATCH="$work/Scratch" SERVICE_RESULT=success sh "$status_script"
+PHOTOS_STATE="$work/State" SERVICE_RESULT=success sh "$status_script"
 get /api/ingest > /dev/null
 grep -q '"ok": true' "$work/body" || fail "a successful ingest was not shown as OK"
-PHOTOS_SCRATCH="$work/Scratch" SERVICE_RESULT=exit-code sh "$status_script"
+PHOTOS_STATE="$work/State" SERVICE_RESULT=exit-code sh "$status_script"
 get /api/ingest > /dev/null
 grep -q '"ok": false' "$work/body" || fail "a failed ingest was not shown as failed"
 
-# The ingest unit's run wrapper keeps the run's output in the log, and exits with its status.
+# The ingest unit's run wrapper tees the run's output to both stdout/journal and .ingest-log,
+# and exits with the run's status.
 printf '#!/bin/sh\necho ingest-ran\necho ingest-warning >&2\nexit 3\n' > "$work/fake-ingest"
 chmod +x "$work/fake-ingest"
 rc=0
-PHOTOS_SCRATCH="$work/Scratch" PHOTOS_INGEST="$work/fake-ingest" \
-    sh "$repo/rootfs/usr/libexec/homelab/photos-ingest-run" || rc=$?
+PHOTOS_STATE="$work/State" PHOTOS_INGEST="$work/fake-ingest" \
+    bash "$repo/rootfs/usr/libexec/homelab/photos-ingest-run" > "$work/journal-out" 2>&1 || rc=$?
 [ "$rc" = 3 ] || fail "the wrapper exited $rc, not the run's status 3"
-grep -q "ingest-ran" "$work/Scratch/.ingest-log" || fail "the run's output is missing from the log"
-grep -q "ingest-warning" "$work/Scratch/.ingest-log" || fail "the run's error output is missing from the log"
+grep -q "ingest-ran" "$work/State/.ingest-log" || fail "the run's output is missing from .ingest-log"
+grep -q "ingest-warning" "$work/State/.ingest-log" || fail "the run's error output is missing from .ingest-log"
+grep -q "ingest-ran" "$work/journal-out" || fail "the run's output did not reach stdout/journal"
 
 echo "photos-review serving: PASS"

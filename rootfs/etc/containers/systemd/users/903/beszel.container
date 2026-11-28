@@ -4,6 +4,7 @@
 # network-online.target, so there is no network ordering here.
 StartLimitIntervalSec=0
 Description=Beszel monitoring hub
+ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
 # Tracks latest, and Podman's daily auto-update pulls new builds, as with Vaultwarden. The

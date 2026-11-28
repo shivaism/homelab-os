@@ -9,13 +9,8 @@
 # copy is the tiebreaker. See the README, "Homelab state".
 set -euo pipefail
 
-sys=/var/lib/systemd/credential.secret
-sec=/var/lib/homelab/secrets/credential.secret
-
-# A usable key file: a non-empty regular file (not a symlink) with exactly one link, as
-# systemd-creds requires. nlink > 1 means a leftover hard link, and a symlink a
-# leftover of the earlier symlink-based setup; either (or a 0-byte interrupted write) gets replaced.
-plain() { [[ -f $1 && ! -L $1 && -s $1 ]] && [[ $(stat -c '%h' "$1") -eq 1 ]]; }
+sys="${CREDS_SYS_KEY:-/var/lib/systemd/credential.secret}"
+sec="${CREDS_BACKUP_KEY:-/var/lib/homelab/secrets/credential.secret}"
 
 copy_secret() {
     install -Z -m 400 "$1" "$2.tmp" 2>/dev/null || install -m 400 "$1" "$2.tmp"
@@ -24,17 +19,24 @@ copy_secret() {
 }
 
 for p in "$sys" "$sec"; do
-    if [[ -e $p || -L $p ]] && ! plain "$p"; then
+    if [[ -L $p ]]; then
+        rm -f "$p"
+    elif [[ -f $p && ! -s $p ]]; then
+        rm -f "$p"
+    elif [[ -f $p ]] && [[ $(stat -c '%h' "$p") -gt 1 ]]; then
+        # Break hard links in place so a single-sided hardlinked key is never deleted.
+        copy_secret "$p" "$p"
+    elif [[ -e $p && ! -f $p ]]; then
         rm -f "$p"
     fi
 done
 if [[ -e $sys ]]; then chmod 400 "$sys"; fi
 if [[ -e $sec ]]; then chmod 400 "$sec"; fi
 
-install -d -m 0700 /var/lib/homelab/secrets
+install -d -m 0700 "$(dirname "$sec")"
 # /var/lib/systemd holds world-readable files like catalog/database; keep it 0755
 # while credential.secret itself stays 0400.
-install -d -m 0755 /var/lib/systemd
+install -d -m 0755 "$(dirname "$sys")"
 
 if [[ -e $sys && ! -e $sec ]]; then
     copy_secret "$sys" "$sec"

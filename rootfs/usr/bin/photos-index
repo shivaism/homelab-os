@@ -3,8 +3,11 @@
 # that is already filed. Files already in the manifest are skipped, so the script can run again.
 # It also lists exact duplicates inside the archive, such as one photo in two folders.
 #
-# Run it once, before the first hourly ingest, and again after a large import. It reads the whole
-# archive, so it can take hours. Usage: photos-index [--dry-run]
+# Run it once, before the first hourly ingest, and again after a large import. Pass --verify
+# to re-hash files already in the manifest (for example, after in-place edits over Samba).
+# Usage: photos-index [--dry-run] [--verify]
+from __future__ import annotations
+
 import fcntl
 import json
 import os
@@ -22,32 +25,46 @@ if os.geteuid() == 0:
                           os.path.realpath(__file__), *sys.argv[1:]])
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "homelab"))
-from photos_common import MEDIA_EXTS, atomic_write_text, sha256  # noqa: E402
+from photos_common import atomic_write_text, is_media, sha256  # noqa: E402
 
 os.umask(0o002)
 
 ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
-SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
-MANIFEST = SCRATCH / "manifest"
-LOCK = SCRATCH / ".ingest.lock"
+STATE = Path(os.environ.get("PHOTOS_STATE", "/var/srv/data/Apps/photos"))
+MANIFEST = STATE / "manifest"
+LOCK = STATE / ".ingest.lock"
 
 
 def main() -> int:
     dry_run = False
+    verify = False
     for arg in sys.argv[1:]:
         if arg == "--dry-run":
             dry_run = True
+        elif arg == "--verify":
+            verify = True
         else:
-            sys.stderr.write("usage: photos-index [--dry-run]\n")
+            sys.stderr.write("usage: photos-index [--dry-run] [--verify]\n")
             return 2
     if not ROOT.is_dir():
         sys.stderr.write(f"archive not found: {ROOT}\n")
         return 1
-    SCRATCH.mkdir(parents=True, exist_ok=True)
+    STATE.mkdir(parents=True, exist_ok=True)
 
-    # Hash the archive without holding .ingest.lock so photos-review saves and hourly
-    # ingests aren't blocked for hours. The lock is taken briefly below for the
-    # read-merge-write of the manifest.
+    # Skip re-hashing files already recorded in the manifest unless --verify was requested.
+    known_sha: dict[str, str] = {}
+    if not verify and MANIFEST.exists():
+        for line in MANIFEST.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(entry, dict) and isinstance(entry.get("rel"), str)
+                    and isinstance(entry.get("sha"), str) and entry["sha"]):
+                known_sha[entry["rel"]] = entry["sha"]
+
+    # Hash unindexed (or --verify) files without holding .ingest.lock so photos-review saves
+    # and hourly ingests aren't blocked for hours.
     by_hash = defaultdict(list)
     scanned: dict[str, str] = {}
     present: set[str] = set()
@@ -59,13 +76,16 @@ def main() -> int:
             continue
         rel = str(rel_path)
         present.add(rel)
-        if path.suffix.lower() not in MEDIA_EXTS:
+        if not is_media(path.name):
             continue
-        try:
-            digest = sha256(path)
-        except OSError as exc:
-            print(f"skipped unreadable file: {rel}: {exc}", file=sys.stderr)
-            continue
+        if rel in known_sha:
+            digest = known_sha[rel]
+        else:
+            try:
+                digest = sha256(path)
+            except OSError as exc:
+                print(f"skipped unreadable file: {rel}: {exc}", file=sys.stderr)
+                continue
         by_hash[digest].append(rel)
         scanned[rel] = digest
 

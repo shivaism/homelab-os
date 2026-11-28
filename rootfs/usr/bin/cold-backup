@@ -38,6 +38,7 @@ set -euo pipefail
 
 label="${COLD_LABEL:-COLD-BACKUP}"
 mnt="${COLD_MOUNT:-/mnt/cold-backup}"
+data_mount="${COLD_DATA_MOUNT:-/var/srv/data}"
 lock="${COLD_LOCK:-/run/cold-backup.lock}"
 apps="${COLD_APPS:-/var/srv/data/Apps}"
 docs="${COLD_DOCS:-/var/srv/data/Documents}"
@@ -468,6 +469,8 @@ main() {
 
     scratch="$(mktemp -d)"
     trap 'rm -rf "$scratch"' EXIT
+
+    mountpoint -q "$data_mount" || die "the data disk is not mounted at $data_mount"
 
     find_and_mount
     check_layout

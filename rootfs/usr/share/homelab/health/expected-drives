@@ -6,4 +6,4 @@
 # Check the device names on the server (see the README, Drive health) and
 # change them here if they differ.
 /dev/nvme0
-/dev/sda
+/dev/disk/by-label/data

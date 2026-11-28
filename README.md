@@ -52,7 +52,7 @@ The image is **public**, so it contains no secrets, passwords, private keys, or 
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`) |
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
-| `rootfs/etc/samba/smb.conf` | SMB3 shares (`Documents`, `Photos`, `Scratch`) |
+| `rootfs/etc/samba/smb.conf` | SMB3 shares (`Documents`, `Photos`, `Scratch`, `Outbox`) |
 | `rootfs/usr/libexec/homelab/` | Unit scripts: `lib.sh`, `agent-status`, `agent-journal`, `backup-succeeded`, `drive-*`, `restic-backup`, `vaultwarden-*`, `router-backup`, `github-export`, `photos-*`, `gotohp-*`, `homelab-*`, `caddy-prepare`, `creds-key-sync`, `subuids-sync`, `smart-*` |
 | `rootfs/usr/bin/` | Interactive CLIs: `cold-backup`, `photos-ingest`, `photos-index` |
 | `rootfs/usr/lib/homelab/photos_common.py` | Shared photo rules, EXIF batching, and JSONL helpers |
@@ -129,16 +129,15 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
 
 ```text
 /var/srv/data/
-├── Apps/<name>/            # live container state (NEVER share over Samba)
-│   └── dumps/              # consistent nightly DB dumps (e.g. Vaultwarden)
+├── Apps/<name>/            # live container and pipeline state (NEVER share over Samba)
+│   ├── dumps/              # consistent nightly DB dumps (e.g. Vaultwarden)
+│   └── photos/             # manifest, .review, and .ingest-* state files
 ├── Documents/              # two-way Google Drive sync (Main Account), backed up by restic
 │   └── Projects/           # one-way GitHub checkouts (excluded from local watcher)
 ├── Photos/YYYY/MM/         # permanent photo archive, sorted by capture date
 └── Scratch/Photos/         # staging area shared over Samba
     ├── Inbox/              # phone uploads awaiting dating/ingest
-    ├── Outbox/             # copies for Pixel XL backup
-    ├── manifest            # JSONL: original + archived SHA-256 per file
-    └── .review             # JSONL: files dated in photos-review
+    └── Outbox/             # copies for Pixel XL backup ([Outbox] share)
 ```
 
 ### Homelab state
@@ -158,20 +157,21 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
 
 ### Network shares
 
-`rootfs/etc/samba/smb.conf` shares `Documents`, `Photos`, and `Scratch` (all RW, never `Apps/`) over **SMB3** (`server min protocol = SMB3_00`, `server smb encrypt = desired`, `server signing = mandatory`). Only the home LAN and VPN can reach TCP 445 via router firewall rules.
+`rootfs/etc/samba/smb.conf` shares `Documents`, `Photos`, `Scratch`, and `Outbox` (all RW, never `Apps/`) over **SMB3** (`server min protocol = SMB3_00`, `server smb encrypt = desired`, `server signing = mandatory`). Only the home LAN and VPN can reach TCP 445 via router firewall rules.
 
 <details>
 <summary>One-time setup: Samba & client connection</summary>
 
-1. Set Samba passwords (use alphanumeric-only for `foldersync` to avoid FolderSync/macOS mangling; store in Vaultwarden once set up):
+1. Set Samba passwords (use alphanumeric-only for `foldersync` and `pixel` to avoid FolderSync/macOS mangling; store in Vaultwarden once set up):
    ```bash
    sudo smbpasswd -a shiva
    sudo smbpasswd -a foldersync
+   sudo smbpasswd -a pixel
    sudo systemctl enable --now smb.service
    ```
 2. Verify router firewall allows `lan → homelab` and explicit `vpn → homelab` rules (HTTPS, DNS, TCP 445).
 3. **macOS Finder:** `Go → Connect to Server` → `smb://homelab/Documents` (also `Photos`, `Scratch`) as `shiva`.
-4. **Phone (FolderSync, mobile SMB sync app):** SMB server `homelab`, share `Scratch`, user `foldersync`. Upload profile → `Photos/Inbox` (flat, delete after upload). Pixel XL outbox profile → `Photos/Outbox`.
+4. **Phones (FolderSync, mobile SMB sync app):** Primary phone upload profile → SMB server `homelab`, share `Scratch`, user `foldersync`, path `Photos/Inbox` (flat, delete after upload). Pixel XL outbox profile → share `Outbox`, user `pixel`, root `/` (isolated from `Inbox` and `Apps/photos`).
 
 </details>
 
@@ -182,7 +182,7 @@ Two-way sync between `/var/srv/data/Documents/` and the Main Account's Google Dr
 - `homelab-drive-changes.timer` polls Drive's Changes API once a minute (read-only, 50-minute cached token) and triggers `homelab-drive-sync.path` only when Drive changed. `drive-changes start` / `commit` bracket each sync so edits made mid-run aren't missed.
 - `homelab-drive-sync.timer` runs hourly as a backstop (`--fast-list`, ~13s).
 - `homelab-drive-watch.service` watches `Documents/` (skipping `Documents/Projects/`) and triggers a sync after edits settle; events overlapping a running sync are ignored.
-- **Safety & recovery:** `--max-delete 20` aborts mass deletions and writes a sticky marker at `/var/lib/drive-sync/max-delete-abort` that holds syncs until you run the manual `drive-sync resync` command below (a successful resync clears the marker automatically). Any other mid-run wedge self-recovers with an automatic resync; stale `.lck` files whose PID is no longer `rclone` are cleared automatically. Shares `.tree.lock` with `github-export` and `cold-backup`.
+- **Safety & recovery:** `--max-delete 20` aborts mass deletions and writes a sticky marker at `/var/lib/drive-sync/max-delete-abort` that holds syncs until you run the manual `drive-sync resync` command below (a successful resync clears the marker automatically). Interrupted runs self-recover via `--recover --resilient` without running a destructive `--resync`; stale `.lck` files whose PID is no longer `rclone` are cleared automatically. Shares `.tree.lock` with `github-export` and `cold-backup`.
 - Google Docs/Sheets/Slides export to `docx`/`xlsx`/`pptx`; symlinks store as `.rclonelink`; conflicts keep both `.conflict1` and `.conflict2`.
 
 <details>
@@ -338,7 +338,7 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
    - If restoring `Documents/` on a fresh NVMe (no prior `/var/lib/drive-sync/` state), run the manual `drive-sync resync` command from *Drive sync* before enabling the sync timers.
 4. **Restore `Photos/` and recreate host-only state outside `/var/lib/homelab/`:**
    - Restore `Photos/` from the cold-backup SSD (preferred) or Google Takeout (Main/Mirror Accounts). Gmail/Contacts recover from the Mirror Account.
-   - Recreate host state not stored in `/var/lib/homelab/`: `passwd` (for `shiva`), `smbpasswd` (`shiva` and `foldersync`) + enable `smb.service`, and `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*).
+   - Recreate host state not stored in `/var/lib/homelab/`: `passwd` (for `shiva`), `smbpasswd` (`shiva`, `foldersync`, and `pixel`) + enable `smb.service`, and `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*).
 
 **Opening Vaultwarden without the server:** Copy `Apps/vaultwarden/dumps/db.sqlite3` and `attachments/` into `./data` on any machine with Docker and run `docker run -d -p 8080:80 -v "$PWD/data:/data" vaultwarden/server:latest` — fastest way to retrieve `credential.secret`. Test a scratch restore every few months.
 
@@ -386,7 +386,7 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 
 1. **Upload:** Run FolderSync on the phone (flat into `Scratch/Photos/Inbox`, delete after upload).
 2. **Date undated/messenger files:** Open `https://photos.shiva.co` (LAN/VPN). Lists files needing dates (WhatsApp/WeChat or missing EXIF dates), supports batch dating, optional Leaflet/OSM GPS pinning, and triggers `photos-ingest` via `homelab-photos-ingest.path`.
-3. **Ingest:** `homelab-photos-ingest.timer` runs hourly (or manually: `sudo photos-ingest [--dry-run]`). Index an existing archive first with `sudo photos-index [--dry-run]`.
+3. **Ingest:** `homelab-photos-ingest.timer` runs hourly (or manually: `sudo photos-ingest [--dry-run]`). Index an existing archive first with `sudo photos-index [--dry-run] [--verify]`.
 4. **Pixel XL backup:** Pull `Outbox` via FolderSync, wait until Google Photos shows the batch backed up in the Main Account (compare counts), then run **Free Up Space** (FolderSync clears `Outbox` on its next run). Keep the Pixel XL on a restricted network.
 
 **Key behavior & isolation:**
@@ -400,7 +400,7 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 
 Uploads `/var/srv/data/Photos/` weekly to the Mirror Account using [gotohp-cli](https://github.com/xob0t/gotohp) as the `gotohp` user (read-only archive access, encrypted config decrypted into RAM per run).
 
-- **Updates:** Image ships `/usr/bin/gotohp-cli`; `homelab-gotohp-update.timer` (Tuesday 05:00) installs newer releases into `/var/lib/gotohp/bin/` (verified by `SHA256SUMS.txt` only — upstream is unsigned).
+- **Updates:** Image ships `/usr/bin/gotohp-cli`; `homelab-gotohp-update.timer` (Tuesday 05:00) installs newer releases into `/var/lib/gotohp/bin/` (verified by `SHA256SUMS.txt` only — upstream is unsigned). Both image builds and the updater require a release and its assets to be at least 7 days old (`GOTOHP_MIN_AGE_DAYS=7`) before adopting them, holding on the current binary while newer releases cool down and rolling back if the installed release is yanked.
 - **Ledger & probes:** `homelab-gotohp-upload.timer` (Tuesday 05:30) keeps a stat ledger (`/var/lib/gotohp/state/upload-ledger`) of confirmed files so quiet weeks take minutes. Each incremental run re-offers 24 ledgered files as a low-rate hash-check probe (recorded in `last-probe-skip`).
 - **Run cap:** Because Google throttles sustained feeds after ~30 minutes (480 req/min quota), every run stops feeding cleanly after 25 minutes (`GOTOHP_UPLOAD_RUN_CAP_MINUTES`, `0` disables) and drains large backlogs across runs.
 - **Manual full walk:** Remove `/var/lib/gotohp/state/last-full-walk` (and set `GOTOHP_UPLOAD_RUN_CAP_MINUTES=0` in a drop-in to walk everything in one run).
@@ -434,9 +434,8 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 | Site | Upstream | Notes |
 |---|---|---|
 | `vault.shiva.co` | `127.0.0.1:8000` | Vaultwarden |
-| `home.shiva.co` | `127.0.0.1:3001` | Homepage (not yet deployed — see [Known gaps](#known-gaps)) |
 | `photos.shiva.co` | `127.0.0.1:8765` | `photos-review` |
-| `wifi.shiva.co` | `AP_ADDRESS:80` | Access point admin |
+| `wifi.shiva.co` | `http://AP_ADDRESS` | Access point admin |
 | `router.shiva.co` | `https://ROUTER_ADDRESS` | Router admin |
 | `dashboard.shiva.co` | `127.0.0.1:8090` | Beszel hub |
 
@@ -628,7 +627,7 @@ Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-suc
 ### Drive health
 
 - **Scheduled SMART tests (`rootfs/etc/smartd.conf`):** Runs daily 04:00 tests (short Mon–Sat, long Sun), warns on 4°C temperature jumps or 50°C/60°C thresholds (`-W 4,50,60`), and queues alerts via `smart-notify` for `homelab-smart-alert.path` (`smart-alert-send`, keeping `smartd` inside its `fsdaemon_t` SELinux sandbox).
-- **Presence checks:** `homelab-health` verifies every drive in `/usr/share/homelab/health/expected-drives` (`/dev/nvme0`, `/dev/sda`) is present and passing.
+- **Presence checks:** `homelab-health` verifies every drive in `/usr/share/homelab/health/expected-drives` (`/dev/nvme0`, `/dev/disk/by-label/data`) is present and passing.
 - **New-drive burn-in:** Before storing data on a new drive, start an asynchronous long test (`sudo smartctl -t long /dev/sda`), verify completion with `sudo smartctl -l selftest /dev/sda`, and inspect `sudo smartctl -x /dev/nvme0` / `/dev/sda`.
 
 ### Scheduled tasks
@@ -753,4 +752,3 @@ curl -sI https://vault.shiva.co | head -n 1             # trusted TLS from LAN/V
 ## Known gaps
 
 - **Scheduled CI workflows auto-disable after 60 days without commits:** Re-enable from the Actions tab or push a commit.
-- **Homepage quadlet not defined yet:** Caddy, Vaultwarden, and Beszel are defined; Homepage still needs its quadlet and backup dump step.

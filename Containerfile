@@ -14,7 +14,7 @@ FROM quay.io/fedora/fedora-bootc:latest
 #         vips-tools and vips-heif (photo and HEIC thumbnails),
 #         ffmpegthumbnailer (video thumbnails, for codecs Fedora's ffmpeg can decode)
 # Storage: e2fsprogs, smartmontools, nvme-cli, exfatprogs (mkfs.exfat for cold-backup drives)
-# Sharing: samba, samba-client
+# Sharing: samba
 # Remote access: openssh-server
 # Shell: fish, ncurses (tic for Ghostty terminfo)
 # Hardware: pciutils, usbutils
@@ -40,7 +40,6 @@ RUN dnf install -y \
         nvme-cli \
         exfatprogs \
         samba \
-        samba-client \
         rsync \
         inotify-tools \
         openssh-server \
@@ -90,9 +89,11 @@ RUN set -eux; \
 # edits under rootfs/ do not bust this download layer. The weekly job installs newer
 # releases into /var/lib/gotohp/bin, which the upload job prefers; this copy is the fallback.
 COPY rootfs/usr/libexec/homelab/gotohp-update /usr/libexec/homelab/gotohp-update
-RUN mkdir -p /usr/share/homelab \
+RUN --mount=type=secret,id=github_token \
+    mkdir -p /usr/share/homelab \
     && GOTOHP_BIN_DIR=/usr/bin \
         GOTOHP_VERSION_FILE=/usr/share/homelab/gotohp-version \
+        GOTOHP_TOKEN_FILE=/run/secrets/github_token \
         GOTOHP_NOTIFY=0 \
         /usr/libexec/homelab/gotohp-update \
     && gotohp-cli help >/dev/null

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that drive-sync clears rclone's lock file only when the PID that took it is gone (a
-# live lock is left alone), and that a failed run recovers a wedged bisync with a resync —
-# except a --max-delete safety abort, which stays wedged behind a marker until an explicit
+# live lock is left alone), passes --recover --resilient on plain syncs without running a
+# destructive --resync on failure, and holds syncs behind max-delete-abort until an explicit
 # resync clears it. rclone is stubbed, so nothing is synced.
 set -euo pipefail
 
@@ -97,14 +97,6 @@ seed_listings() {
     printf 'listing\n' > "$work/cache/var_srv_data_Documents..personal_.path2.lst"
 }
 
-# A workdir as a killed run leaves it: no prior listing, but the rotated remains of one.
-seed_wedge() {
-    rm -f "$work/cache"/*
-    printf 'old\n' > "$work/cache/var_srv_data_Documents..personal_.path1.lst-old"
-    printf 'old\n' > "$work/cache/var_srv_data_Documents..personal_.path2.lst-old"
-    printf 'new\n' > "$work/cache/var_srv_data_Documents..personal_.path1.lst-new"
-}
-
 run_sync() {
     env WORK="$work" PATH="$work/bin:$PATH" \
         CREDENTIALS_DIRECTORY="$work/creds" STATE_DIRECTORY="$work/state" \
@@ -163,88 +155,61 @@ if [ -r "/proc/$$/comm" ]; then
     [ -e "$lock" ] || fail "a lock held by a live rclone process was removed"
 fi
 
-# 3. A healthy sync: one call, no recovery, and a leftover max-delete marker is cleared.
+# 3. A plain sync while max-delete-abort exists refuses immediately without calling rclone.
 rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*
 seed_listings
 printf 'max-delete\n' > "$work/state/max-delete-abort"
-run_sync
-[ "$(ncalls)" -eq 1 ] || fail "a healthy sync made $(ncalls) rclone calls"
-[ ! -e "$work/state/max-delete-abort" ] || fail "a healthy sync kept the max-delete marker"
+run_sync_expect_fail
+[ ! -e "$work/rclone.calls" ] || fail "a sync blocked by max-delete-abort still invoked rclone"
 
-# 4. A listing failure wedges bisync, and the same run recovers it with a resync. The
-#    recovered run is a successful run, so it consumes github-export's mass-delete raise.
+# 4. A mid-run failure never runs an automatic --resync (which would overwrite Drive edits
+#    and resurrect deletions), and preserves mass-delete for the next plain --recover run.
 rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*
 seed_listings
 printf '5\n' > "$work/state/mass-delete"
 echo listing > "$work/fail-mode"
+run_sync_expect_fail
+[ "$(ncalls)" -eq 1 ] || fail "a failed sync made $(ncalls) rclone calls instead of 1"
+grep -q -- '--recover --resilient' "$work/rclone.calls" || fail "plain sync did not pass --recover --resilient"
+grep -q -- '--max-delete 25' "$work/rclone.calls" || fail "plain sync did not apply mass-delete raise"
+if grep -q -- '--resync' "$work/rclone.calls"; then
+    fail "a failed sync ran a destructive automatic --resync"
+fi
+[ -e "$work/state/mass-delete" ] || fail "a failed sync consumed the mass-delete raise"
+rm -f "$work/fail-mode" "$work/rclone.calls"
 run_sync
-[ "$(ncalls)" -eq 2 ] || fail "the recovery made $(ncalls) rclone calls"
-sed -n '2p' "$work/rclone.calls" | grep -q -- --resync || fail "the second call was not a resync"
-grep -q "recovering it with a resync" "$work/log" || fail "the recovery was not logged"
-[ ! -e "$work/state/mass-delete" ] || fail "the recovered run did not consume the mass-delete raise"
+[ "$(ncalls)" -eq 1 ] || fail "the next sync made $(ncalls) rclone calls"
+[ ! -e "$work/state/mass-delete" ] || fail "the successful sync did not consume mass-delete"
 
-# 5. A --max-delete safety abort stays wedged, and the marker makes later runs stay out of
-#    it too: the deletions are what the guard is holding back, so no automatic resync.
+# 5. A --max-delete safety abort writes max-delete-abort, and later plain syncs refuse
+#    before calling rclone until an explicit resync clears it.
 rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*
 seed_listings
 echo max-delete > "$work/fail-mode"
 run_sync_expect_fail
 [ "$(ncalls)" -eq 1 ] || fail "a max-delete abort made $(ncalls) rclone calls"
 [ -e "$work/state/max-delete-abort" ] || fail "the max-delete abort left no marker"
-rm -f "$work/rclone.calls"
-echo no-prior > "$work/fail-mode"
+rm -f "$work/rclone.calls" "$work/fail-mode"
 run_sync_expect_fail
-[ "$(ncalls)" -eq 1 ] || fail "the run after a max-delete abort made $(ncalls) rclone calls"
+[ ! -e "$work/rclone.calls" ] || fail "the run after a max-delete abort called rclone"
 
-# 6. The same wedge without the marker — the run after a hard kill — recovers itself.
-rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*
-seed_wedge
-echo no-prior > "$work/fail-mode"
-run_sync
-[ "$(ncalls)" -eq 2 ] || fail "the run after a kill made $(ncalls) rclone calls"
-sed -n '2p' "$work/rclone.calls" | grep -q -- --resync || fail "the run after a kill did not resync"
-
-# 7. A failure before listing leaves the prior listings alone: no wedge, no recovery.
-rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*
-seed_listings
-echo pre-listing > "$work/fail-mode"
-run_sync_expect_fail
-[ "$(ncalls)" -eq 1 ] || fail "a pre-listing failure made $(ncalls) rclone calls"
-[ -e "$work/cache/var_srv_data_Documents..personal_.path1.lst" ] || fail "a pre-listing failure removed the prior listing"
-[ ! -e "$work/state/max-delete-abort" ] || fail "a pre-listing failure wrote the max-delete marker"
-
-# 8. A fresh workdir has no prior state: the first run must be an explicit resync, so no
-#    recovery happens on its failure.
-rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*
-echo no-prior > "$work/fail-mode"
-run_sync_expect_fail
-[ "$(ncalls)" -eq 1 ] || fail "a fresh workdir's failed run made $(ncalls) rclone calls"
-
-# 9. An explicit resync clears the marker from a max-delete wedge, and a failed one does not
+# 6. An explicit resync clears the marker from a max-delete wedge, and a failed one does not
 #    nest a recovery inside itself.
-rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/*
-printf 'max-delete\n' > "$work/state/max-delete-abort"
+rm -f "$work/rclone.calls"
 run_sync resync
 [ "$(ncalls)" -eq 1 ] || fail "an explicit resync made $(ncalls) rclone calls"
+grep -q -- '--resync' "$work/rclone.calls" || fail "explicit resync did not pass --resync"
 [ ! -e "$work/state/max-delete-abort" ] || fail "a successful explicit resync kept the marker"
 rm -f "$work/rclone.calls"
 touch "$work/resync-fails"
 run_sync_expect_fail resync
 [ "$(ncalls)" -eq 1 ] || fail "a failed explicit resync made $(ncalls) rclone calls"
 
-# 10. A recovery resync that itself trips the guard leaves the marker: the wedge stays
-#     for a human, and the next run does not try the resync again.
-rm -f "$work/rclone.calls" "$work/cache"/* "$work/state"/* "$work/resync-fails"
-seed_listings
-echo listing > "$work/fail-mode"
+# 7. An explicit resync that itself trips --max-delete writes max-delete-abort.
+rm -f "$work/rclone.calls" "$work/resync-fails"
 touch "$work/resync-max-delete"
-run_sync_expect_fail
-[ "$(ncalls)" -eq 2 ] || fail "the recovery attempt made $(ncalls) rclone calls"
-[ -e "$work/state/max-delete-abort" ] || fail "the aborted recovery left no marker"
-rm -f "$work/rclone.calls"
-echo no-prior > "$work/fail-mode"
-rm -f "$work/resync-max-delete"
-run_sync_expect_fail
-[ "$(ncalls)" -eq 1 ] || fail "the run after an aborted recovery made $(ncalls) rclone calls"
+run_sync_expect_fail resync
+[ "$(ncalls)" -eq 1 ] || fail "the aborted resync made $(ncalls) rclone calls"
+[ -e "$work/state/max-delete-abort" ] || fail "the aborted resync left no marker"
 
-echo "ok: drive-sync clears only stale rclone locks, and recovers a wedged bisync except after a max-delete abort"
+echo "ok: drive-sync clears only stale locks, uses --recover --resilient, and holds max-delete aborts"

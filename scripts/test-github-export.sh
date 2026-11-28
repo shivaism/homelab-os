@@ -26,7 +26,10 @@ cat > "$work/bin/git" <<'EOF'
 #!/bin/bash
 case "$1" in
     clone) cp -R "$WORK/repo" "${*: -1}" ;;
-    -C) echo 0123456789abcdef0123456789abcdef01234567 ;;
+    -C)
+        case "$2" in *unborn.src) exit 128 ;; esac
+        echo 0123456789abcdef0123456789abcdef01234567
+        ;;
     *) exit 1 ;;
 esac
 EOF
@@ -77,6 +80,7 @@ present a.txt
 present c.txt
 present mine.txt
 present sub/notes.md
+[ "$(cat "$work/drive/mass-delete")" = 1 ] || fail "single removal was not recorded in mass-delete"
 
 # A file the export never wrote, with a name the repo could use later, is left alone too.
 echo later > "$work/projects/demo/b.txt"
@@ -95,6 +99,7 @@ cat > "$work/repos.json" <<'EOF'
 [
   {"name":"empty-topic","full_name":"me/empty-topic","pushed_at":"2026-04-01T00:00:00Z","topics":["group-"]},
   {"name":"unpushed","full_name":"me/unpushed","pushed_at":null,"topics":["group-tools"]},
+  {"name":"unborn","full_name":"me/unborn","pushed_at":"2026-04-01T00:00:00Z","topics":["group-tools"]},
   {"name":"demo","full_name":"me/demo","pushed_at":"2026-04-01T00:00:00Z","topics":["group-tools"]}
 ]
 EOF
@@ -102,6 +107,8 @@ run_export
 present a.txt/nested.txt
 [ ! -e "$work/projects/empty-topic" ] || fail "repo with bare group- topic was exported"
 [ ! -e "$work/projects/unpushed" ] || fail "repo with null pushed_at was exported"
+[ ! -e "$work/projects/unborn" ] || fail "0-commit unborn repo broke export or created a folder"
+[ "$(cat "$work/drive/mass-delete")" = 2 ] || fail "cumulative removals below 20 were not accumulated"
 
 # Version 4: directory -> file replacement (a.txt/nested.txt becomes regular file a.txt).
 rm -rf "$work/repo/a.txt"

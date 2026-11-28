@@ -28,7 +28,7 @@ Environment=HOME=/var/cache/photos-review
 # cache are writable — the archive is only ever read, and this service parses files
 # sent by other people.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Scratch/Photos
+ReadWritePaths=/var/srv/data/Scratch/Photos /var/srv/data/Apps/photos
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

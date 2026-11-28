@@ -1,10 +1,11 @@
 #!/bin/sh
-# Records the state of photos-ingest for the review page, in Scratch/Photos/.ingest-status.
+# Records the state of photos-ingest for the review page, in Apps/photos/.ingest-status.
 # homelab-photos-ingest.service calls it with "running" before the run, and with no argument
 # after it. systemd sets SERVICE_RESULT then, and "success" means the run exited 0.
 set -eu
-scratch="${PHOTOS_SCRATCH:-/var/srv/data/Scratch/Photos}"
-status="$scratch/.ingest-status"
+state="${PHOTOS_STATE:-/var/srv/data/Apps/photos}"
+mkdir -p "$state"
+status="$state/.ingest-status"
 tmp="$status.tmp"
 now="$(date +%Y-%m-%dT%H:%M:%S)"
 if [ "${1:-}" = running ]; then

@@ -8,7 +8,7 @@
 set -u
 
 # shellcheck source=/dev/null
-source "${HOMELAB_LIB:-/usr/libexec/homelab/lib.sh}"
+source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
 
 STATE="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}"
 ALERTS="$STATE/alerts"
@@ -20,6 +20,7 @@ GOTOHP_STATE="${HOMELAB_GOTOHP_STATE:-/var/lib/gotohp/state}"
 DATA_ROOT="${HOMELAB_DATA_ROOT:-/var/srv/data}"
 GITHUB_EXPORT_STAMP="${HOMELAB_GITHUB_EXPORT_STAMP:-/var/lib/github-export/last-success}"
 USER_RUN_DIR="${HOMELAB_USER_RUN_DIR:-/run/user}"
+ROUTER_SSH_CONFIG="${HOMELAB_ROUTER_SSH_CONFIG:-/root/.ssh/config}"
 SMART_PENDING_DIR="$STATE/smart-pending"
 now="$(date +%s)"
 
@@ -125,16 +126,22 @@ check_units() {
 # self-assessment fails, and a drive that has disappeared from the scan, which
 # a scan-only check would silently drop.
 check_smart() {
-    local dev scan found scans
+    local dev real_dev parent scan found scans
     scans="$(smartctl --scan 2>/dev/null || true)"
     while read -r dev _; do
         case "$dev" in ''|'#'*) continue ;; esac
+        real_dev="$dev"
+        if [ -e "$dev" ] && [ -L "$dev" ]; then
+            real_dev="$(readlink -f "$dev" 2>/dev/null || printf '%s' "$dev")"
+            parent="$(lsblk -ndo PKNAME "$real_dev" 2>/dev/null || true)"
+            [ -n "$parent" ] && real_dev="/dev/$parent"
+        fi
         found=false
         while read -r scan _; do
             # A controller may appear as /dev/nvme0 or as a partition like
             # /dev/nvme0n1, so a device counts as present if the scan entry is
             # it or starts with it.
-            if [ "$scan" = "$dev" ] || [[ "$scan" == "$dev"n* ]] || [[ "$scan" == "$dev"/* ]]; then
+            if [ "$scan" = "$real_dev" ] || [[ "$scan" == "$real_dev"n* ]] || [[ "$scan" == "$real_dev"/* ]]; then
                 found=true
                 break
             fi
@@ -144,7 +151,7 @@ check_smart() {
             raise "smart-$dev" urgent "Expected drive $dev was not found by smartctl --scan"
             continue
         fi
-        if smartctl -H "$dev" 2>/dev/null | grep -qE 'result: +(PASSED|OK)'; then
+        if smartctl -H "$real_dev" 2>/dev/null | grep -qE 'result: +(PASSED|OK)'; then
             note "✅ $dev: passed"
         else
             note "❌ $dev: not passed"
@@ -153,19 +160,32 @@ check_smart() {
     done < "$HEALTH_DIR/expected-drives"
 }
 
-# Backups listed in expected-backups. A backup calls backup-succeeded on success, so a
-# backup that stops running is caught even when its unit never fails. Skipped only until the
-# restic setup has created its credential: on a fresh server there is no way to silence a
-# repeating urgent alert when the expectation lives in the read-only image. Once the setup
-# is done, the check runs even if the timer has been stopped, which is when it matters.
+# Backups listed in expected-backups. Each built-in backup gates on the same condition as
+# its systemd unit so unconfigured targets do not raise urgent alerts during staggered setup.
 check_backups() {
     local name stamp mtime age_h
-    if [ ! -e "$SECRETS_DIR/restic_password.cred" ]; then
-        note "ℹ️ restic: setup not done"
-        return
-    fi
     while read -r name _; do
         case "$name" in ''|'#'*) continue ;; esac
+        case "$name" in
+            restic)
+                if [ ! -e "$SECRETS_DIR/restic_password.cred" ] || [ ! -e "$SECRETS_DIR/rclone.conf.cred" ]; then
+                    note "ℹ️ restic: setup not done"
+                    continue
+                fi
+                ;;
+            vaultwarden-dump)
+                if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/vaultwarden/db.sqlite3" ]; then
+                    note "ℹ️ vaultwarden-dump: setup not done"
+                    continue
+                fi
+                ;;
+            routers)
+                if [ ! -e "$ROUTER_SSH_CONFIG" ]; then
+                    note "ℹ️ routers: setup not done"
+                    continue
+                fi
+                ;;
+        esac
         stamp="$STATE/backups/$name"
         if [ ! -f "$stamp" ]; then
             raise "backup-$name" urgent "Backup $name has never succeeded"

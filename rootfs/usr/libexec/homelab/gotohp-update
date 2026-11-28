@@ -1,23 +1,35 @@
 #!/bin/bash
-# Installs the latest gotohp-cli release (the Google Photos uploader) when it's newer than
-# the one installed. Run as root.
+# Installs the latest mature gotohp-cli release (the Google Photos uploader) when it's newer
+# than the one installed. Run as root.
+#
+# Releases and their binary/checksum assets must be at least GOTOHP_MIN_AGE_DAYS (default 7)
+# old before adoption so upstream bugs or tampering have time to be caught. If a newer
+# release is still cooling down, an installed host holds on its current binary; if the
+# installed release is later yanked/deleted upstream, it rolls back to the newest mature one.
 #
 # Two places hold the binary. The image ships one in /usr/bin, pinned at build time (the
 # Containerfile runs this script with GOTOHP_BIN_DIR, GOTOHP_VERSION_FILE and GOTOHP_NOTIFY=0
-# set). This job installs newer releases
-# into /var/lib/gotohp/bin, which the upload job prefers. The download is checked against
-# the release's SHA256SUMS.txt. The release has no signature, so the check guards against
-# a corrupt or partial download, not a compromised release.
+# set). This job installs newer releases into /var/lib/gotohp/bin, which the upload job
+# prefers. The download is checked against the release's SHA256SUMS.txt. The release has no
+# signature, so the check guards against a corrupt or partial download, not a compromised release.
 #
-# Test overrides (see scripts/test-gotohp-update.sh): GOTOHP_TAG skips the latest-release
-# lookup, GOTOHP_BASE sets the download base, GOTOHP_BIN_DIR and GOTOHP_VERSION_FILE set
-# where to install, and GOTOHP_NOTIFY=0 silences the alerts.
+# Test overrides (see scripts/test-gotohp-update.sh): GOTOHP_TAG skips the feed lookup,
+# GOTOHP_RELEASES_URL replaces the GitHub Releases API URL, GOTOHP_BASE sets the download base,
+# GOTOHP_BIN_DIR/GOTOHP_VERSION_FILE/GOTOHP_FALLBACK_BIN/GOTOHP_FALLBACK_VERSION_FILE set
+# binary paths, GOTOHP_MIN_AGE_DAYS/GOTOHP_NOW_EPOCH control the age check, GOTOHP_TOKEN_FILE
+# supplies a GitHub API token, and GOTOHP_NOTIFY=0 silences alerts.
 set -euo pipefail
 
 repo="${GOTOHP_REPO:-xob0t/gotohp}"
+releases_url="${GOTOHP_RELEASES_URL:-https://api.github.com/repos/${repo}/releases?per_page=30}"
 base="${GOTOHP_BASE:-https://github.com/${repo}/releases/download}"
 bin_dir="${GOTOHP_BIN_DIR:-/var/lib/gotohp/bin}"
 version_file="${GOTOHP_VERSION_FILE:-/var/lib/gotohp/bin/version}"
+fallback_bin="${GOTOHP_FALLBACK_BIN:-/usr/bin/gotohp-cli}"
+fallback_version_file="${GOTOHP_FALLBACK_VERSION_FILE:-/usr/share/homelab/gotohp-version}"
+token_file="${GOTOHP_TOKEN_FILE:-}"
+min_age_days="${GOTOHP_MIN_AGE_DAYS:-7}"
+now_epoch="${GOTOHP_NOW_EPOCH:-$(date +%s)}"
 notify="${GOTOHP_NOTIFY:-1}"
 
 die() {
@@ -28,20 +40,80 @@ die() {
     exit 1
 }
 
-# The latest release, from the redirect of its page, the same way the Beszel agent is
-# resolved. That avoids the API, which is rate-limited without a token.
+current=""
+have_bin=0
+if [ -x "$bin_dir/gotohp-cli" ] && [ -s "$bin_dir/gotohp-cli" ]; then
+    have_bin=1
+    [ -r "$version_file" ] && current="$(tr -d '[:space:]' < "$version_file")"
+elif [ -x "$fallback_bin" ] && [ -s "$fallback_bin" ]; then
+    have_bin=1
+    [ -r "$fallback_version_file" ] && current="$(tr -d '[:space:]' < "$fallback_version_file")"
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
 if [ -n "${GOTOHP_TAG:-}" ]; then
     tag="$GOTOHP_TAG"
 else
-    url="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -m 30 -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
-        || die "could not look up the latest release"
-    tag="${url##*/}"
+    rel_proto_args=()
+    case "$releases_url" in
+        https://*) rel_proto_args=(--proto '=https' --proto-redir '=https') ;;
+    esac
+    curl_args=(${rel_proto_args[@]+"${rel_proto_args[@]}"} --retry 5 --retry-delay 10 -fsSL -m 30 -H "Accept: application/vnd.github+json" -o "$work/releases.json")
+    if [ -n "$token_file" ] && [ -s "$token_file" ]; then
+        token_val="$(tr -d '[:space:]' < "$token_file")"
+        printf 'header = "Authorization: Bearer %s"\n' "$token_val" \
+            | curl "${curl_args[@]}" -K - "$releases_url" \
+            || die "could not look up releases"
+    else
+        curl "${curl_args[@]}" "$releases_url" \
+            || die "could not look up releases"
+    fi
+
+    cutoff=$(( now_epoch - min_age_days * 86400 ))
+    read -r latest latest_mature current_valid < <(jq -r \
+        --argjson cutoff "$cutoff" --arg cur "$current" '
+        def has_asset($n): any(.assets[]?; .name == $n);
+        def mature_asset($n):
+          any(.assets[]?; .name == $n
+            and ((.updated_at // "" | try fromdateiso8601 catch null) != null)
+            and ((.updated_at | fromdateiso8601) <= $cutoff));
+        def ready:
+          (.draft == false) and (.prerelease == false)
+          and ((.tag_name // "") | test("^v[0-9]+(\\.[0-9]+)*$"))
+          and ((.published_at // "" | try fromdateiso8601 catch null) != null)
+          and has_asset("gotohp-cli_amd64") and has_asset("SHA256SUMS.txt");
+        def mature:
+          ready
+          and ((.published_at | fromdateiso8601) <= $cutoff)
+          and mature_asset("gotohp-cli_amd64")
+          and mature_asset("SHA256SUMS.txt");
+        [
+          ([.[] | select(ready) | .tag_name] | first // "-"),
+          ([.[] | select(mature) | .tag_name] | first // "-"),
+          (if $cur != "" and any(.[] | select(ready); .tag_name == $cur) then "true" else "false" end)
+        ] | @tsv' "$work/releases.json") || die "could not parse releases metadata"
+    [ "$latest" = "-" ] && latest=""
+    [ "$latest_mature" = "-" ] && latest_mature=""
+
+    if [ -n "$latest" ] && [ "$latest" = "$latest_mature" ]; then
+        tag="$latest"
+    elif [ "$have_bin" -eq 1 ] && { [ -z "$current" ] || [ "$current_valid" = "true" ]; }; then
+        echo "gotohp-update: holding ${latest:-release} until it is ${min_age_days}d old; keeping ${current:-installed binary}"
+        exit 0
+    elif [ -n "$latest_mature" ]; then
+        tag="$latest_mature"
+    elif [ "$have_bin" -eq 1 ]; then
+        echo "gotohp-update: no ${min_age_days}d-old release found; keeping ${current:-installed binary}"
+        exit 0
+    else
+        die "no release at least ${min_age_days}d old found"
+    fi
 fi
 [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || die "unexpected release tag: '$tag'"
 
-current=""
-[ -r "$version_file" ] && current="$(tr -d '[:space:]' < "$version_file")"
-if [ "$current" = "$tag" ] && [ -x "$bin_dir/gotohp-cli" ] && [ -s "$bin_dir/gotohp-cli" ]; then
+if [ "$current" = "$tag" ] && [ "$have_bin" -eq 1 ]; then
     echo "gotohp-update: $tag is installed; nothing to do"
     exit 0
 fi
@@ -51,8 +123,6 @@ case "$base" in
     https://*) proto_args=(--proto '=https' --proto-redir '=https') ;;
 esac
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 curl ${proto_args[@]+"${proto_args[@]}"} --retry 5 --retry-delay 10 -fsSL -m 600 -o "$work/gotohp-cli" "$base/$tag/gotohp-cli_amd64" \
     || die "could not download gotohp-cli $tag"
 curl ${proto_args[@]+"${proto_args[@]}"} --retry 5 --retry-delay 10 -fsSL -m 60 -o "$work/SHA256SUMS.txt" "$base/$tag/SHA256SUMS.txt" \

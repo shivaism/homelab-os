@@ -72,7 +72,6 @@ check_units() {
         /usr/lib/systemd/system/greenboot-healthcheck.service
 }
 check "unit files" check_units
-check "creds key sync" bash -n /usr/libexec/homelab/creds-key-sync
 
 # The photo service user and its group membership are defined. The image's
 # passwd and group files are copied first, so the membership of shiva resolves.
@@ -86,6 +85,7 @@ check_sysusers() {
     grep -q '^shiva:[^:]*:1000:.*:/usr/bin/fish$' /tmp/smoke_root/etc/passwd
     grep -q '^agent:[^:]*:1001:' /tmp/smoke_root/etc/passwd
     grep -q '^foldersync:' /tmp/smoke_root/etc/passwd
+    grep -q '^pixel:' /tmp/smoke_root/etc/passwd
     grep -q '^gotohp:' /tmp/smoke_root/etc/passwd
     grep -q '^photos:' /tmp/smoke_root/etc/passwd
     grep -q '^photos:.*shiva' /tmp/smoke_root/etc/group
@@ -147,19 +147,20 @@ check_ingest_formats() {
     getent passwd photos >/dev/null || useradd photos
     root=/tmp/ingest_root
     scratch="$root/Scratch/Photos"
-    rm -rf "$root" && mkdir -p "$scratch/Inbox" "$scratch/Outbox" "$root/2024/01"
+    state="$root/Apps/photos"
+    rm -rf "$root" && mkdir -p "$scratch/Inbox" "$scratch/Outbox" "$state" "$root/2024/01"
     name="$(printf 'a  b\nc.jpg')"
     printf 'x' > "$scratch/Inbox/$name"
     printf 'x' > "$root/2024/01/$name"
     # photos-ingest skips files modified in the last minute, so age the file.
     touch -d '1 hour ago' "$scratch/Inbox/$name"
     sha="$(sha256sum < "$scratch/Inbox/$name" | cut -d' ' -f1)"
-    printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/.review"
-    printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$scratch/manifest"
+    printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$state/.review"
+    printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$state/manifest"
     chown -R photos "$root"
     # Capture, don't pipe: in a pipeline the status is grep's, so an ingest that
     # printed the duplicate line and then crashed would pass.
-    out="$(PHOTOS_ROOT=$root PHOTOS_SCRATCH=$scratch /usr/bin/photos-ingest --dry-run 2>&1)"
+    out="$(PHOTOS_ROOT=$root PHOTOS_SCRATCH=$scratch PHOTOS_STATE=$state /usr/bin/photos-ingest --dry-run 2>&1)"
     printf '%s' "$out" | grep -q 'duplicate, removing'
 }
 check "photo data formats" check_ingest_formats
@@ -188,15 +189,10 @@ check_smart() {
 }
 check "smartd config" check_smart
 
-# The monitoring scripts are installed and parse, and the files they read exist.
+# Monitoring config files and greenboot failure hook (libexec scripts are covered by check_scripts).
 check_monitoring() {
-    for script in /usr/libexec/homelab/homelab-notify /usr/libexec/homelab/homelab-health \
-                  /usr/libexec/homelab/homelab-digest /usr/libexec/homelab/homelab-boot-report \
-                  /usr/libexec/homelab/caddy-prepare \
-                  /usr/libexec/homelab/backup-succeeded /etc/greenboot/red.d/50-homelab-boot-failed; do
-        test -x "$script"
-        bash -n "$script"
-    done
+    test -x /etc/greenboot/red.d/50-homelab-boot-failed
+    bash -n /etc/greenboot/red.d/50-homelab-boot-failed
     test -f /usr/share/homelab/health/expected-backups
     test -f /usr/share/homelab/health/expected-drives
     test -f /usr/share/homelab/health/probes
@@ -236,19 +232,13 @@ check "signature policy" check_signing
 check_agent() {
     grep -q '^u agent 1001 ' /usr/lib/sysusers.d/homelab.conf
     test -s /usr/share/homelab/ssh/authorized_keys/agent
-    test -x /usr/libexec/homelab/agent-journal
-    bash -n /usr/libexec/homelab/agent-journal
-    test -x /usr/libexec/homelab/agent-status
-    bash -n /usr/libexec/homelab/agent-status
     visudo -cf /etc/sudoers.d/agent
 }
 check "automation account" check_agent
 
-# Vaultwarden: the user, its quadlet, and the signup script are present and parse.
+# Vaultwarden: the user and its quadlet are present and parse.
 check_vaultwarden() {
     grep -q '^u vaultwarden 902 ' /usr/lib/sysusers.d/homelab.conf
-    test -x /usr/libexec/homelab/vaultwarden-signups
-    bash -n /usr/libexec/homelab/vaultwarden-signups
     check_quadlet_for 902 vaultwarden.container
 }
 check "vaultwarden units" check_vaultwarden
@@ -263,30 +253,8 @@ check_beszel() {
 }
 check "beszel units" check_beszel
 
-check "vaultwarden dump" bash -n /usr/libexec/homelab/vaultwarden-dump
-check "restic backup" bash -n /usr/libexec/homelab/restic-backup
-check "router backup" bash -n /usr/libexec/homelab/router-backup
-check "drive sync" bash -n /usr/libexec/homelab/drive-sync
-check "drive watch" bash -n /usr/libexec/homelab/drive-watch
-check "drive changes" bash -n /usr/libexec/homelab/drive-changes
-check "gotohp upload" bash -n /usr/libexec/homelab/gotohp-upload
-check "gotohp update" bash -n /usr/libexec/homelab/gotohp-update
-check "cold backup" bash -n /usr/bin/cold-backup
-check "photo index" test -x /usr/bin/photos-index
 check "inotify" command -v inotifywait
 check "rsync" command -v rsync
-
-# The GitHub repo export is installed, parses, and its units are listed in
-# check_units above.
-check_github_export() {
-    bash -n /usr/libexec/homelab/github-export
-    test -x /usr/libexec/homelab/github-export
-}
-check "github export" check_github_export
-
-# The upgrade helper is installed and parses.
-check "upgrade helper" bash -n /usr/libexec/homelab/homelab-upgrade
-check "upgrade verify" bash -n /usr/libexec/homelab/homelab-upgrade-verify
 check "upgrade command link" test "$(readlink /usr/bin/homelab-upgrade)" = /usr/libexec/homelab/homelab-upgrade
 
 # /boot is a plain bind mount, not an automount. The automount is masked, because it
@@ -304,8 +272,11 @@ check_samba() {
     grep -q '^\[Documents\]' /etc/samba/smb.conf
     grep -q '^\[Photos\]' /etc/samba/smb.conf
     grep -q '^\[Scratch\]' /etc/samba/smb.conf
+    grep -q '^\[Outbox\]' /etc/samba/smb.conf
     grep -q '^u foldersync - ' /usr/lib/sysusers.d/homelab.conf
     grep -q '^m foldersync photos' /usr/lib/sysusers.d/homelab.conf
+    grep -q '^u pixel - ' /usr/lib/sysusers.d/homelab.conf
+    grep -q '^m pixel photos' /usr/lib/sysusers.d/homelab.conf
     test -f /etc/systemd/system/smb.service.d/homelab.conf
 }
 check "samba shares" check_samba

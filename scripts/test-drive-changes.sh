@@ -141,29 +141,35 @@ run check FAKE_CHANGES_CODE=410 FAKE_START=300
 [ -e "$state/trigger" ] || fail "an expired position did not ask for a sync"
 rm -f "$state/trigger" "$state/last-trigger"
 
-# 10. A network failure is not a rejected position: the check fails, and the
-#     position and the backoff are left alone.
+# 10. A transient network failure rides out brief blips (exiting 0) while leaving the
+#     position and trigger alone, and fails the unit once consecutive failures reach the cap.
 echo 300 > "$state/changes-position"
 echo 0 > "$state/last-trigger"
-if run check FAKE_CHANGES_NETFAIL=yes; then
-    fail "a network failure did not fail the check"
-fi
+rm -f "$state/changes-fails"
+run check FAKE_CHANGES_NETFAIL=yes DRIVE_CHANGES_MAX_FAILS=2
 [ "$(cat "$state/changes-position")" = 300 ] || fail "a network failure changed the position"
 [ ! -e "$state/trigger" ] || fail "a network failure asked for a sync"
+[ "$(cat "$state/changes-fails")" = 1 ] || fail "first transient failure was not counted"
+if run check FAKE_CHANGES_NETFAIL=yes DRIVE_CHANGES_MAX_FAILS=2; then
+    fail "sustained network failures did not fail the check"
+fi
+# Next clean 200 clears the failure counter.
+run check FAKE_CHANGES=no
+[ ! -e "$state/changes-fails" ] || fail "a clean check did not clear changes-fails"
 
-# 11. A 5xx is Drive trouble, not an expired position: the check fails, asks for
-#     nothing, and re-reads nothing, so an outage doesn't trigger a full bisync
-#     per retry window.
-if run check FAKE_CHANGES_CODE=500; then
-    fail "a 5xx did not fail the check"
+# 11. A 5xx is Drive trouble, not an expired position: asks for nothing, re-reads nothing,
+#     and fails once the consecutive-failure cap is reached.
+if run check FAKE_CHANGES_CODE=500 DRIVE_CHANGES_MAX_FAILS=1; then
+    fail "a 5xx at the failure cap did not fail the check"
 fi
 [ "$(cat "$state/changes-position")" = 300 ] || fail "a 5xx changed the position"
 [ ! -e "$state/trigger" ] || fail "a 5xx asked for a sync"
 [ "$(calls_to 'startPageToken')" = 0 ] || fail "a 5xx re-read the position"
 
-# 12. A rate limit behaves like any other non-410 error: fail and wait.
-if run check FAKE_CHANGES_CODE=429; then
-    fail "a rate limit did not fail the check"
+# 12. A rate limit behaves like any other non-410 error.
+rm -f "$state/changes-fails"
+if run check FAKE_CHANGES_CODE=429 DRIVE_CHANGES_MAX_FAILS=1; then
+    fail "a rate limit at the failure cap did not fail the check"
 fi
 [ "$(cat "$state/changes-position")" = 300 ] || fail "a rate limit changed the position"
 [ ! -e "$state/trigger" ] || fail "a rate limit asked for a sync"

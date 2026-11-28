@@ -6,6 +6,7 @@
 # the system manager's network-online.target at all.
 StartLimitIntervalSec=0
 Description=Vaultwarden password manager
+ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
 # The official image. It isn't signed by this repo, so the policy has a scoped exception

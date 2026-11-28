@@ -48,7 +48,6 @@ import /etc/caddy/allowed.caddyfile
 	import home_networks
 
 	@vault host vault.shiva.co
-	@home_page host home.shiva.co
 	@router host router.shiva.co
 	@wifi host wifi.shiva.co
 	@photos host photos.shiva.co
@@ -62,19 +61,12 @@ import /etc/caddy/allowed.caddyfile
 		respond 403
 	}
 
-	# Only from the allow-listed networks (home and VPN): Homepage at 127.0.0.1:3001.
-	handle @home_page {
-		handle @home {
-			reverse_proxy 127.0.0.1:3001
-		}
-		respond 403
-	}
-
 	# Only from the allow-listed networks (home and VPN): the router's admin page, on its homelab address. Its
-	# certificate is self-signed, so Caddy doesn't verify it on this hop.
+	# certificate is self-signed, so Caddy doesn't verify it on this hop. Closed loopback port 9 fails with a
+	# clean 502 instead of proxying into Caddy's own :443 listener when ROUTER_ADDRESS is unset.
 	handle @router {
 		handle @home {
-			reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1} {
+			reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1:9} {
 				transport http {
 					tls_insecure_skip_verify
 				}
@@ -84,10 +76,10 @@ import /etc/caddy/allowed.caddyfile
 	}
 
 	# Only from the allow-listed networks (home and VPN): the Wi-Fi access point's admin page, on its main-VLAN
-	# address, reached through the router's rule for the server. The AP serves plain HTTP.
+	# address, reached through the router's rule for the server. The AP serves plain HTTP (default port 80).
 	handle @wifi {
 		handle @home {
-			reverse_proxy http://{$AP_ADDRESS:127.0.0.1}:80
+			reverse_proxy http://{$AP_ADDRESS:127.0.0.1:9}
 		}
 		respond 403
 	}

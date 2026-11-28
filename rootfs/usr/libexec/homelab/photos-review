@@ -30,13 +30,13 @@ from urllib.parse import quote, unquote, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "homelab"))
 from photos_common import (  # noqa: E402
     FOLDER_RE,
-    MEDIA_RE,
-    VIDEO_RE,
     WA_RE,
     WECHAT_RE,
     atomic_write_text,
     filing_month,
+    is_media,
     is_trusted,
+    is_video as _is_video_name,
     read_exif_batch,
     read_exif_one,
     read_review as _read_review_file,
@@ -44,16 +44,17 @@ from photos_common import (  # noqa: E402
 )
 
 SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
+STATE = Path(os.environ.get("PHOTOS_STATE", "/var/srv/data/Apps/photos"))
 INBOX = SCRATCH / "Inbox"
 OUTBOX = SCRATCH / "Outbox"
-REVIEW = SCRATCH / ".review"
-LOCK = SCRATCH / ".ingest.lock"
+REVIEW = STATE / ".review"
+LOCK = STATE / ".ingest.lock"
 # The Ingest button asks for a run by creating INGEST_REQUEST. homelab-photos-ingest.path
 # starts the ingest service, which removes the file and writes INGEST_STATUS and INGEST_LOG.
 # This service only creates and reads them, so it never runs photos-ingest itself.
-INGEST_REQUEST = SCRATCH / ".ingest-request"
-INGEST_STATUS = SCRATCH / ".ingest-status"
-INGEST_LOG = SCRATCH / ".ingest-log"
+INGEST_REQUEST = STATE / ".ingest-request"
+INGEST_STATUS = STATE / ".ingest-status"
+INGEST_LOG = STATE / ".ingest-log"
 LIST_LIMIT = 1000
 STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/homelab/photos-review"))
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit.
@@ -86,7 +87,7 @@ def inbox_file(name):
     if (not isinstance(name, str) or not name or "/" in name or "\\" in name
             or "\x00" in name or name.startswith(".")):
         raise BadRequest("bad file name")
-    if not MEDIA_RE.search(name):
+    if not is_media(name):
         raise BadRequest("not a photo or video")
     path = INBOX / name
     if path.is_symlink() or not path.is_file() or path.resolve().parent != INBOX.resolve():
@@ -195,7 +196,7 @@ def pending():
     candidates = []
     for path in sorted(INBOX.iterdir()):
         if (path.is_symlink() or not path.is_file() or path.name.startswith(".")
-                or not MEDIA_RE.search(path.name)):
+                or not is_media(path.name)):
             continue
         candidates.append(path)
         present.add(path.name)
@@ -228,7 +229,7 @@ def pending():
         hint, _ = filename_hint(path.name)
         items.append({
             "name": path.name,
-            "kind": "video" if VIDEO_RE.search(path.name) else "photo",
+            "kind": "video" if _is_video_name(path.name) else "photo",
             "size": path.stat().st_size,
             "hint": hint,
             "has_gps": meta.get("GPSLatitude") is not None,
@@ -321,6 +322,7 @@ def request_ingest():
     state = ingest_state()
     if state["queued"] or state.get("state") == "running":
         return False
+    STATE.mkdir(parents=True, exist_ok=True)
     INGEST_REQUEST.touch()
     return True
 
@@ -353,7 +355,7 @@ def thumbnail(name):
         CACHE.mkdir(parents=True, exist_ok=True)
         tmp = CACHE / f"{tag}.{threading.get_ident()}.tmp.jpg"
         try:
-            if VIDEO_RE.search(name):
+            if _is_video_name(name):
                 # Only works for codecs Fedora's ffmpeg can decode. Others show a placeholder.
                 cmd = ["ffmpegthumbnailer", "-i", str(path), "-o", str(tmp), "-s", "800", "-q", "8"]
             else:
@@ -455,7 +457,7 @@ def save(body):
     lon = parse_number(body.get("lon"), -180, 180, "longitude")
 
     path = inbox_file(name)
-    is_video = bool(VIDEO_RE.search(name))
+    is_video = _is_video_name(name)
 
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(LOCK, "a") as lock:

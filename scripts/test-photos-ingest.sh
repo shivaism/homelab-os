@@ -15,8 +15,9 @@ trap 'rm -rf "$work"' EXIT
 
 export PHOTOS_ROOT="$work/Photos"
 export PHOTOS_SCRATCH="$work/Scratch"
+export PHOTOS_STATE="$work/State"
 inbox="$PHOTOS_SCRATCH/Inbox"
-mkdir -p "$inbox"
+mkdir -p "$inbox" "$PHOTOS_STATE"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -50,7 +51,8 @@ grep -q "needs a date (open photos-review): IMG-20240105-WA0001.jpg" "$work/log"
     || fail "the WhatsApp file was not reported as needing a date"
 grep -q "needs a date (open photos-review): nodate.jpg" "$work/log" \
     || fail "the undated file was not reported as needing a date"
-[ "$(wc -l < "$PHOTOS_SCRATCH/manifest" | tr -d ' ')" = 1 ] || fail "manifest should list one file"
+[ "$(wc -l < "$PHOTOS_STATE/manifest" | tr -d ' ')" = 1 ] || fail "manifest should list one file"
+[ ! -e "$PHOTOS_SCRATCH/manifest" ] || fail "manifest was written inside Samba-shared Scratch"
 
 # The outbox holds a copy, not a link: editing the outbox file leaves the archive alone.
 [ -f "$PHOTOS_SCRATCH/Outbox/holiday.jpg" ] || fail "holiday.jpg was not copied into the outbox"
@@ -118,5 +120,14 @@ run_ingest
 [ -e "$inbox/just-saved.jpg" ] || fail "a file changed in the last minute was filed early"
 grep -q "waiting, changed in the last minute: just-saved.jpg" "$work/log" \
     || fail "the run did not report the file it left waiting"
+
+# An outbox write failure exits non-zero so systemd marks the unit failed instead of hiding it.
+rm -rf "$PHOTOS_SCRATCH/Outbox"
+printf 'blocker' > "$PHOTOS_SCRATCH/Outbox"
+add_photo outbox-fail.jpg "2021:10:01 10:00:00"
+if run_ingest; then
+    fail "photos-ingest exited 0 when copying into Outbox failed"
+fi
+rm -f "$PHOTOS_SCRATCH/Outbox"
 
 echo "photos-ingest rules: PASS"

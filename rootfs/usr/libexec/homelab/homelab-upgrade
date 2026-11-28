@@ -7,7 +7,10 @@
 set -uo pipefail
 
 # shellcheck source=/dev/null
-source "${HOMELAB_LIB:-/usr/libexec/homelab/lib.sh}"
+source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
+
+STATE="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}"
+OSTREE_STAGED="${HOMELAB_OSTREE_STAGED:-/run/ostree/staged-deployment}"
 
 unattended=0
 case "${#}:${1:-}" in
@@ -79,7 +82,7 @@ say "Step 4/4: finalise, check the default, and reboot"
 # Finalise the staged image now, while the system is running. Doing it at shutdown fails,
 # because OSTree can't remount /boot read-write then, and the staged image is dropped.
 mount -o remount,rw /boot 2>/dev/null || true
-if [ -e /run/ostree/staged-deployment ]; then
+if [ -e "$OSTREE_STAGED" ]; then
     say "Finalising the staged image (ostree admin finalize-staged)"
     ostree admin finalize-staged || { say "Could not finalise the staged image. Not rebooting."; exit 1; }
 else
@@ -119,8 +122,8 @@ fi
 say "The new deployment is the default (index 0)."
 
 # The boot-time check compares this with the running image, and emails the result.
-mkdir -p /var/lib/homelab-health
-printf '%s\n' "$want" > /var/lib/homelab-health/upgrade-expect
+mkdir -p "$STATE"
+printf '%s\n' "$want" > "$STATE/upgrade-expect"
 say "Recorded the expected digest for the boot-time check."
 if [ -t 0 ] && [ "$unattended" = 0 ]; then
     say "Rebooting in 10 seconds. Press Enter to reboot now, or Ctrl-C to cancel."

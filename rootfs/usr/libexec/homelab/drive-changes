@@ -12,6 +12,9 @@
 # "Drive sync".
 set -euo pipefail
 
+# shellcheck source=/dev/null
+source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
+
 state="${STATE_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
 api=https://www.googleapis.com/drive/v3
@@ -20,10 +23,13 @@ pending="$state/changes-position.pending"
 trigger="$state/trigger"
 last_trigger="$state/last-trigger"
 access="$state/access-token"
+fails_file="$state/changes-fails"
 # Google's tokens last an hour. The watcher keeps one for 50 minutes.
 token_life=3000
 # After a failed sync, wait this long before asking for another.
 retry_after=1800
+# Consecutive poll failures before failing the unit (avoids urgent pages on 1-minute blips).
+max_fails="${DRIVE_CHANGES_MAX_FAILS:-5}"
 
 log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
 
@@ -45,8 +51,7 @@ access_token() {
         now="$(date +%s)"
         if [ -f "$access" ]; then
             read -r issued token < "$access" || true
-            # A damaged file reads as "no token yet": the age arithmetic must not break.
-            case "${issued:-}" in ''|*[!0-9]*) issued=0 ;; esac
+            issued="$(int_or_zero "${issued:-}")"
             if [ -n "${token:-}" ] && [ "$token" != null ] && [ $((now - issued)) -lt "$token_life" ]; then
                 printf '%s' "$token"
                 exit 0
@@ -97,17 +102,13 @@ save_position() {
 # during the run stay pending, and the next check after the run picks them up. And after
 # a failed sync, don't ask again for a while, so a broken sync doesn't run every minute.
 ask_for_sync() {
-    local active result now last
-    active="$(systemctl show -p ActiveState --value homelab-drive-sync.service)"
-    case "$active" in
-        active|activating|deactivating|reloading) return 0 ;;
-    esac
+    local result now last
+    unit_busy homelab-drive-sync.service && return 0
     result="$(systemctl show -p Result --value homelab-drive-sync.service)"
     now="$(date +%s)"
     last=0
     if [ -f "$last_trigger" ]; then
-        last="$(cat "$last_trigger")"
-        case "$last" in ''|*[!0-9]*) last=0 ;; esac
+        last="$(int_or_zero "$(cat "$last_trigger")")"
     fi
     if [ "$result" != success ] && [ $((now - last)) -lt "$retry_after" ]; then
         return 0
@@ -121,10 +122,20 @@ ask_for_sync() {
     log "$1"
 }
 
+record_check_failure() {
+    local n
+    n=$(( $(int_or_zero "$(cat "$fails_file" 2>/dev/null || true)") + 1 ))
+    printf '%s\n' "$n" > "$fails_file"
+    log "$1 (consecutive failures: $n/$max_fails)"
+    [ "$n" -ge "$max_fails" ] && exit 1
+    return 0
+}
+
 check() {
     if [ ! -f "$position" ]; then
         # No position yet: the first run, or the first run after a resync. Count changes from now.
-        save_position "$position"
+        save_position "$position" || { record_check_failure "could not save the first change position"; return 0; }
+        rm -f -- "$fails_file"
         log "saved the first change position"
         return 0
     fi
@@ -134,7 +145,7 @@ check() {
     # is what decides the handling: 410 means the position expired; anything else is
     # trouble a resync can't fix.
     local token raw changes code rc=0
-    token="$(access_token)" || exit 1
+    token="$(access_token)" || { record_check_failure "could not refresh access token"; return 0; }
     raw="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
         | curl -sS --max-time 30 --config - -w '\n%{http_code}' \
             "$api/changes?pageToken=$(cat "$position")&spaces=drive&pageSize=1&fields=changes(fileId)")" || rc=$?
@@ -144,28 +155,19 @@ check() {
         rm -f -- "$access"
     fi
     if [ "$rc" -ne 0 ] || { [ "$code" != 200 ] && [ "$code" != 410 ]; }; then
-        # Any failure but an expired position — network trouble, a dead token, or Drive
-        # returning 5xx or a rate limit — is not something a resync can fix, and asking
-        # for a full bisync per retry window would churn the API while it is degraded.
-        # Fail the unit and let the backoff space out the retries.
-        log "the changes check failed (HTTP ${code:-none})"
-        exit 1
+        # Transient poll errors ride out brief blips before failing the unit; sustained
+        # failures still trip homelab-health without churning full bisyncs.
+        record_check_failure "the changes check failed (HTTP ${code:-none})"
+        return 0
     fi
     if [ "$code" = 410 ]; then
-        # 410 is what Google sends when a saved position has expired (after long
-        # enough without runs, or a resync). Left alone, every check fails until
-        # the hourly backstop sync happens to commit a fresh position. Re-read the
-        # position now and ask for a sync: bisync reconciles whatever changed in
-        # the gap, and later checks count from the new position. The position is saved
-        # even while a sync runs: that sync's commit then replaces it with the sync's own
-        # start position, which is older but still valid, so the only cost is re-checking
-        # a few changes. The sync request itself goes through the same guards as an
-        # ordinary change.
         log "Drive rejected the change position; re-reading it"
-        save_position "$position" || return 1
+        save_position "$position" || { record_check_failure "could not re-read change position"; return 0; }
+        rm -f -- "$fails_file"
         ask_for_sync "saved a new change position; asked for a sync"
         return 0
     fi
+    rm -f -- "$fails_file"
     if [ "$(jq '.changes | length' <<<"$changes")" = 0 ]; then
         return 0
     fi
