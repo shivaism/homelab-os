@@ -338,7 +338,7 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
    - If restoring `Documents/` on a fresh NVMe (no prior `/var/lib/drive-sync/` state), run the manual `drive-sync resync` command from *Drive sync* before enabling the sync timers.
 4. **Restore `Photos/` and recreate host-only state outside `/var/lib/homelab/`:**
    - Restore `Photos/` from the cold-backup SSD (preferred) or Google Takeout (Main/Mirror Accounts). Gmail/Contacts recover from the Mirror Account.
-   - Recreate host state not stored in `/var/lib/homelab/`: `passwd` (for `shiva`), `smbpasswd` (`shiva`, `foldersync`, and `pixel`) + enable `smb.service`, and `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*).
+   - Recreate host state not stored in `/var/lib/homelab/`: `passwd` (for `shiva`), `smbpasswd` (`shiva`, `foldersync`, and `pixel`) + enable `smb.service` (`smb.service.d/homelab.conf` sets SELinux `samba_export_all_rw` automatically), `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*), and optional router NTP (`confdir /etc/chrony.d` in `/etc/chrony.conf` + `server <router-address> iburst prefer` in `/etc/chrony.d/homelab-router.conf`, then `sudo systemctl restart chronyd`).
 
 **Opening Vaultwarden without the server:** Copy `Apps/vaultwarden/dumps/db.sqlite3` and `attachments/` into `./data` on any machine with Docker and run `docker run -d -p 8080:80 -v "$PWD/data:/data" vaultwarden/server:latest` — fastest way to retrieve `credential.secret`. Test a scratch restore every few months.
 
