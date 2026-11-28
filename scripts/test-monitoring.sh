@@ -316,4 +316,47 @@ grep -q 'vaultwarden-dump: setup not done' "$work/health-state/status.txt" || fa
 grep -q 'routers: setup not done' "$work/health-state/status.txt" || fail "routers was not skipped cleanly"
 grep -q 'by-label/data: passed' "$work/health-state/status.txt" || fail "by-label drive did not resolve to /dev/sdb"
 
+# --- Test 9: cloudflared-prepare config assembly and conditional health probe ---
+mkdir -p "$work/cf-creds" "$work/cf-run"
+printf '{"AccountTag":"acct","TunnelSecret":"sec","TunnelID":"11111111-2222-3333-4444-555555555555"}\n' \
+    > "$work/cf-creds/cloudflared.json"
+CLOUDFLARED_RUN_DIR="$work/cf-run" \
+    CLOUDFLARED_INGRESS_FILE="$repo/rootfs/usr/share/homelab/cloudflared/ingress.yml" \
+    CREDENTIALS_DIRECTORY="$work/cf-creds" \
+    "$libexec/cloudflared-prepare"
+cmp -s "$work/cf-creds/cloudflared.json" "$work/cf-run/credentials.json" \
+    || fail "cloudflared-prepare did not copy credentials.json"
+grep -qx 'tunnel: 11111111-2222-3333-4444-555555555555' "$work/cf-run/config.yml" \
+    || fail "cloudflared-prepare did not prepend TunnelID"
+grep -qx 'credentials-file: /etc/cloudflared/credentials.json' "$work/cf-run/config.yml" \
+    || fail "cloudflared-prepare missing credentials-file"
+grep -qx 'metrics: 127.0.0.1:20241' "$work/cf-run/config.yml" \
+    || fail "cloudflared-prepare missing metrics endpoint"
+grep -qF 'hostname: vault.shiva.co' "$work/cf-run/config.yml" \
+    || fail "cloudflared-prepare missing ingress rules"
+
+: > "$CURL_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+if grep -q '127.0.0.1:20241/ready' "$CURL_LOG"; then
+    fail "homelab-health probed cloudflared without cloudflared.json.cred"
+fi
+
+touch "$work/secrets/cloudflared.json.cred"
+: > "$CURL_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+grep -q '127.0.0.1:20241/ready' "$CURL_LOG" \
+    || fail "homelab-health did not probe cloudflared when cloudflared.json.cred exists"
+grep -q 'cloudflared' "$work/health-state/status.txt" \
+    || fail "homelab-health missing cloudflared status note"
+
 echo "PASS: all monitoring and service helper checks passed"

@@ -1,0 +1,20 @@
+[Unit]
+Description=Prepare decrypted Cloudflare Tunnel config and credentials
+After=local-fs.target systemd-sysusers.service homelab-creds-sync.service
+Before=user@904.service
+ConditionPathExists=/var/lib/homelab/secrets/cloudflared.json.cred
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+LoadCredentialEncrypted=cloudflared.json:/var/lib/homelab/secrets/cloudflared.json.cred
+ExecStart=/usr/libexec/homelab/cloudflared-prepare
+# Harden the oneshot itself: it only needs to write /run/cloudflared.
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+# Cloudflare Tunnel ingress rules for homelab-hosted services.
+# cloudflared-prepare prepends tunnel/credentials-file/metrics before writing /run/cloudflared/config.yml.
+# Every service here MUST match an explicit handler in Caddy's :8081 origin; keep the 404 catch-all last.
+ingress:
+  # Vaultwarden: client API paths only; the web vault stays LAN/VPN-only on Caddy :443.
+  - hostname: vault.shiva.co
+    path: ^/(api|identity|notifications|icons|attachments|sends|events|\.well-known)/|^/alive$
+    service: http://127.0.0.1:8081
+  - service: http_status:404

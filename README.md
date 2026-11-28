@@ -15,7 +15,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 - [Storage and sync](#storage-and-sync) (`Data disk`, `Homelab state`, `Network shares`, `Drive sync`, `GitHub project export`)
 - [Backups and recovery](#backups-and-recovery) (`Backups`, `Offsite copy on the Oracle VM`, `Cold backup`, `Recovery`)
 - [Photos](#photos) (`Review and ingest`, `Google Photos upload (gotohp)`)
-- [Services](#services) (`Caddy`, `Vaultwarden`, `Beszel`)
+- [Services](#services) (`Caddy`, `Vaultwarden`, `Beszel`, `Cloudflare Tunnel`)
 - [SSH access](#ssh-access) (`Managing keys`, `Router key`, `Automation account`)
 - [Monitoring and maintenance](#monitoring-and-maintenance) (`Monitoring and alerts`, `Drive health`, `Scheduled tasks`, `Upgrades`)
 - [Image builds and signing](#image-builds-and-signing)
@@ -49,14 +49,14 @@ This repository and its published image are **public**, so neither contains secr
 | `rootfs/usr/lib/tmpfiles.d/` | Boot-time directories, including `/var/lib/homelab/` |
 | `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorized_keys/` | `sshd` policy and per-user public keys |
 | `rootfs/etc/sudoers.d/` | Passwordless admin sudo (`shiva`) and read-only automation rules (`agent`) |
-| `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`) |
+| `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`) |
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
 | `rootfs/etc/samba/smb.conf` | SMB3 shares (`Documents`, `Photos`, `Scratch`, `Outbox`) |
-| `rootfs/usr/libexec/homelab/` | Unit scripts: `lib.sh`, `agent-status`, `agent-journal`, `backup-succeeded`, `drive-*`, `restic-backup`, `vaultwarden-*`, `router-backup`, `github-export`, `photos-*`, `gotohp-*`, `homelab-*`, `caddy-prepare`, `creds-key-sync`, `subuids-sync`, `smart-*` |
+| `rootfs/usr/libexec/homelab/` | Unit scripts: `lib.sh`, `agent-status`, `agent-journal`, `backup-succeeded`, `drive-*`, `restic-backup`, `vaultwarden-*`, `router-backup`, `github-export`, `photos-*`, `gotohp-*`, `homelab-*`, `caddy-prepare`, `cloudflared-prepare`, `creds-key-sync`, `subuids-sync`, `smart-*` |
 | `rootfs/usr/bin/` | Interactive CLIs: `cold-backup`, `photos-ingest`, `photos-index` |
 | `rootfs/usr/lib/homelab/photos_common.py` | Shared photo rules, EXIF batching, and JSONL helpers |
-| `rootfs/usr/share/homelab/` | `caddy/Caddyfile`, `excludes/`, `health/`, `mail/msmtprc.example`, `photos-review/` UI |
+| `rootfs/usr/share/homelab/` | `caddy/Caddyfile`, `cloudflared/ingress.yml`, `excludes/`, `health/`, `mail/msmtprc.example`, `photos-review/` UI |
 | `.github/workflows/`, `scripts/` | CI build/lint/Caddy workflows, fingerprinting, package diffs, smoke tests, and unit tests |
 
 ---
@@ -428,7 +428,7 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 
 ### Caddy
 
-Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`). All sites below are restricted to LAN and VPN clients, except `vault.shiva.co` client API paths (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`), which also accept requests from `VAULT_TUNNEL_IP` (the Oracle VM's `wg-home` address for its API-only Cloudflare Tunnel; the browser web vault `/` stays LAN/VPN-only).
+Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`). Every external site below is restricted to LAN and VPN clients (`@home`); only paths explicitly allowed in Caddy's loopback tunnel origin (`http://127.0.0.1:8081`, currently `vault.shiva.co` client API paths `/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`) are served to the local [Cloudflare Tunnel](#cloudflare-tunnel).
 
 | Site | Upstream | Notes |
 |---|---|---|
@@ -446,7 +446,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
    read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
      --name=cloudflare_token - /var/lib/homelab/secrets/cloudflare_token.cred && unset TOKEN
    ```
-2. Decrypt the token, edit the allow-list (fails closed to loopback until edited), and set the router, AP, and optional tunnel peer addresses (bare IPs, no scheme or port):
+2. Decrypt the token, edit the allow-list (fails closed to loopback until edited), and set the router and AP addresses (bare IPs, no scheme or port):
    ```bash
    sudo systemctl restart homelab-caddy-creds.service
    sudoedit /var/lib/homelab/config/caddy-allowed.caddyfile
@@ -462,7 +462,6 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
    ```env
    ROUTER_ADDRESS=<router-address>
    AP_ADDRESS=<ap-address>
-   VAULT_TUNNEL_IP=<vm-tunnel-address>
    ```
 3. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns `caddy-allowed.caddyfile` for `:ro,z` relabeling), then restart and verify Caddy:
    ```bash
@@ -474,7 +473,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 
 ### Vaultwarden
 
-Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`. Admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists. Bitwarden mobile/desktop apps and browser extensions sync off-VPN through the Oracle VM's API-only Cloudflare Tunnel (`oracle-vps`), while the browser web vault requires LAN or WireGuard.
+Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`. Admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists. Bitwarden mobile/desktop apps and browser extensions sync off-VPN through the homelab's API-only [Cloudflare Tunnel](#cloudflare-tunnel), while the browser web vault requires LAN or WireGuard.
 
 <details>
 <summary>One-time setup: Vaultwarden account creation</summary>
@@ -515,6 +514,40 @@ Host metrics and systemd service monitoring for the server, router, and AP along
    - Add `[ -x /usr/bin/beszel-agent ] && /etc/init.d/beszel-agent enable && /etc/init.d/beszel-agent start` to `/etc/rc.local`.
    - Add weekly update cron to `/etc/crontabs/root`: `0 4 * * 0 /usr/bin/beszel-agent update && /etc/init.d/beszel-agent restart` and restart `cron`.
    - Enable "system down" alerts for both the router and AP in the Beszel UI and verify `wget -qO- https://dashboard.shiva.co` isn't 403 (confirming Caddy allows the device's IP).
+
+</details>
+
+### Cloudflare Tunnel
+
+Rootless container (`cloudflared`, UID 904, `Network=host`) making an outbound connection to Cloudflare edge using decrypted credentials prepared by `homelab-cloudflared-creds.service` (`cloudflared-prepare`) and routing allowed paths from `/usr/share/homelab/cloudflared/ingress.yml` to Caddy's loopback origin (`http://127.0.0.1:8081`). Nothing runs until `/var/lib/homelab/secrets/cloudflared.json.cred` is enrolled; once enrolled, `homelab-health` also probes `http://127.0.0.1:20241/ready` every hour.
+
+To expose another homelab service through this tunnel later (keeping the same encrypted credentials and tunnel):
+
+1. Add a `handle @<service>` block inside `http://127.0.0.1:8081` in `rootfs/usr/share/homelab/caddy/Caddyfile`.
+2. Add the matching `hostname` (and optional `path` regex) rule targeting `http://127.0.0.1:8081` above `- service: http_status:404` in `rootfs/usr/share/homelab/cloudflared/ingress.yml`.
+3. Create the DNS CNAME (`cloudflared tunnel route dns homelab <service>.shiva.co`) and leave the router without a `server=/<service>.shiva.co/...` override so LAN and VPN clients continue hitting Caddy directly.
+
+<details>
+<summary>One-time setup: Cloudflare Tunnel</summary>
+
+1. From your workstation (`brew install cloudflared`), log in to Cloudflare, create the tunnel, and point `vault.shiva.co` at it:
+   ```bash
+   cloudflared tunnel login
+   cloudflared tunnel create homelab
+   cloudflared tunnel route dns homelab vault.shiva.co
+   ```
+2. Copy the generated `~/.cloudflared/<tunnel-id>.json` onto the server, encrypt it with `systemd-creds`, delete the plaintext JSON, and start the units:
+   ```bash
+   scp ~/.cloudflared/<tunnel-id>.json shiva@homelab.local:/tmp/cloudflared.json
+   ssh shiva@homelab.local '
+     sudo systemd-creds encrypt --with-key=host --name=cloudflared.json \
+       /tmp/cloudflared.json /var/lib/homelab/secrets/cloudflared.json.cred &&
+     rm -f /tmp/cloudflared.json &&
+     sudo systemctl start homelab-cloudflared-creds.service &&
+     sudo systemctl --user -M cloudflared@ start cloudflared.service
+   '
+   ```
+3. Verify readiness: `curl -fsS http://127.0.0.1:20241/ready`.
 
 </details>
 
@@ -678,7 +711,7 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-
 - **OS builds (`build.yml`):** Tracks `quay.io/fedora/fedora-bootc:latest` (weekly rebuild Wed 17:00 UTC). `scripts/image-fingerprint.sh` hashes files, modes, ownership, symlinks, and RPMs against `org.homelab.image-fingerprint` on `:stable` and skips publishing unchanged images (override via `workflow_dispatch` `force=true`). Docs, tests, and lint-only changes skip OS builds.
 - **Caddy & lint (`build-caddy.yml`, `lint.yml`):** `Caddyfile` is validated in `lint.yml`; `build-caddy.yml` rebuilds `caddy-cloudflare` monthly or on `containers/caddy/**` changes.
 - **Gates & notifications:** `scripts/smoke-test.sh` gates every publish, and `scripts/package-diff.sh` prints package diffs in the job summary. Optional `NTFY_TOPIC` repo secret sends publish notifications.
-- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server` and `henrygd/beszel`.
+- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, and `cloudflare/cloudflared`.
   ```bash
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
@@ -691,12 +724,12 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-
 
 ## Network, DNS and routing
 
-Real addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share; never commit them): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vm-tunnel-address>`, `<vpn-client-subnet>`.
+Real addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share; never commit them): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vpn-client-subnet>`.
 
 ### Topology
 
-- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; remote access and off-VPN Vaultwarden API sync both enter through the Oracle VM (`oracle-vps`) over `wg-home`.
-- **WireGuard VPN** terminates on the Oracle VM (`oracle-vps`) and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH, and allows `<vm-tunnel-address>` → `<server-address>:443` for the Vaultwarden API tunnel.
+- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM (`oracle-vps`) over `wg-home`, while allowed public service endpoints (currently `vault.shiva.co` client API sync) connect outbound from the homelab server via its Cloudflare Tunnel.
+- **WireGuard VPN** terminates on the Oracle VM (`oracle-vps`) and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
 
 ### DNS

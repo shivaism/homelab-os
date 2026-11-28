@@ -8,7 +8,7 @@ Description=Sync the credential host key with the restic backup tree
 DefaultDependencies=no
 Conflicts=shutdown.target
 After=local-fs.target systemd-tmpfiles-setup.service
-Before=sysinit.target shutdown.target homelab-caddy-creds.service beszel-agent.service
+Before=sysinit.target shutdown.target homelab-caddy-creds.service homelab-cloudflared-creds.service beszel-agent.service
 
 [Service]
 Type=oneshot

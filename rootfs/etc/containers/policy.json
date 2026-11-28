@@ -33,6 +33,11 @@
                 {
                     "type": "insecureAcceptAnything"
                 }
+            ],
+            "docker.io/cloudflare/cloudflared": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
             ]
         }
     }

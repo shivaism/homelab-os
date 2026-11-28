@@ -29,4 +29,20 @@ while IFS= read -r site; do
 done < <(grep -hoE 'host [a-z0-9.-]+\.shiva\.co' "$repo/rootfs/usr/share/homelab/caddy/Caddyfile" \
     | awk '{ print $2 }' | sort -u)
 
+# Keep cloudflared ingress rules aligned with Caddy's loopback :8081 origin and ending in 404.
+ingress="$repo/rootfs/usr/share/homelab/cloudflared/ingress.yml"
+caddyfile="$repo/rootfs/usr/share/homelab/caddy/Caddyfile"
+last_svc="$(grep -E '^[[:space:]]+(- )?service:' "$ingress" | tail -n 1 | awk '{ print $NF }')"
+if [ "$last_svc" != "http_status:404" ]; then
+    echo "$ingress must end with '- service: http_status:404' (found: $last_svc)" >&2
+    missing=1
+fi
+caddy_tunnel="$(awk '/^http:\/\/127\.0\.0\.1:8081 \{/,/^\}/' "$caddyfile")"
+while IFS= read -r host; do
+    if ! printf '%s\n' "$caddy_tunnel" | grep -qF "host $host"; then
+        echo "cloudflared ingress host $host has no matching handler in Caddy :8081" >&2
+        missing=1
+    fi
+done < <(grep -E '^[[:space:]]*- hostname:' "$ingress" | awk '{ print $3 }' | sort -u)
+
 exit "$missing"

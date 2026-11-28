@@ -96,9 +96,9 @@ check_units() {
         count=$((count + 1))
         raise "unit-$unit" urgent "systemd unit failed: $unit"
     done <<< "$out"
-    # Also inspect the rootless container user managers (caddy, vaultwarden, beszel).
+    # Also inspect the rootless container user managers (caddy, vaultwarden, beszel, cloudflared).
     local entry uid uname uout
-    for entry in 901:caddy 902:vaultwarden 903:beszel; do
+    for entry in 901:caddy 902:vaultwarden 903:beszel 904:cloudflared; do
         uid="${entry%%:*}"
         uname="${entry#*:}"
         [ -S "$USER_RUN_DIR/$uid/bus" ] || continue
@@ -281,27 +281,35 @@ check_cert() {
 # Endpoints from the probes file: the local services, and the external internet
 # canary. One failed probe may be a blip, so a service must fail three hourly runs
 # in a row (about three hours) before the urgent alert fires.
+probe_one() {
+    local name="$1" url="$2" fails n
+    fails="$STATE/probes/$name"
+    if curl -fsS -m 5 -o /dev/null "$url"; then
+        rm -f "$fails"
+        note "✅ $name"
+    else
+        # An empty or torn count file counts as no failures yet.
+        n="$(int_or_zero "$(cat "$fails" 2>/dev/null || true)")"
+        n=$((n + 1))
+        echo "$n" > "$fails"
+        if [ "$n" -ge 3 ]; then
+            raise "service-$name" urgent "Service $name has not responded for $n hours: $url"
+            note "❌ $name: not responding ($n hours)"
+        else
+            note "⚠️ $name: not responding ($n)"
+        fi
+    fi
+}
+
 check_probes() {
-    local name url fails n
+    local name url
     while read -r name url _; do
         case "$name" in ''|'#'*) continue ;; esac
-        fails="$STATE/probes/$name"
-        if curl -fsS -m 5 -o /dev/null "$url"; then
-            rm -f "$fails"
-            note "✅ $name"
-        else
-            # An empty or torn count file counts as no failures yet.
-            n="$(int_or_zero "$(cat "$fails" 2>/dev/null || true)")"
-            n=$((n + 1))
-            echo "$n" > "$fails"
-            if [ "$n" -ge 3 ]; then
-                raise "service-$name" urgent "Service $name has not responded for $n hours: $url"
-                note "❌ $name: not responding ($n hours)"
-            else
-                note "⚠️ $name: not responding ($n)"
-            fi
-        fi
+        probe_one "$name" "$url"
     done < "$HEALTH_DIR/probes"
+    if [ -f "$SECRETS_DIR/cloudflared.json.cred" ]; then
+        probe_one cloudflared http://127.0.0.1:20241/ready
+    fi
 }
 
 # Photos left in the inbox for more than a week. Photos are often reviewed over several

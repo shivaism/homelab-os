@@ -3,9 +3,9 @@
 # Cloudflare, so devices need nothing installed. Certificate transparency logs show only the
 # wildcard, not the individual service names. The names resolve on the home network through the router.
 #
-# Only Vaultwarden's client API paths may also arrive from the Oracle VM's Cloudflare
-# Tunnel over wg-home (VAULT_TUNNEL_IP in caddy.env); the web vault and all other sites
-# stay restricted to allow-listed home and VPN networks.
+# Only paths explicitly forwarded from the local cloudflared tunnel via the loopback
+# tunnel origin (http://127.0.0.1:8081) are reachable from the public internet; the web
+# vault and all other sites stay restricted to allow-listed home and VPN networks.
 #
 # The router and access point addresses come from /var/lib/homelab/config/caddy.env, which
 # the image doesn't contain. Without it, the defaults point at loopback, so those two sites
@@ -37,6 +37,20 @@ http://127.0.0.1:2020 {
 	respond /health 200
 }
 
+# Loopback origin for homelab's rootless cloudflared container (Network=host).
+# Only routes explicitly allowed here and in cloudflared's ingress.yml are exposed.
+http://127.0.0.1:8081 {
+	@vault_api {
+		host vault.shiva.co
+		path /api/* /identity/* /notifications/* /icons/* /attachments/* /sends/* /events/* /.well-known/* /alive
+	}
+	handle @vault_api {
+		import security_headers
+		reverse_proxy 127.0.0.1:8000
+	}
+	respond 403
+}
+
 # Defines the (home_networks) snippet: the networks allowed to reach these sites.
 # It's host-specific, so it lives in /var/lib/homelab/config, not in this repo. Until it's set,
 # only loopback is allowed.
@@ -55,17 +69,8 @@ import /etc/caddy/allowed.caddyfile
 	@photos host photos.shiva.co
 	@beszel host dashboard.shiva.co
 
-	# Full Vaultwarden (including the web vault) from home and VPN; API-only from the
-	# Oracle VM's Cloudflare Tunnel over wg-home (when VAULT_TUNNEL_IP is set in caddy.env).
-	@vault_tunnel {
-		remote_ip {$VAULT_TUNNEL_IP:127.0.0.1}
-		path /api/* /identity/* /notifications/* /icons/* /attachments/* /sends/* /events/* /.well-known/* /alive
-	}
 	handle @vault {
 		handle @home {
-			reverse_proxy 127.0.0.1:8000
-		}
-		handle @vault_tunnel {
 			reverse_proxy 127.0.0.1:8000
 		}
 		respond 403

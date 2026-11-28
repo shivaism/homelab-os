@@ -94,12 +94,13 @@ check_sysusers() {
     grep -q '^caddy:[^:]*:901:' /tmp/smoke_root/etc/passwd
     grep -q '^vaultwarden:[^:]*:902:' /tmp/smoke_root/etc/passwd
     grep -q '^beszel:[^:]*:903:' /tmp/smoke_root/etc/passwd
+    grep -q '^cloudflared:[^:]*:904:' /tmp/smoke_root/etc/passwd
 }
 check "service users" check_sysusers
 
 # The rootless container users' subordinate ID ranges.
 check_subuid() {
-    for entry in 'caddy:2000000:65536' 'vaultwarden:2065536:65536' 'beszel:2131072:65536'; do
+    for entry in 'caddy:2000000:65536' 'vaultwarden:2065536:65536' 'beszel:2131072:65536' 'cloudflared:2196608:65536'; do
         grep -q "^${entry}\$" /etc/subuid
         grep -q "^${entry}\$" /etc/subgid
     done
@@ -261,6 +262,15 @@ check_beszel() {
     check_quadlet_for 903 beszel.container
 }
 check "beszel units" check_beszel
+
+# Cloudflare Tunnel: static ingress config is present and its rootless quadlet parses.
+check_cloudflared() {
+    grep -q '^u cloudflared 904 ' /usr/lib/sysusers.d/homelab.conf
+    test -s /etc/containers/systemd/users/904/cloudflared.container
+    test -s /usr/share/homelab/cloudflared/ingress.yml
+    check_quadlet_for 904 cloudflared.container
+}
+check "cloudflared units" check_cloudflared
 
 check "inotify" command -v inotifywait
 check "rsync" command -v rsync

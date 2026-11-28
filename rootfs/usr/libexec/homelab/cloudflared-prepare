@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Prepare /run/cloudflared/{credentials.json,config.yml} from the encrypted tunnel
+# credentials and the repo-managed ingress table before user@904.service starts.
+set -euo pipefail
+umask 077
+
+RUN_DIR="${CLOUDFLARED_RUN_DIR:-/run/cloudflared}"
+INGRESS_FILE="${CLOUDFLARED_INGRESS_FILE:-/usr/share/homelab/cloudflared/ingress.yml}"
+CRED_SRC="${CREDENTIALS_DIRECTORY:-/run/credentials/homelab-cloudflared-creds.service}/cloudflared.json"
+
+[ -s "$CRED_SRC" ] || {
+    echo "missing decrypted cloudflared credentials at $CRED_SRC" >&2
+    exit 1
+}
+[ -s "$INGRESS_FILE" ] || {
+    echo "missing ingress config at $INGRESS_FILE" >&2
+    exit 1
+}
+
+tunnel_id="$(jq -er '.TunnelID' "$CRED_SRC")"
+case "$tunnel_id" in
+    ''|*[!0-9a-fA-F-]*)
+        echo "unexpected TunnelID format in $CRED_SRC" >&2
+        exit 1
+        ;;
+esac
+
+if [ "$(id -u)" -eq 0 ]; then
+    install -d -m 0750 -o cloudflared -g cloudflared "$RUN_DIR"
+    install -m 0400 -o cloudflared -g cloudflared "$CRED_SRC" "$RUN_DIR/credentials.json"
+else
+    mkdir -p "$RUN_DIR"
+    chmod 0750 "$RUN_DIR"
+    install -m 0400 "$CRED_SRC" "$RUN_DIR/credentials.json"
+fi
+
+tmp="$RUN_DIR/config.yml.tmp"
+{
+    printf 'tunnel: %s\n' "$tunnel_id"
+    printf 'credentials-file: /etc/cloudflared/credentials.json\n'
+    printf 'metrics: 127.0.0.1:20241\n'
+    cat "$INGRESS_FILE"
+} > "$tmp"
+chmod 0400 "$tmp"
+if [ "$(id -u)" -eq 0 ]; then
+    chown cloudflared:cloudflared "$tmp"
+fi
+mv -f "$tmp" "$RUN_DIR/config.yml"
