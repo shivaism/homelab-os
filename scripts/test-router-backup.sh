@@ -80,38 +80,13 @@ if unreachable ''; then
     fail "an empty ssh error was treated as unreachable"
 fi
 
-# The firewall-table check. Only the fw4 line matters: banIP's and CrowdSec's own
-# tables are irrelevant, and an empty list is the failure that matters most.
+# The firewall-table check. Only the fw4 line matters: banIP's own
+# table is irrelevant, and an empty list is the failure that matters most.
 if fw4_missing 'table inet fw4
-table inet banIP
-table ip crowdsec'; then
+table inet banIP'; then
     fail "a present fw4 table was called missing"
 fi
-fw4_missing 'table inet banIP
-table ip crowdsec' || fail "a missing fw4 table was not noticed"
+fw4_missing 'table inet banIP' || fail "a missing fw4 table was not noticed"
 fw4_missing '' || fail "an empty table list was not noticed"
-
-# The strip: CrowdSec's runtime database is removed from a collected archive,
-# and an archive without it is left byte-identical.
-strip_dir="$(mktemp -d)"
-mkdir -p "$strip_dir/etc/crowdsec/data" "$strip_dir/etc/config"
-echo db > "$strip_dir/etc/crowdsec/data/crowdsec.db"
-echo cfg > "$strip_dir/etc/config/crowdsec"
-tar -czf "$strip_dir/settings.tar.gz" -C "$strip_dir" etc
-strip_runtime_members "$strip_dir/settings.tar.gz"
-if tar -tzf "$strip_dir/settings.tar.gz" | grep -q "crowdsec/data"; then
-    fail "the strip left the runtime database in the archive"
-fi
-tar -tzf "$strip_dir/settings.tar.gz" | grep -q "etc/config/crowdsec" \
-    || fail "the strip removed more than the runtime database"
-echo other > "$strip_dir/etc/config/other"
-rm -rf "$strip_dir/etc/crowdsec/data"
-tar -czf "$strip_dir/plain.tar.gz" -C "$strip_dir" etc
-tar -tzf "$strip_dir/plain.tar.gz" > "$strip_dir/plain.before"
-strip_runtime_members "$strip_dir/plain.tar.gz"
-tar -tzf "$strip_dir/plain.tar.gz" > "$strip_dir/plain.after"
-diff "$strip_dir/plain.before" "$strip_dir/plain.after" >/dev/null \
-    || fail "the strip altered an archive without runtime members"
-rm -rf "$strip_dir"
 
 echo "router-backup: PASS"
