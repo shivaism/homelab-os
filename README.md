@@ -19,7 +19,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 - [SSH access](#ssh-access) (`Managing keys`, `Router key`, `Automation account`)
 - [Monitoring and maintenance](#monitoring-and-maintenance) (`Monitoring and alerts`, `Drive health`, `Scheduled tasks`, `Upgrades`)
 - [Image builds and signing](#image-builds-and-signing)
-- [Network, DNS and routing](#network-dns-and-routing) (`Topology`, `DNS`, `Dynamic DNS`, `Checks and runbooks`)
+- [Network, DNS and routing](#network-dns-and-routing) (`Topology`, `DNS`, `Checks and runbooks`)
 - [Known gaps](#known-gaps)
 
 ---
@@ -111,7 +111,6 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
 10. [GitHub project export](#github-project-export) — encrypt fine-grained token and enable timer
 11. [Google Photos upload (gotohp)](#google-photos-upload-gotohp) — encrypt `gotohp.config`
 12. [Beszel](#beszel) — create hub admin, configure server + router and AP agents
-13. [Dynamic DNS](#dynamic-dns) — configure Cloudflare DDNS on the OpenWrt router
 
 ---
 
@@ -429,7 +428,7 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 
 ### Caddy
 
-Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`). All sites below are restricted to LAN and VPN clients.
+Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`). All sites below are restricted to LAN and VPN clients, except `vault.shiva.co` client API paths (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`), which also accept requests from `VAULT_TUNNEL_IP` (the Oracle VM's `wg-home` address for its API-only Cloudflare Tunnel; the browser web vault `/` stays LAN/VPN-only).
 
 | Site | Upstream | Notes |
 |---|---|---|
@@ -442,12 +441,12 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 <details>
 <summary>One-time setup: Caddy</summary>
 
-1. Create a Cloudflare API token (*Zone → DNS → Edit* for `shiva.co`, separate from DDNS) and encrypt it:
+1. Create a Cloudflare API token (*Zone → DNS → Edit* for `shiva.co`) and encrypt it:
    ```bash
    read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
      --name=cloudflare_token - /var/lib/homelab/secrets/cloudflare_token.cred && unset TOKEN
    ```
-2. Decrypt the token, edit the allow-list (fails closed to loopback until edited), and set router/AP addresses (bare IPs, no scheme or port):
+2. Decrypt the token, edit the allow-list (fails closed to loopback until edited), and set the router, AP, and optional tunnel peer addresses (bare IPs, no scheme or port):
    ```bash
    sudo systemctl restart homelab-caddy-creds.service
    sudoedit /var/lib/homelab/config/caddy-allowed.caddyfile
@@ -463,6 +462,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
    ```env
    ROUTER_ADDRESS=<router-address>
    AP_ADDRESS=<ap-address>
+   VAULT_TUNNEL_IP=<vm-tunnel-address>
    ```
 3. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns `caddy-allowed.caddyfile` for `:ro,z` relabeling), then restart and verify Caddy:
    ```bash
@@ -474,7 +474,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 
 ### Vaultwarden
 
-Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`. Admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists.
+Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`. Admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists. Bitwarden mobile/desktop apps and browser extensions sync off-VPN through the Oracle VM's API-only Cloudflare Tunnel (`oracle-vps`), while the browser web vault requires LAN or WireGuard.
 
 <details>
 <summary>One-time setup: Vaultwarden account creation</summary>
@@ -691,12 +691,12 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-
 
 ## Network, DNS and routing
 
-Real addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share; never commit them): `<router-address>`, `<server-address>`, `<ap-address>`, `<home-wan-address>`, `<oracle-address>`, `<vpn-client-subnet>`.
+Real addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share; never commit them): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vm-tunnel-address>`, `<vpn-client-subnet>`.
 
 ### Topology
 
-- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall).
-- **WireGuard VPN** terminates on the Oracle VM (`oracle-vps`) and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
+- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; remote access and off-VPN Vaultwarden API sync both enter through the Oracle VM (`oracle-vps`) over `wg-home`.
+- **WireGuard VPN** terminates on the Oracle VM (`oracle-vps`) and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH, and allows `<vm-tunnel-address>` → `<server-address>:443` for the Vaultwarden API tunnel.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
 
 ### DNS
@@ -704,36 +704,11 @@ Real addresses live privately in `~/Projects/network-topology/network-values.md`
 | Name | Answered by | Result |
 |---|---|---|
 | `*.shiva.co` | Router (`address='/shiva.co/<server-address>'`) | `<server-address>` (no public wildcard in Cloudflare) |
-| `gateway.shiva.co` | Router `server=` → Cloudflare A record (DDNS) | `<home-wan-address>` |
+| `vault.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: direct LAN/VPN locally, API-only tunnel off-VPN |
 | `vpn.shiva.co` | Router `server=` → Cloudflare CNAME → `oracle.shiva.co` | `<oracle-address>` |
 | Other public names | Router `server=` → Cloudflare | Public record |
 
-Every public `shiva.co` name needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server).
-
-### Dynamic DNS
-
-The OpenWrt router runs `ddns-scripts` + Cloudflare v4 to keep only `gateway.shiva.co` pointed at `<home-wan-address>` (short TTL; `vpn.shiva.co` points to the Oracle VM's reserved IP, not `gateway`). Expect a brief VPN tunnel blip when the home WAN IP changes. Check `logread -e ddns` if updates stall.
-
-<details>
-<summary>One-time setup: DDNS on the OpenWrt router</summary>
-
-1. Create a dedicated Cloudflare API token (*Zone → DNS → Edit*, separate from Caddy's) and install `ddns-scripts` + `ddns-scripts-cloudflare` (`apk add` on OpenWrt 25.12, or `opkg install`).
-2. Add to `/etc/config/ddns` (keep token on the router only; backed up encrypted by `router-backup`):
-   ```text
-   config service 'gateway'
-       option enabled '1'
-       option service_name 'cloudflare.com-v4'
-       option domain 'gateway.shiva.co'
-       option username 'shiva.co'
-       option password '<api-token>'
-       option use_https '1'
-       option ip_source 'web'
-       option check_interval '10'
-       option check_unit 'minutes'
-   ```
-3. Restart and verify: `/etc/init.d/ddns restart && logread -e ddns`.
-
-</details>
+Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add a `server=/vault.shiva.co/...` line on the router so LAN and VPN clients hit `<server-address>` directly.
 
 ### Checks and runbooks
 
