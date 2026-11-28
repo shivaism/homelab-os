@@ -523,7 +523,7 @@ Rootless container (`cloudflared`, UID 904, `Network=host`) making an outbound c
 
 To expose another homelab service through this tunnel later (keeping the same encrypted credentials and tunnel):
 
-1. Add a `handle @<service>` block inside `http://127.0.0.1:8081` in `rootfs/usr/share/homelab/caddy/Caddyfile`.
+1. Add a `handle @<service>` block inside `http://:8081` in `rootfs/usr/share/homelab/caddy/Caddyfile`.
 2. Add the matching `hostname` (and optional `path` regex) rule targeting `http://127.0.0.1:8081` above `- service: http_status:404` in `rootfs/usr/share/homelab/cloudflared/ingress.yml`.
 3. Create the DNS CNAME (`cloudflared tunnel route dns homelab <service>.shiva.co`) and leave the router without a `server=/<service>.shiva.co/...` override so LAN and VPN clients continue hitting Caddy directly.
 
@@ -536,16 +536,14 @@ To expose another homelab service through this tunnel later (keeping the same en
    cloudflared tunnel create homelab
    cloudflared tunnel route dns homelab vault.shiva.co
    ```
-2. Copy the generated `~/.cloudflared/<tunnel-id>.json` onto the server, encrypt it with `systemd-creds`, delete the plaintext JSON, and start the units:
+2. Stream `~/.cloudflared/<tunnel-id>.json` over SSH directly into `systemd-creds encrypt` and start the units:
    ```bash
-   scp ~/.cloudflared/<tunnel-id>.json shiva@homelab.local:/tmp/cloudflared.json
    ssh shiva@homelab.local '
      sudo systemd-creds encrypt --with-key=host --name=cloudflared.json \
-       /tmp/cloudflared.json /var/lib/homelab/secrets/cloudflared.json.cred &&
-     rm -f /tmp/cloudflared.json &&
-     sudo systemctl start homelab-cloudflared-creds.service &&
-     sudo systemctl --user -M cloudflared@ start cloudflared.service
-   '
+       - /var/lib/homelab/secrets/cloudflared.json.cred &&
+     sudo systemctl restart homelab-cloudflared-creds.service &&
+     sudo systemctl --user -M cloudflared@ restart cloudflared.service
+   ' < ~/.cloudflared/<tunnel-id>.json
    ```
 3. Verify readiness: `curl -fsS http://127.0.0.1:20241/ready`.
 

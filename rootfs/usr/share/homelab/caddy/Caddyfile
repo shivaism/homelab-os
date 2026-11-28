@@ -39,7 +39,8 @@ http://127.0.0.1:2020 {
 
 # Loopback origin for homelab's rootless cloudflared container (Network=host).
 # Only routes explicitly allowed here and in cloudflared's ingress.yml are exposed.
-http://127.0.0.1:8081 {
+http://:8081 {
+	bind 127.0.0.1
 	@vault_api {
 		host vault.shiva.co
 		path /api/* /identity/* /notifications/* /icons/* /attachments/* /sends/* /events/* /.well-known/* /alive

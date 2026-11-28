@@ -37,7 +37,7 @@ if [ "$last_svc" != "http_status:404" ]; then
     echo "$ingress must end with '- service: http_status:404' (found: $last_svc)" >&2
     missing=1
 fi
-caddy_tunnel="$(awk '/^http:\/\/127\.0\.0\.1:8081 \{/,/^\}/' "$caddyfile")"
+caddy_tunnel="$(awk '/^http:\/\/:8081 \{/,/^\}/' "$caddyfile")"
 while IFS= read -r host; do
     if ! printf '%s\n' "$caddy_tunnel" | grep -qF "host $host"; then
         echo "cloudflared ingress host $host has no matching handler in Caddy :8081" >&2
