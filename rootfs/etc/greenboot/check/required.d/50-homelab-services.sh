@@ -18,7 +18,6 @@ wait_active() {
 }
 
 wait_active sshd.service
-wait_active cockpit.socket
 wait_active chronyd.service
 
 # The data disk is optional (nofail). Only require the photo service when the disk

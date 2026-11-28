@@ -50,7 +50,6 @@ import /etc/caddy/allowed.caddyfile
 	@vault host vault.shiva.co
 	@home_page host home.shiva.co
 	@router host router.shiva.co
-	@cockpit host cockpit.shiva.co
 	@wifi host wifi.shiva.co
 	@photos host photos.shiva.co
 	@beszel host dashboard.shiva.co
@@ -76,19 +75,6 @@ import /etc/caddy/allowed.caddyfile
 	handle @router {
 		handle @home {
 			reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1} {
-				transport http {
-					tls_insecure_skip_verify
-				}
-			}
-		}
-		respond 403
-	}
-
-	# Only from the allow-listed networks (home and VPN): Cockpit on this server. Cockpit only accepts requests from
-	# the origins listed in cockpit.conf, so cockpit.shiva.co must be listed there.
-	handle @cockpit {
-		handle @home {
-			reverse_proxy https://127.0.0.1:9090 {
 				transport http {
 					tls_insecure_skip_verify
 				}

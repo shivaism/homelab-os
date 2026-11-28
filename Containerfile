@@ -5,7 +5,6 @@
 FROM quay.io/fedora/fedora-bootc:latest
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
-# Cockpit: cockpit-ws provides cockpit.socket, which the other cockpit packages need.
 # Backup & sync: restic, rclone, rsync, inotify-tools, sqlite (consistent sqlite3 .backup dumps)
 # Time: chrony (TLS certificates and TOTP codes depend on an accurate clock)
 # Admin & alerts: sudo, msmtp (email alerts), openssl (cert checks)
@@ -24,9 +23,6 @@ FROM quay.io/fedora/fedora-bootc:latest
 # mask firewalld (filtering happens on the router), and purge dnf caches in one layer so
 # caches and removed packages don't stay behind in earlier OCI layers.
 RUN dnf install -y \
-        cockpit-ws \
-        cockpit-system \
-        cockpit-podman \
         restic \
         rclone \
         sqlite \
@@ -112,7 +108,6 @@ RUN chmod 0440 /etc/sudoers.d/agent \
     && visudo -cf /etc/sudoers.d/agent \
     && ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade \
     && systemctl enable \
-        cockpit.socket \
         sshd.service \
         chronyd.service \
         smartd.service \

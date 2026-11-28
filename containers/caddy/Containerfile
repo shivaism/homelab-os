@@ -3,7 +3,7 @@
 # Cloudflare token never goes to a third-party image.
 #
 # Tracks the latest Caddy and latest plugin on each build, as the rest of the
-# system does. The weekly CI build and Podman's daily auto-update keep it current.
+# system does. The monthly CI build and Podman's daily auto-update keep it current.
 FROM docker.io/library/caddy:builder AS builder
 RUN xcaddy build --with github.com/caddy-dns/cloudflare
 
