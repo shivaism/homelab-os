@@ -122,12 +122,14 @@ grep -q "waiting, changed in the last minute: just-saved.jpg" "$work/log" \
     || fail "the run did not report the file it left waiting"
 
 # An outbox write failure exits non-zero so systemd marks the unit failed instead of hiding it.
-rm -rf "$PHOTOS_SCRATCH/Outbox"
-printf 'blocker' > "$PHOTOS_SCRATCH/Outbox"
+chmod 0555 "$PHOTOS_SCRATCH/Outbox"
 add_photo outbox-fail.jpg "2021:10:01 10:00:00"
 if run_ingest; then
+    chmod 0755 "$PHOTOS_SCRATCH/Outbox"
     fail "photos-ingest exited 0 when copying into Outbox failed"
 fi
-rm -f "$PHOTOS_SCRATCH/Outbox"
+chmod 0755 "$PHOTOS_SCRATCH/Outbox"
+grep -q "could not copy into outbox: outbox-fail.jpg" "$work/log" \
+    || fail "outbox write failure was not logged"
 
 echo "photos-ingest rules: PASS"

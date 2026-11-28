@@ -88,7 +88,7 @@ grep -q "unexpected release tag" "$work/out" || fail "bad tag: wrong message"
 
 # 7. Fresh build (no installed binary): skips 2-day-old v1.2.0 and picks 14-day-old v1.1.0.
 # Cutoff for GOTOHP_NOW_EPOCH=1700000000 (2023-11-14T22:13:20Z) minus 7d is 2023-11-07T22:13:20Z.
-rm -rf "$work/bin"
+rm -rf "${work:?}/bin"
 make_release v1.2.0 "binary 1.2.0"
 make_release v1.2.1 "binary 1.2.1"
 make_release v1.2.2 "binary 1.2.2"

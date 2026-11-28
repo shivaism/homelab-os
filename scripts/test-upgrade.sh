@@ -55,7 +55,8 @@ rm -f "$work/sys/extra.bak"
 # Symlink on sys is replaced from valid sec copy.
 ln -sf /nonexistent "$work/sys/credential.secret"
 run_creds
-[ ! -L "$work/sys/credential.secret" ] && cmp -s "$work/sys/credential.secret" "$work/sec/credential.secret" \
+[ ! -L "$work/sys/credential.secret" ] || fail "creds-key-sync left a symlink on sys"
+cmp -s "$work/sys/credential.secret" "$work/sec/credential.secret" \
     || fail "creds-key-sync did not replace symlinked sys key from sec"
 
 # Diverging copies fail without overwriting either file.
