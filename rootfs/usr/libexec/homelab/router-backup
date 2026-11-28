@@ -87,10 +87,14 @@ backup_device() {
         mkdir -p /tmp/hb-bundle &&
         cp /etc/openwrt_release /etc/board.json /etc/apk/world /tmp/hb-bundle/ &&
         apk list -I > /tmp/hb-bundle/installed.txt &&
-        if nft list tables > /tmp/hb-bundle/nft-tables 2>/dev/null; then
-            echo 0 > /tmp/hb-bundle/nft.rc
+        if command -v nft >/dev/null; then
+            if nft list tables > /tmp/hb-bundle/nft-tables 2>/dev/null; then
+                echo 0 > /tmp/hb-bundle/nft.rc
+            else
+                echo $? > /tmp/hb-bundle/nft.rc
+            fi
         else
-            echo $? > /tmp/hb-bundle/nft.rc
+            echo 127 > /tmp/hb-bundle/nft.rc
         fi &&
         tar -C /tmp/hb-bundle -cf - .
     ' > "$tmp/metadata.tar" 2> "$tmp/bundle.err"; then
@@ -115,6 +119,12 @@ backup_device() {
                 "no inet fw4 table on $alias: no firewall rules are loaded. Restart the firewall detached, so a dropped session cannot kill the load, and verify with nft list tables." \
                 || echo "could not send the missing-fw4 alert for $alias" >&2
         fi
+    elif [ "$nft_rc" = 127 ]; then
+        # A device without a firewall package — the access point, which bridges
+        # into the router and has nothing to filter — has no ruleset to lose,
+        # so the check does not apply to it. Said plainly, so the line does not
+        # read like a fault.
+        echo "$alias: no nft on this device; the firewall check does not apply"
     else
         echo "$alias: could not read the nft tables, skipping the firewall check"
     fi
