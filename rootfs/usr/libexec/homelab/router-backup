@@ -50,6 +50,24 @@ fw4_missing() {
     case "$1" in *"table inet fw4"*) return 1 ;; *) return 0 ;; esac
 }
 
+# strip_runtime_members <archive>: removes runtime-state members the device's
+# collector includes but no backup should carry — CrowdSec's alert database on
+# the router churns daily and is read live while its service writes it, so the
+# db+wal pair risks being torn on restore and makes every archive differ. The
+# collector includes the tree regardless of /etc/sysupgrade.conf (an edit to
+# that file demonstrably changed nothing), so the strip happens here, on the
+# copy this run already holds.
+strip_runtime_members() {
+    local archive="$1" work
+    tar -tzf "$archive" 2>/dev/null | grep -q "^etc/crowdsec/data/" || return 0
+    work="$(mktemp -d "$(dirname "$archive")/strip-XXXXXX")" || return 1
+    tar -xzf "$archive" -C "$work" || { rm -rf "$work"; return 1; }
+    rm -rf "$work/etc/crowdsec/data"
+    tar -czf "$archive.new" -C "$work" etc || { rm -rf "$work"; return 1; }
+    mv -f "$archive.new" "$archive"
+    rm -rf "$work"
+}
+
 backup_device() {
     local alias="$1" dir="$base/$1" tmp tables nft_rc
     mkdir -p "$dir" || return 1
@@ -72,6 +90,8 @@ backup_device() {
         return 1
     fi
     rm -f "$tmp/ssh.err"
+    strip_runtime_members "$tmp/settings.tar.gz" \
+        || echo "$alias: could not strip the runtime database; the archive is kept as collected" >&2
     # The metadata arrives in a second session, so a run costs two SSH connections per
     # device instead of six. Both transfers land in files and are read from them: nothing
     # crosses a pipe, because a streamed extraction once lost the archive's biggest member
@@ -87,10 +107,14 @@ backup_device() {
         mkdir -p /tmp/hb-bundle &&
         cp /etc/openwrt_release /etc/board.json /etc/apk/world /tmp/hb-bundle/ &&
         apk list -I > /tmp/hb-bundle/installed.txt &&
-        if nft list tables > /tmp/hb-bundle/nft-tables 2>/dev/null; then
-            echo 0 > /tmp/hb-bundle/nft.rc
+        if command -v nft >/dev/null; then
+            if nft list tables > /tmp/hb-bundle/nft-tables 2>/dev/null; then
+                echo 0 > /tmp/hb-bundle/nft.rc
+            else
+                echo $? > /tmp/hb-bundle/nft.rc
+            fi
         else
-            echo $? > /tmp/hb-bundle/nft.rc
+            echo 127 > /tmp/hb-bundle/nft.rc
         fi &&
         tar -C /tmp/hb-bundle -cf - .
     ' > "$tmp/metadata.tar" 2> "$tmp/bundle.err"; then
@@ -115,6 +139,12 @@ backup_device() {
                 "no inet fw4 table on $alias: no firewall rules are loaded. Restart the firewall detached, so a dropped session cannot kill the load, and verify with nft list tables." \
                 || echo "could not send the missing-fw4 alert for $alias" >&2
         fi
+    elif [ "$nft_rc" = 127 ]; then
+        # A device without a firewall package — the access point, which bridges
+        # into the router and has nothing to filter — has no ruleset to lose,
+        # so the check does not apply to it. Said plainly, so the line does not
+        # read like a fault.
+        echo "$alias: no nft on this device; the firewall check does not apply"
     else
         echo "$alias: could not read the nft tables, skipping the firewall check"
     fi
