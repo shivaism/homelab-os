@@ -27,7 +27,7 @@ Building the host as an immutable `bootc` container image eliminates configurati
 - **Atomic upgrades and rollback:** Weekly updates stage and apply as whole OSTree deployments, and `greenboot` automatically rolls back to the previous image if a boot check fails.
 - **Clean state separation:** Because the OS itself is stateless, recovering from a failed boot drive only requires installing `:stable` and restoring `/var/lib/homelab/` and `/var/srv/data/`.
 
-Because this repository and its published image are **public**, neither contains secrets, passwords, private keys, or real IP addresses. Real LAN and WAN addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`).
+Because this repository and its published image are **public**, neither contains secrets, passwords, private keys, or real IP addresses. Real LAN and WAN addresses live in the private `network-topology` repository.
 
 - **In the image:** packages, systemd units, rootless quadlets, `sshd` policy, authorised public keys, and service users (`rootfs/usr/lib/sysusers.d/homelab.conf`).
 - **On the host only:** console break-glass and Samba passwords, encrypted `systemd-creds` secrets (`/var/lib/homelab/secrets/`), alerting config, network allow-lists, and data disk contents.
