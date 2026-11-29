@@ -1,8 +1,10 @@
-# Endpoints to check, as "name URL". One failure may be a blip, so an alert fires
-# after three consecutive failed hourly checks. The internet canary is external:
-# if it fails together with the local services, the server has lost its network;
-# if it alone fails, the loss is upstream of the server.
-caddy-health http://127.0.0.1:2020/health
-vaultwarden http://127.0.0.1:8000/alive
-beszel-hub http://127.0.0.1:8090/
+# Endpoints to check, as "name URL [edge]". One failure may be a blip, so an alert
+# fires after three consecutive failed hourly checks. The internet canary is external:
+# if it fails together with the local services, the server has lost its network; if it
+# alone fails, the loss is upstream of the server. Entries marked "edge" resolve via
+# Cloudflare DoH when cloudflared.json.cred is enrolled so the probe traverses the
+# public Cloudflare Tunnel rather than split-horizon LAN DNS.
 internet https://example.com
+vaultwarden https://vault.shiva.co/alive edge
+caddy-health http://127.0.0.1:2020/health
+beszel-hub https://dashboard.shiva.co/

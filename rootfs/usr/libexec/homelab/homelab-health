@@ -160,13 +160,50 @@ check_smart() {
     done < "$HEALTH_DIR/expected-drives"
 }
 
+# The GitHub repo export. Only checked when its timer is running, since the
+# export stays off until the token is set up (see the README).
+check_exports() {
+    local stamp="$GITHUB_EXPORT_STAMP" mtime age_h
+    if ! systemctl is-active --quiet github-export.timer; then
+        note "ℹ️ github export: timer not enabled"
+        return
+    fi
+    if ! mountpoint -q "$DATA_ROOT"; then
+        return
+    fi
+    if [ ! -f "$stamp" ]; then
+        raise github-export high "The GitHub export has never succeeded"
+        note "❌ github export: never succeeded"
+        return
+    fi
+    mtime="$(stat -c %Y "$stamp" 2>/dev/null || true)"
+    case "$mtime" in ''|*[!0-9]*)
+        raise github-export high "Could not read timestamp for GitHub export"
+        note "❌ github export: unreadable timestamp"
+        return
+        ;;
+    esac
+    age_h=$(( (now - mtime) / 3600 ))
+    if [ "$age_h" -gt 26 ]; then
+        raise github-export high "The GitHub export last succeeded ${age_h}h ago"
+        note "❌ github export: last success ${age_h}h ago"
+    else
+        note "✅ github export: ${age_h}h ago"
+    fi
+}
+
 # Backups listed in expected-backups. Each built-in backup gates on the same condition as
 # its systemd unit so unconfigured targets do not raise urgent alerts during staggered setup.
 check_backups() {
-    local name stamp mtime age_h
+    local name label stamp mtime age_h
     while read -r name _; do
         case "$name" in ''|'#'*) continue ;; esac
+        label="$name"
         case "$name" in
+            github-export)
+                check_exports
+                continue
+                ;;
             restic)
                 if [ ! -e "$SECRETS_DIR/restic_password.cred" ] || [ ! -e "$SECRETS_DIR/rclone.conf.cred" ]; then
                     note "ℹ️ restic: setup not done"
@@ -174,8 +211,9 @@ check_backups() {
                 fi
                 ;;
             vaultwarden-dump)
+                label="vaultwarden"
                 if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/vaultwarden/db.sqlite3" ]; then
-                    note "ℹ️ vaultwarden-dump: setup not done"
+                    note "ℹ️ vaultwarden: setup not done"
                     continue
                 fi
                 ;;
@@ -188,57 +226,25 @@ check_backups() {
         esac
         stamp="$STATE/backups/$name"
         if [ ! -f "$stamp" ]; then
-            raise "backup-$name" urgent "Backup $name has never succeeded"
-            note "❌ $name: never succeeded"
+            raise "backup-$name" urgent "Backup $label has never succeeded"
+            note "❌ $label: never succeeded"
             continue
         fi
         mtime="$(stat -c %Y "$stamp" 2>/dev/null || true)"
         case "$mtime" in ''|*[!0-9]*)
-            raise "backup-$name" urgent "Could not read timestamp for backup $name"
-            note "❌ $name: unreadable timestamp"
+            raise "backup-$name" urgent "Could not read timestamp for backup $label"
+            note "❌ $label: unreadable timestamp"
             continue
             ;;
         esac
         age_h=$(( (now - mtime) / 3600 ))
         if [ "$age_h" -gt 26 ]; then
-            raise "backup-$name" urgent "Backup $name last succeeded ${age_h}h ago"
-            note "❌ $name: last success ${age_h}h ago"
+            raise "backup-$name" urgent "Backup $label last succeeded ${age_h}h ago"
+            note "❌ $label: last success ${age_h}h ago"
         else
-            note "✅ $name: ${age_h}h ago"
+            note "✅ $label: ${age_h}h ago"
         fi
     done < "$HEALTH_DIR/expected-backups"
-}
-
-# The GitHub repo export. Only checked when its timer is running, since the
-# export stays off until the token is set up (see the README).
-check_exports() {
-    local stamp="$GITHUB_EXPORT_STAMP" mtime age_h
-    if ! systemctl is-active --quiet github-export.timer; then
-        note "ℹ️ GitHub export: timer not enabled"
-        return
-    fi
-    if ! mountpoint -q "$DATA_ROOT"; then
-        return
-    fi
-    if [ ! -f "$stamp" ]; then
-        raise github-export high "The GitHub export has never succeeded"
-        note "❌ GitHub export: never succeeded"
-        return
-    fi
-    mtime="$(stat -c %Y "$stamp" 2>/dev/null || true)"
-    case "$mtime" in ''|*[!0-9]*)
-        raise github-export high "Could not read timestamp for GitHub export"
-        note "❌ GitHub export: unreadable timestamp"
-        return
-        ;;
-    esac
-    age_h=$(( (now - mtime) / 3600 ))
-    if [ "$age_h" -gt 26 ]; then
-        raise github-export high "The GitHub export last succeeded ${age_h}h ago"
-        note "❌ GitHub export: last success ${age_h}h ago"
-    else
-        note "✅ GitHub export: ${age_h}h ago"
-    fi
 }
 
 # The certificate Caddy serves on 443. Reading it over the network also catches a
@@ -247,8 +253,12 @@ check_exports() {
 # Caddy may not be serving yet when the first post-boot run happens, and one
 # false page at high priority is worse than three hours' delay.
 check_cert() {
-    local host cert end fails n
+    local host label cert end fails n mon day year mm exp_date
     host="$(cat "$HEALTH_DIR/cert-host")"
+    case "$host" in
+        *.*.*) label="*.${host#*.}" ;;
+        *) label="$host" ;;
+    esac
     cert="$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null)"
     # The end date doubles as the parse check: openssl x509 fails on output it cannot
     # parse, so a hung connection, a garbage page or no answer all land in the
@@ -259,22 +269,34 @@ check_cert() {
         n=$((n + 1))
         echo "$n" > "$fails"
         if [ "$n" -ge 3 ]; then
-            raise cert-unreadable high "Could not read the certificate for $host from Caddy ($n hours)"
-            note "❌ certificate $host: unreadable ($n hours)"
+            raise cert-unreadable high "Could not read the certificate for $label from Caddy ($n hours)"
+            note "❌ certificate $label: unreadable ($n hours)"
         else
-            note "⚠️ certificate $host: unreadable ($n)"
+            note "⚠️ certificate $label: unreadable ($n)"
         fi
         return
     fi
     end="${end#notAfter=}"
     rm -f "$STATE/cert-unreadable"
+    mon=""; day=""; year=""; mm=""
+    read -r mon day _ year _ <<< "$end" || true
+    case "$mon" in
+        Jan) mm=01 ;; Feb) mm=02 ;; Mar) mm=03 ;; Apr) mm=04 ;;
+        May) mm=05 ;; Jun) mm=06 ;; Jul) mm=07 ;; Aug) mm=08 ;;
+        Sep) mm=09 ;; Oct) mm=10 ;; Nov) mm=11 ;; Dec) mm=12 ;;
+    esac
+    if [ -n "$mm" ] && [[ "$day" =~ ^[0-9]{1,2}$ ]] && [[ "$year" =~ ^[0-9]{4}$ ]]; then
+        printf -v exp_date '%s-%s-%02d' "$year" "$mm" "$((10#$day))"
+    else
+        exp_date="$end"
+    fi
     # Caddy renews the site certificate from Let's Encrypt well before it expires. If renewal
     # fails, the served certificate runs out eventually, so its expiry is the signal to watch.
     if printf '%s\n' "$cert" | openssl x509 -noout -checkend $((14 * 86400)) >/dev/null; then
-        note "✅ certificate $host: expires $end"
+        note "✅ certificate $label: expires $exp_date"
     else
-        note "❌ certificate $host: expires $end"
-        raise cert-expiry high "The certificate for $host expires within 14 days ($end)"
+        note "❌ certificate $label: expires $exp_date"
+        raise cert-expiry high "The certificate for $label expires within 14 days ($exp_date)"
     fi
 }
 
@@ -282,9 +304,23 @@ check_cert() {
 # canary. One failed probe may be a blip, so a service must fail three hourly runs
 # in a row (about three hours) before the urgent alert fires.
 probe_one() {
-    local name="$1" url="$2" fails n
+    local name="$1" url="$2" mode="${3:-}" fails n ok=false host ips
     fails="$STATE/probes/$name"
-    if curl -fsS -m 5 -o /dev/null "$url"; then
+    if [ "$mode" = edge ] && [ -f "$SECRETS_DIR/cloudflared.json.cred" ]; then
+        host="${url#https://}"
+        host="${host%%/*}"
+        host="${host%%:*}"
+        ips="$(curl -fsS -m 5 -H 'accept: application/dns-json' \
+            "https://1.1.1.1/dns-query?name=$host&type=A" 2>/dev/null \
+            | jq -r '[.Answer[]? | select(.type == 1) | .data] | join(",")' 2>/dev/null || true)"
+        case "$ips" in *[!0-9.,]*|'') ips="" ;; esac
+        if [ -n "$ips" ] && curl -fsS -m 5 -o /dev/null --resolve "$host:443:$ips" "$url"; then
+            ok=true
+        fi
+    elif curl -fsS -m 5 -o /dev/null "$url"; then
+        ok=true
+    fi
+    if "$ok"; then
         rm -f "$fails"
         note "✅ $name"
     else
@@ -302,14 +338,11 @@ probe_one() {
 }
 
 check_probes() {
-    local name url
-    while read -r name url _; do
+    local name url mode
+    while read -r name url mode _; do
         case "$name" in ''|'#'*) continue ;; esac
-        probe_one "$name" "$url"
+        probe_one "$name" "$url" "${mode:-}"
     done < "$HEALTH_DIR/probes"
-    if [ -f "$SECRETS_DIR/cloudflared.json.cred" ]; then
-        probe_one cloudflared http://127.0.0.1:20241/ready
-    fi
 }
 
 # Photos left in the inbox for more than a week. Photos are often reviewed over several
@@ -339,8 +372,8 @@ check_photos() {
 check_gotohp() {
     local status_file="$GOTOHP_STATE/upload-status.json" row
     if mountpoint -q "$DATA_ROOT" && [ -d "$DATA_ROOT/Photos" ]; then
-        local pending
-        pending="$(python3 - "$DATA_ROOT/Photos" "$GOTOHP_STATE/upload-ledger" <<'PY' 2>/dev/null || true
+        local pending_note
+        pending_note="$(python3 - "$DATA_ROOT/Photos" "$GOTOHP_STATE/upload-ledger" <<'PY' 2>/dev/null || true
 import os, stat, sys
 photos_dir = os.fsencode(sys.argv[1])
 ledger_path = sys.argv[2]
@@ -354,6 +387,7 @@ try:
         ledger = {r for r in f.read().split(b"\0") if r}
 except OSError:
     pass
+total = 0
 pending = 0
 for cur, dirs, files in os.walk(photos_dir):
     dirs[:] = [d for d in dirs if not d.startswith(b".")]
@@ -367,19 +401,17 @@ for cur, dirs, files in os.walk(photos_dir):
             continue
         if not stat.S_ISREG(st.st_mode):
             continue
+        total += 1
         rec = b"%d\t%d.%09d0\t%s" % (
             st.st_size, st.st_mtime_ns // 1_000_000_000, st.st_mtime_ns % 1_000_000_000, p
         )
         if rec not in ledger:
             pending += 1
-print(pending)
+icon = "✅" if pending == 0 else "⏳"
+print(f"{icon} backup pending: {pending:,} of {total:,}")
 PY
         )"
-        case "$pending" in
-            0) note "✅ files pending mirror backup: 0" ;;
-            *[!0-9]*|'') ;;
-            *) note "ℹ️ files pending mirror backup: $pending" ;;
-        esac
+        [ -n "$pending_note" ] && note "$pending_note"
     fi
     # homelab-gotohp-upload.service is Type=oneshot, so its ActiveState is "activating"
     # while running; unit_busy checks both active and activating.
@@ -511,27 +543,24 @@ write_status() {
     # overlapping the rewrite would otherwise email a truncated summary.
     {
         echo "Checked $(date '+%Y-%m-%d %H:%M %Z')"
-        # A .section marker becomes a header above the notes that follow it; a marker
-        # followed by no notes is an empty section and is dropped. The blank line
-        # separates sections, so the first one sits directly under the Checked stamp.
-        local header="" line emitted=0
-        while IFS= read -r line; do
-            case "$line" in .section\ *) header="${line#.section }"; continue ;; esac
-            if [ -n "$header" ]; then
-                [ "$emitted" -eq 0 ] || echo
-                echo "$header"
-                header=""
-                emitted=1
-            fi
-            printf '  %s\n' "$line"
-        done < "$STATUS_FILE"
-        echo
         echo "Alerts"
         if [ -s "$ACTIVE_FILE" ]; then
             cut -f3 "$ACTIVE_FILE" | sed 's/^/  ❌ /'
         else
             echo "  ✅ none"
         fi
+        # A .section marker becomes a header above the notes that follow it; a marker
+        # followed by no notes is an empty section and is dropped.
+        local header="" line
+        while IFS= read -r line; do
+            case "$line" in .section\ *) header="${line#.section }"; continue ;; esac
+            if [ -n "$header" ]; then
+                echo
+                echo "$header"
+                header=""
+            fi
+            printf '  %s\n' "$line"
+        done < "$STATUS_FILE"
     } > "$STATE/status.txt.tmp"
     mv "$STATE/status.txt.tmp" "$STATE/status.txt"
 }
@@ -540,16 +569,15 @@ write_status() {
 section Storage
 check_disks
 check_smart
-section Services
-check_units
-check_cert
-check_probes
-section Backups
-check_backups
-check_exports
 section Photos
 check_photos
 check_gotohp
+section Backups
+check_backups
+section Services
+check_units
+check_probes
+check_cert
 check_security
 send_alerts
 write_status

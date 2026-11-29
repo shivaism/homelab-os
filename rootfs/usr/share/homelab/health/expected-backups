@@ -1,5 +1,7 @@
-# Backups that must succeed. One name per line. Each backup job calls
-# backup-succeeded <name> on success. An alert fires after 26 hours with no success.
-vaultwarden-dump
+# Backups that must succeed, in report order. Each backup job calls
+# backup-succeeded <name> on success (github-export uses its own stamp).
+# An alert fires after 26 hours with no success.
 restic
 routers
+github-export
+vaultwarden-dump

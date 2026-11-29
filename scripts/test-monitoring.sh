@@ -21,7 +21,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$work/bin" "$work/health-dir" "$work/health-state" \
     "$work/alerting" "$work/secrets" "$work/gotohp-state" "$work/data"
 
-printf 'example.com\n' > "$work/health-dir/cert-host"
+printf 'vault.example.com\n' > "$work/health-dir/cert-host"
 : > "$work/health-dir/expected-drives"
 : > "$work/health-dir/expected-backups"
 : > "$work/health-dir/probes"
@@ -100,6 +100,13 @@ done
 if [ "$need_stdin" = 1 ]; then
     cat >> "${CURL_STDIN_LOG:-/dev/null}"
 fi
+case "$*" in
+    *dns-query*)
+        if [ -n "${STUB_DOH_JSON:-}" ]; then
+            printf '%s\n' "$STUB_DOH_JSON"
+        fi
+        ;;
+esac
 exit 0
 EOF
 cat > "$work/bin/notify-stub" <<'EOF'
@@ -282,8 +289,8 @@ grep -q $'^high\tSMART Temperature\t/dev/sda: 52 Celsius$' "$NOTIFY_LOG" \
 [ "$(find "$work/health-state/smart-pending" -name '*.alert' | wc -l | tr -d ' ')" = 0 ] \
     || fail "homelab-health did not remove delivered pending SMART alert"
 
-# --- Test 8: per-backup gating and symlinked expected-drives resolution ---
-printf 'vaultwarden-dump\nrestic\nrouters\n' > "$work/health-dir/expected-backups"
+# --- Test 8: per-backup gating, ordering, cert formatting, and symlinked expected-drives resolution ---
+cp "$repo/rootfs/usr/share/homelab/health/expected-backups" "$work/health-dir/expected-backups"
 touch "$work/secrets/restic_password.cred" "$work/secrets/rclone.conf.cred"
 mkdir -p "$work/health-state/backups"
 touch "$work/health-state/backups/restic"
@@ -316,11 +323,19 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
 [ ! -s "$NOTIFY_LOG" ] || fail "unconfigured routers/vaultwarden fired false alerts or by-label SMART failed: $(cat "$NOTIFY_LOG")"
-grep -q 'vaultwarden-dump: setup not done' "$work/health-state/status.txt" || fail "vaultwarden-dump was not skipped cleanly"
-grep -q 'routers: setup not done' "$work/health-state/status.txt" || fail "routers was not skipped cleanly"
+grep -qF '✅ certificate *.example.com: expires 2099-12-31' "$work/health-state/status.txt" \
+    || fail "expected wildcard cert expiry in YYYY-MM-DD: $(cat "$work/health-state/status.txt")"
+grep -qF 'ℹ️ github export: timer not enabled' "$work/health-state/status.txt" \
+    || fail "github export note missing or wrong label"
+grep -qF 'ℹ️ vaultwarden: setup not done' "$work/health-state/status.txt" \
+    || fail "vaultwarden backup was not skipped cleanly"
+grep -qF 'ℹ️ routers: setup not done' "$work/health-state/status.txt" \
+    || fail "routers was not skipped cleanly"
+awk '/restic:/{r=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} END{exit !(r && rt && g && v && r < rt && rt < g && g < v)}' \
+    "$work/health-state/status.txt" || fail "Backups order wrong: $(cat "$work/health-state/status.txt")"
 grep -q 'by-label/data: passed' "$work/health-state/status.txt" || fail "by-label drive did not resolve to /dev/sdb"
 
-# --- Test 9: cloudflared-prepare config assembly and conditional health probe ---
+# --- Test 9: cloudflared-prepare config assembly and end-to-end HTTPS probes ---
 mkdir -p "$work/cf-creds" "$work/cf-run"
 printf '{"AccountTag":"acct","TunnelSecret":"sec","TunnelID":"11111111-2222-3333-4444-555555555555"}\n' \
     > "$work/cf-creds/cloudflared.json"
@@ -339,6 +354,7 @@ grep -qx 'metrics: 127.0.0.1:20241' "$work/cf-run/config.yml" \
 grep -qF 'hostname: vault.shiva.co' "$work/cf-run/config.yml" \
     || fail "cloudflared-prepare missing ingress rules"
 
+cp "$repo/rootfs/usr/share/homelab/health/probes" "$work/health-dir/probes"
 : > "$CURL_LOG"
 PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
@@ -346,22 +362,40 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
-if grep -q '127.0.0.1:20241/ready' "$CURL_LOG"; then
-    fail "homelab-health probed cloudflared without cloudflared.json.cred"
+if grep -qE 'dns-query|--resolve' "$CURL_LOG"; then
+    fail "homelab-health used DoH/--resolve without cloudflared.json.cred: $(cat "$CURL_LOG")"
 fi
+grep -q 'https://vault.shiva.co/alive' "$CURL_LOG" || fail "missing vaultwarden HTTPS probe"
+grep -q 'https://dashboard.shiva.co/' "$CURL_LOG" || fail "missing beszel-hub HTTPS probe"
+awk '/failed units:/{fu=NR} /  ✅ internet$/{in_r=NR} /  ✅ vaultwarden$/{vw=NR} /  ✅ caddy-health$/{ch=NR} /  ✅ beszel-hub$/{bh=NR} /certificate \*\.example\.com: expires 2099-12-31/{ct=NR} END{exit !(fu && in_r && vw && ch && bh && ct && fu < in_r && in_r < vw && vw < ch && ch < bh && bh < ct)}' \
+    "$work/health-state/status.txt" || fail "Services order wrong: $(cat "$work/health-state/status.txt")"
 
 touch "$work/secrets/cloudflared.json.cred"
 : > "$CURL_LOG"
-PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+PATH="$work/bin:$PATH" STUB_DOH_JSON='{"Answer":[{"type":1,"data":"203.0.113.10"}]}' \
+    NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
-grep -q '127.0.0.1:20241/ready' "$CURL_LOG" \
-    || fail "homelab-health did not probe cloudflared when cloudflared.json.cred exists"
-grep -q 'cloudflared' "$work/health-state/status.txt" \
-    || fail "homelab-health missing cloudflared status note"
+grep -qF 'https://1.1.1.1/dns-query?name=vault.shiva.co&type=A' "$CURL_LOG" \
+    || fail "homelab-health did not resolve vault.shiva.co via DoH: $(cat "$CURL_LOG")"
+grep -qF -- '--resolve vault.shiva.co:443:203.0.113.10 https://vault.shiva.co/alive' "$CURL_LOG" \
+    || fail "homelab-health did not probe Cloudflare edge IP via --resolve: $(cat "$CURL_LOG")"
+grep -qF '  ✅ vaultwarden' "$work/health-state/status.txt" \
+    || fail "expected vaultwarden pass in status.txt: $(cat "$work/health-state/status.txt")"
+
+PATH="$work/bin:$PATH" STUB_DOH_JSON='{}' \
+    NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+grep -qF '⚠️ vaultwarden: not responding (1)' "$work/health-state/status.txt" \
+    || fail "expected vaultwarden warning on empty DoH response: $(cat "$work/health-state/status.txt")"
+: > "$work/health-dir/probes"
 
 # --- Test 10: Security section in homelab-digest + 1h auth failure spike alert in homelab-health ---
 cat > "$work/bin/journalctl" <<'EOF'
@@ -393,7 +427,7 @@ printf '198.51.100.1 # added on 2020-01-01 00:00:00\n198.51.100.2 # added on 209
     > "$work/rtar/etc/banip/banip.blocklist"
 tar -czf "$work/router-settings.tar.gz" -C "$work/rtar" etc
 printf 'Host oracle-status\n  HostName vpn.shiva.co\n' > "$work/oracle-ssh.conf"
-printf 'Checked 2026-11-29 13:00 KST\nStorage\n  ✅ /var: 3%% used\n\nAlerts\n  ✅ none\n' \
+printf 'Checked 2026-11-29 13:00 KST\nAlerts\n  ✅ none\n\nStorage\n  ✅ /var: 3%% used\n' \
     > "$work/sec-status.txt"
 
 : > "$NOTIFY_LOG"
@@ -414,8 +448,8 @@ grep -qF '⚠️ Router local auth bans: 1 (198.51.100.2)' "$NOTIFY_LOG" \
     || fail "digest missing Router local auth bans line: $(cat "$NOTIFY_LOG")"
 grep -qF '✅ Oracle CrowdSec SSH bans: 12' "$NOTIFY_LOG" \
     || fail "digest missing Oracle VM summary lines: $(cat "$NOTIFY_LOG")"
-awk '/^Security$/{s=NR} /^Alerts$/{a=NR} END{exit !(s && a && s < a)}' "$NOTIFY_LOG" \
-    || fail "Security section was not placed before Alerts"
+awk '/(\t|^)Alerts$/{a=NR} /^Storage$/{st=NR} /^Security$/{s=NR} END{exit !(a && st && s && a < st && st < s)}' "$NOTIFY_LOG" \
+    || fail "Digest section ordering wrong (expected Alerts < Storage < Security): $(cat "$NOTIFY_LOG")"
 
 : > "$NOTIFY_LOG"
 rm -rf "$work/health-state/alerts"
@@ -428,7 +462,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
 grep -q $'^high\t.*\tVaultwarden recorded 5 failed auth attempts in the past hour$' "$NOTIFY_LOG" \
     || fail "homelab-health did not alert on 1h Vaultwarden auth spike: $(cat "$NOTIFY_LOG")"
 
-# files pending mirror backup counts regular media files in Photos missing from upload-ledger.
+# backup pending counts regular media files in Photos missing from upload-ledger.
 mkdir -p "$work/data/Photos/2026" "$work/data/Photos/.tmp"
 printf 'a' > "$work/data/Photos/2026/confirmed.jpg"
 printf 'bb' > "$work/data/Photos/2026/pending1.heic"
@@ -454,8 +488,10 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
-grep -qF 'ℹ️ files pending mirror backup: 2' "$work/health-state/status.txt" \
-    || fail "expected 2 files pending mirror backup: $(cat "$work/health-state/status.txt")"
+grep -qF '⏳ backup pending: 2 of 3' "$work/health-state/status.txt" \
+    || fail "expected ⏳ backup pending: 2 of 3: $(cat "$work/health-state/status.txt")"
+awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Photos$/{p=NR} /^Backups$/{b=NR} /^Services$/{sv=NR} END{exit !(a && s && p && b && sv && a < s && s < p && p < b && b < sv)}' \
+    "$work/health-state/status.txt" || fail "status.txt section ordering wrong: $(cat "$work/health-state/status.txt")"
 
 python3 - "$work/gotohp-state/upload-ledger" \
     "$work/data/Photos/2026/confirmed.jpg" \
@@ -478,7 +514,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
-grep -qF '✅ files pending mirror backup: 0' "$work/health-state/status.txt" \
-    || fail "expected 0 files pending mirror backup: $(cat "$work/health-state/status.txt")"
+grep -qF '✅ backup pending: 0 of 3' "$work/health-state/status.txt" \
+    || fail "expected ✅ backup pending: 0 of 3: $(cat "$work/health-state/status.txt")"
 
 echo "PASS: all monitoring and service helper checks passed"
