@@ -418,7 +418,7 @@ esac
 EOF
 cat > "$work/bin/ssh" <<'EOF'
 #!/bin/bash
-printf '✅ oracle SSH logins: 0\n✅ oracle crowdsec SSH bans: 12\n'
+printf '✅ active VPN peers: 1 (laptop)\n✅ oracle SSH logins: 0\n✅ oracle crowdsec SSH bans: 12\n'
 EOF
 chmod +x "$work/bin/journalctl" "$work/bin/ssh"
 
@@ -446,6 +446,8 @@ grep -qF '✅ homelab SSH logins: 2 (shiva@192.0.2.10)' "$NOTIFY_LOG" \
     || fail "digest missing homelab SSH logins line: $(cat "$NOTIFY_LOG")"
 grep -qF '⚠️ router local auth bans: 1 (198.51.100.2)' "$NOTIFY_LOG" \
     || fail "digest missing router local auth bans line: $(cat "$NOTIFY_LOG")"
+grep -qF '✅ active VPN peers: 1 (laptop)' "$NOTIFY_LOG" \
+    || fail "digest missing active VPN peers line: $(cat "$NOTIFY_LOG")"
 grep -qF '✅ oracle crowdsec SSH bans: 12' "$NOTIFY_LOG" \
     || fail "digest missing oracle VM summary lines: $(cat "$NOTIFY_LOG")"
 awk '/(\t|^)Alerts$/{a=NR} /^Security$/{s=NR} /^Storage$/{st=NR} END{exit !(a && s && st && a < s && s < st)}' "$NOTIFY_LOG" \
@@ -488,8 +490,8 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
-grep -qE '✅ mirror: [0-9]+h ago \(0 uploaded, 0 skipped, 0 failed, 0 deleted\)' "$work/health-state/status.txt" \
-    || fail "expected compact mirror status line: $(cat "$work/health-state/status.txt")"
+grep -qE '✅ mirror: [0-9]+h ago \(0 uploaded\)$' "$work/health-state/status.txt" \
+    || fail "expected compact mirror status hiding zero counts: $(cat "$work/health-state/status.txt")"
 grep -qF '⏳ backup pending: 2 of 3' "$work/health-state/status.txt" \
     || fail "expected ⏳ backup pending: 2 of 3: $(cat "$work/health-state/status.txt")"
 awk '/inbox files over a week:/{i=NR} /✅ mirror:/{m=NR} /backup pending:/{bp=NR} END{exit !(i && m && bp && i < m && m < bp)}' \
@@ -497,6 +499,7 @@ awk '/inbox files over a week:/{i=NR} /✅ mirror:/{m=NR} /backup pending:/{bp=N
 awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Backups$/{b=NR} /^Photos$/{p=NR} /^Services$/{sv=NR} END{exit !(a && s && b && p && sv && a < s && s < b && b < p && p < sv)}' \
     "$work/health-state/status.txt" || fail "status.txt section ordering wrong: $(cat "$work/health-state/status.txt")"
 
+printf '{"state":"done","ok":true,"started":"2026-01-01T00:00:00","finished":"2026-01-01T00:05:00","files_total":139,"archive_total":200,"confirmed":61,"archive_removed":2,"uploaded":"139","skipped":"0","failed":"5"}\n' > "$gotohp_json"
 python3 - "$work/gotohp-state/upload-ledger" \
     "$work/data/Photos/2026/confirmed.jpg" \
     "$work/data/Photos/2026/pending1.heic" \
@@ -518,6 +521,8 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
+grep -qE '⚠️ mirror: [0-9]+h ago \(139 uploaded, 5 failed, 2 deleted\)$' "$work/health-state/status.txt" \
+    || fail "expected warning mirror status with non-zero failed/deleted: $(cat "$work/health-state/status.txt")"
 grep -qF '✅ backup pending: 0 of 3' "$work/health-state/status.txt" \
     || fail "expected ✅ backup pending: 0 of 3: $(cat "$work/health-state/status.txt")"
 

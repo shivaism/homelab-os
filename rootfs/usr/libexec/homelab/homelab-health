@@ -450,7 +450,7 @@ check_gotohp() {
     fi
     # Only a finished run has an outcome; the running shape (a stopped run's leftover)
     # and anything unrecognized say nothing here.
-    local ok uploaded skipped failed archive_removed finished fin_s age_h mf mf_count="" summary
+    local ok uploaded skipped failed archive_removed finished fin_s age_h mf mf_count="" summary warn=false
     row="$(jq -r 'select(.state == "done")
                   | [.ok, (.uploaded // ""), (.skipped // ""), (.failed // ""),
                      (.archive_removed // ""), (.finished // "")]
@@ -463,14 +463,26 @@ check_gotohp() {
     mf="$(cat "$GOTOHP_STATE/mirror-deletions" 2>/dev/null || true)"
     case "$mf" in *$'\t'*) mf_count="${mf#*$'\t'}" ;; esac
     case "$mf_count" in ''|*[!0-9]*) mf_count="" ;; esac
-    summary="${uploaded:-unknown} uploaded, ${skipped:-unknown} skipped, ${failed:-unknown} failed, ${archive_removed:-unknown} deleted"
+    summary="${uploaded:-unknown} uploaded"
+    [ -n "$skipped" ] && [ "$skipped" != 0 ] && summary="$summary, $skipped skipped"
+    if [ "${failed:-unknown}" != 0 ]; then
+        summary="$summary, ${failed:-unknown} failed"
+        warn=true
+    fi
+    if [ "${archive_removed:-unknown}" != 0 ]; then
+        summary="$summary, ${archive_removed:-unknown} deleted"
+        warn=true
+    fi
     if [ -n "$mf_count" ] && [ "$mf_count" -gt 0 ]; then
         summary="$summary, $mf_count remote deleted"
+        warn=true
     fi
-    if [ "$ok" = true ]; then
-        note "✅ mirror: ${age_h}h ago ($summary)"
-    else
+    if [ "$ok" != true ]; then
         note "❌ mirror: ${age_h}h ago ($summary)"
+    elif "$warn"; then
+        note "⚠️ mirror: ${age_h}h ago ($summary)"
+    else
+        note "✅ mirror: ${age_h}h ago ($summary)"
     fi
 }
 
