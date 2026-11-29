@@ -448,8 +448,8 @@ grep -qF '⚠️ Router local auth bans: 1 (198.51.100.2)' "$NOTIFY_LOG" \
     || fail "digest missing Router local auth bans line: $(cat "$NOTIFY_LOG")"
 grep -qF '✅ Oracle CrowdSec SSH bans: 12' "$NOTIFY_LOG" \
     || fail "digest missing Oracle VM summary lines: $(cat "$NOTIFY_LOG")"
-awk '/(\t|^)Alerts$/{a=NR} /^Storage$/{st=NR} /^Security$/{s=NR} END{exit !(a && st && s && a < st && st < s)}' "$NOTIFY_LOG" \
-    || fail "Digest section ordering wrong (expected Alerts < Storage < Security): $(cat "$NOTIFY_LOG")"
+awk '/(\t|^)Alerts$/{a=NR} /^Security$/{s=NR} /^Storage$/{st=NR} END{exit !(a && s && st && a < s && s < st)}' "$NOTIFY_LOG" \
+    || fail "Digest section ordering wrong (expected Alerts < Security < Storage): $(cat "$NOTIFY_LOG")"
 
 : > "$NOTIFY_LOG"
 rm -rf "$work/health-state/alerts"
@@ -490,7 +490,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     "$libexec/homelab-health"
 grep -qF '⏳ backup pending: 2 of 3' "$work/health-state/status.txt" \
     || fail "expected ⏳ backup pending: 2 of 3: $(cat "$work/health-state/status.txt")"
-awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Photos$/{p=NR} /^Backups$/{b=NR} /^Services$/{sv=NR} END{exit !(a && s && p && b && sv && a < s && s < p && p < b && b < sv)}' \
+awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Backups$/{b=NR} /^Photos$/{p=NR} /^Services$/{sv=NR} END{exit !(a && s && b && p && sv && a < s && s < b && b < p && p < sv)}' \
     "$work/health-state/status.txt" || fail "status.txt section ordering wrong: $(cat "$work/health-state/status.txt")"
 
 python3 - "$work/gotohp-state/upload-ledger" \

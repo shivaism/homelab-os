@@ -569,11 +569,11 @@ write_status() {
 section Storage
 check_disks
 check_smart
+section Backups
+check_backups
 section Photos
 check_photos
 check_gotohp
-section Backups
-check_backups
 section Services
 check_units
 check_probes

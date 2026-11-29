@@ -123,6 +123,10 @@ fi
 [ -n "$body" ] || body="No health data yet. Check that homelab-health.timer is running."
 sec="$(security_section)"
 if [ -n "$sec" ]; then
-    body="$(printf '%s\n\nSecurity\n%s' "$body" "$sec")"
+    body="$(printf '%s\n' "$body" | HOMELAB_SEC="$sec" awk '
+        !inserted && $0 == "Storage" { print "Security"; print ENVIRON["HOMELAB_SEC"]; print ""; inserted = 1 }
+        { print }
+        END { if (!inserted) { print ""; print "Security"; print ENVIRON["HOMELAB_SEC"] } }
+    ')"
 fi
 exec "$notify" default "$subject" "$body"
