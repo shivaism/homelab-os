@@ -19,7 +19,15 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 
 ## Overview
 
-This repository and its published image are **public**, so neither contains secrets, passwords, private keys, or real IP addresses. Real LAN and WAN addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`).
+`homelab-os` defines the entire operating system for my home server in git: base packages, systemd services and timers, rootless Podman quadlets, SSH and `sudo` policy, and the scripts that run daily operations. On a single box, it hosts core services (Vaultwarden, Beszel, Caddy, and Cloudflare Tunnel), manages the permanent photo archive and Google Photos upload pipeline, serves LAN shares over Samba, monitors host and router health, and runs nightly backups across Google Drive, GitHub, OpenWrt devices, and offline USB media.
+
+Building the host as an immutable `bootc` container image eliminates configuration drift and makes rebuilds predictable:
+
+- **Declarative, tested changes:** Every OS and service change goes through git, CI linting, container smoke tests, and Cosign signing before reaching the server.
+- **Atomic upgrades and rollback:** Weekly updates stage and apply as whole OSTree deployments, and `greenboot` automatically rolls back to the previous image if a boot check fails.
+- **Clean state separation:** Because the OS itself is stateless, recovering from a failed boot drive only requires installing `:stable` and restoring `/var/lib/homelab/` and `/var/srv/data/`.
+
+Because this repository and its published image are **public**, neither contains secrets, passwords, private keys, or real IP addresses. Real LAN and WAN addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`).
 
 - **In the image:** packages, systemd units, rootless quadlets, `sshd` policy, authorised public keys, and service users (`rootfs/usr/lib/sysusers.d/homelab.conf`).
 - **On the host only:** console break-glass and Samba passwords, encrypted `systemd-creds` secrets (`/var/lib/homelab/secrets/`), alerting config, network allow-lists, and data disk contents.
@@ -689,7 +697,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Time | Unit | Notes |
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
-| Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, and Beszel |
+| Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Beszel, and cloudflared |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
 | Daily (~00:30) | `logrotate.timer` | System log rotation |
