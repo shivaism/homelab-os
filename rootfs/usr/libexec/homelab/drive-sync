@@ -1,127 +1,62 @@
 #!/bin/bash
-# Two-way sync between the personal Google Drive (Main Account) and /var/srv/data/Documents,
-# with rclone bisync. Usage: drive-sync [sync|resync]. Run it through systemd, which
-# supplies the credentials and the state directory. See the README, "Drive sync".
-#
-# The first run must be a resync: it makes the two sides match before bisync keeps them in
-# step. Later runs are plain syncs with --recover and --resilient; a --max-delete safety
-# abort stays wedged behind a marker for a human to resolve with an explicit resync.
+# One-way pull from the personal Google Drive (Main Account) into /var/srv/data/Documents.
+# Run it through systemd, which supplies the credentials, state directory, and runtime directory.
+# See the README, "Drive sync".
 set -euo pipefail
-
-# shellcheck source=/dev/null
-source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
 
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with rclone-personal.conf loaded}"
 state="${STATE_DIRECTORY:?run through systemd, with the state directory set}"
-cache="${CACHE_DIRECTORY:?run through systemd, with the cache directory set}"
-mode="${1:-sync}"
-case "$mode" in
-    sync|resync) ;;
-    *) echo "usage: drive-sync [sync|resync]" >&2; exit 2 ;;
+runtime="${RUNTIME_DIRECTORY:?run through systemd, with the runtime directory set}"
+docs="${DRIVE_SYNC_DEST:-/var/srv/data/Documents}"
+max_delete="${MAX_DELETE:-1000}"
+
+dry_run=0
+case "${#}:${1:-}" in
+    0:) ;;
+    1:--dry-run) dry_run=1 ;;
+    1:resync)
+        echo "drive-sync is now a one-way pull from Drive; resync is no longer used" >&2
+        exit 2
+        ;;
+    *)
+        echo "usage: drive-sync [--dry-run]" >&2
+        exit 2
+        ;;
 esac
 
-if [ "$mode" = sync ] && [ -e "$state/max-delete-abort" ]; then
-    printf '%s bisync is still wedged from an earlier --max-delete abort; run drive-sync resync by hand\n' "$(date -Is)" >&2
-    exit 1
-fi
-
-# The GitHub export and cold-backup share this lock so Documents never changes under a
-# running bisync. Wait up to 5 minutes rather than failing the unit immediately when a
-# short nightly export overlaps a Drive change trigger.
+# cold-backup shares this lock so Documents never changes mid-copy. Wait up to 5 minutes
+# rather than failing immediately if a backup overlaps a scheduled pull.
 exec 8>"$state/.tree.lock"
 flock -w 300 8 || { printf '%s another job held the Documents lock for 5 minutes; exiting\n' "$(date -Is)" >&2; exit 1; }
 
 # rclone writes refreshed Google tokens back to its config file. The credentials directory is
-# read-only, so work on a private copy in the cache directory, which is writable and kept
-# across reboots. The copy is made each run, so a re-encrypted credential takes effect.
-config="$cache/rclone-personal.conf"
-install -m 600 "$creds/rclone-personal.conf" "$config"
+# read-only, so work on a private copy in the runtime tmpfs directory.
+config="$runtime/rclone-personal.conf"
+install -m 0600 "$creds/rclone-personal.conf" "$config"
 
-# rclone's lock file is left behind when a run is killed hard (the OOM killer, a reboot, the unit's
-# stop timeout). It names the PID that took it, and rclone then refuses every run until the file is
-# deleted by hand. The tree lock above means no other sync is running here, so a lock whose PID is
-# gone is stale and is removed. A lock whose PID is alive is left alone.
-clear_stale_lock() {
-    local lck pid
-    for lck in "$cache"/*.lck; do
-        [ -e "$lck" ] || continue
-        pid="$(sed -n 's/.*"PID": *"*\([0-9][0-9]*\).*/\1/p' "$lck" | head -n1)"
-        # Check /proc/$pid/comm = rclone (not just -d /proc/$pid) so PID reuse after a
-        # reboot does not mistake an unrelated daemon for a live rclone process.
-        if [ -n "$pid" ] && [ -r "/proc/$pid/comm" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "rclone" ]; then
-            continue
-        fi
-        printf '%s removed a stale rclone lock, left by PID %s: %s\n' "$(date -Is)" "${pid:-unknown}" "$lck" >&2
-        rm -f -- "$lck"
-    done
-}
-clear_stale_lock
-find "$cache" -maxdepth 1 -name 'bisync-log.*' -type f -mtime +1 -delete 2>/dev/null || true
-
-if [ "$mode" = resync ]; then
-    mode_args=(--resync)
-else
-    mode_args=(--recover --resilient)
-fi
-
-# github-export records the files it removed from Projects/ in the state directory. The
-# removals are deliberate, so the delete guard is raised by exactly their count for this
-# run: without the raise, the bisync aborts wanting a --resync and stays wedged until one
-# is run by hand. The marker is removed after a successful run, so a failed run keeps the
-# raise for its retries, and later removals are added to what is still unconsumed.
-max_delete=20
-if [ -r "$state/mass-delete" ]; then
-    max_delete=$((20 + $(int_or_zero "$(head -n1 "$state/mass-delete")")))
-fi
-
-# Google Docs, Sheets and Slides are exported to Office formats, and no import formats are
-# set, so an edited Office file stays an Office file. --max-delete is a file count, not a
-# percentage: it stops the run if more files than it allows would be deleted, so a missing or
-# emptied folder can't wipe the other side. A big folder move also looks like deletes, and
-# aborts here, so raise this number deliberately before moving a large tree; github-export's
-# bulk removals raise it by themselves.
-# --links stores each symlink in Drive as a small text file, with a .rclonelink
-# extension, and turns it back into a symlink on the server. Conflicting edits keep both copies,
-# with a .conflict suffix. --fast-list asks Drive for the whole tree in a few large requests,
-# instead of one per folder. A dry run on the server took 13 seconds with it, and 146 without,
-# and made the same decision.
-# No exec: the markers are removed after a successful run, which needs the shell alive.
-# The export formats sit in a variable so the array below holds no commas (shellcheck).
 export_formats="docx,xlsx,pptx"
 args=(
-    /var/srv/data/Documents personal:
+    personal: "$docs"
     --config "$config"
-    --workdir "$cache"
     --drive-export-formats "$export_formats"
     --max-delete "$max_delete"
+    --track-renames
     --links
     --fast-list
     --log-level INFO
 )
-
-# The output goes to the journal through tee, so a long transfer still streams, and into a
-# log file, so a failure can be classified afterwards without rereading the journal.
-bisync_log="$(mktemp "$cache/bisync-log.XXXXXX")"
-trap 'rm -f -- "$bisync_log"' EXIT
-
-# run_bisync <extra args...>: runs bisync, streaming the output, and reports rclone's exit
-# code. Pipefail is set above, and tee does not fail, so the pipeline's status is rclone's.
-run_bisync() {
-    local rc=0
-    rclone bisync "${args[@]}" ${@+"$@"} 2>&1 | tee -a -- "$bisync_log" || rc=$?
-    return "$rc"
-}
-
-rc=0
-run_bisync "${mode_args[@]}" || rc=$?
-
-if [ "$rc" -eq 0 ]; then
-    rm -f -- "$state/mass-delete" "$state/max-delete-abort"
-    exit 0
+if [ "$dry_run" -eq 1 ]; then
+    args+=(--dry-run)
 fi
 
-if grep -qE -- 'max-delete counter|Safety abort' "$bisync_log"; then
-    printf '%s bisync tripped the --max-delete guard; it stays aborted until a resync is run by hand\n' "$(date -Is)" >&2
-    printf 'max-delete\n' > "$state/max-delete-abort"
+sync_log="$(mktemp "$runtime/sync-log.XXXXXX")"
+trap 'rm -f -- "$sync_log"' EXIT
+
+rc=0
+rclone sync "${args[@]}" 2>&1 | tee -a -- "$sync_log" || rc=$?
+
+if [ "$rc" -ne 0 ] && grep -qi 'max-delete' "$sync_log"; then
+    printf '%s sync tripped --max-delete (%s); inspect with --dry-run and override once with MAX_DELETE=-1 if expected\n' \
+        "$(date -Is)" "$max_delete" >&2
 fi
 exit "$rc"

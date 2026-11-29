@@ -272,7 +272,6 @@ check_cloudflared() {
 }
 check "cloudflared units" check_cloudflared
 
-check "inotify" command -v inotifywait
 check "rsync" command -v rsync
 check "upgrade command link" test "$(readlink /usr/bin/homelab-upgrade)" = /usr/libexec/homelab/homelab-upgrade
 
@@ -284,11 +283,10 @@ check_boot_mask() {
 }
 check "boot automount masked" check_boot_mask
 
-# Samba shares the documents, the photo archive and the scratch area, and the phone's login
+# Samba shares the photo archive and the scratch area, and the phone's login
 # exists and is in the photos group.
 check_samba() {
     testparm -s /etc/samba/smb.conf >/dev/null
-    grep -q '^\[Documents\]' /etc/samba/smb.conf
     grep -q '^\[Photos\]' /etc/samba/smb.conf
     grep -q '^\[Scratch\]' /etc/samba/smb.conf
     grep -q '^\[Outbox\]' /etc/samba/smb.conf

@@ -272,10 +272,10 @@ check_space() {
     echo "the copy needs about $(( (need + margin) / 1024 / 1024 )) MB; the drive has $(( avail / 1024 / 1024 )) MB free"
 }
 
-# The Documents copy takes the same tree lock the GitHub export waits on (see drive-sync and
-# github-export), so a bisync can't move the tree under the copy. It is held for the Documents
-# transfer only: the photo archive takes an hour, and Drive syncs shouldn't wait on it. A
-# missing lock directory means drive-sync isn't set up, so there is nothing to lock against.
+# The Documents copy takes the same tree lock drive-sync uses (see drive-sync), so a daily
+# Drive pull can't move the tree under the copy. It is held for the Documents transfer only:
+# the photo archive takes an hour, and Drive pulls shouldn't wait on it. A missing lock
+# directory means drive-sync isn't set up, so there is nothing to lock against.
 take_tree_lock() {
     if [ -d "$(dirname "$tree_lock")" ]; then
         if [ ! -e "$tree_lock" ] && /usr/bin/id -u docs-sync >/dev/null 2>&1; then

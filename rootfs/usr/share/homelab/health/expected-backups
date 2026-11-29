@@ -2,6 +2,7 @@
 # backup-succeeded <name> on success (github-export uses its own stamp).
 # An alert fires after 26 hours with no success.
 restic
+drive-sync
 routers
 github-export
 vaultwarden-dump

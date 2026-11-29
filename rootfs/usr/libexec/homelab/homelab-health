@@ -39,8 +39,7 @@ note() { printf '%s\n' "$*" >> "$STATUS_FILE"; }
 # section <name>: marks where a new section of the summary starts. write_status turns the
 # marker into a header and indents the notes under it; a marker followed by no notes is an
 # empty section and is dropped, which is what makes the checks' silent early returns (the
-# export check returns without a note when the data disk is down, the photo check when the
-# inbox is missing) harmless to the layout.
+# photo check when the inbox is missing) harmless to the layout.
 section() { printf '.section %s\n' "$*" >> "$STATUS_FILE"; }
 
 # alert_file <key>: where the last alert time for a key is stored.
@@ -168,9 +167,6 @@ check_exports() {
         note "ℹ️ github export: timer not enabled"
         return
     fi
-    if ! mountpoint -q "$DATA_ROOT"; then
-        return
-    fi
     if [ ! -f "$stamp" ]; then
         raise github-export high "The GitHub export has never succeeded"
         note "❌ github export: never succeeded"
@@ -203,6 +199,16 @@ check_backups() {
             github-export)
                 check_exports
                 continue
+                ;;
+            drive-sync)
+                label="drive sync"
+                if ! systemctl is-active --quiet homelab-drive-sync.timer; then
+                    note "ℹ️ drive sync: timer not enabled"
+                    continue
+                fi
+                if ! mountpoint -q "$DATA_ROOT"; then
+                    continue
+                fi
                 ;;
             restic)
                 if [ ! -e "$SECRETS_DIR/restic_password.cred" ] || [ ! -e "$SECRETS_DIR/rclone.conf.cred" ]; then

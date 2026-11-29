@@ -1,38 +1,25 @@
 [Unit]
-Description=Export GitHub repos into Documents/Projects
-# Runs after the data disk and its layout exist, when they exist. A missing disk
-# isn't an error here: the script skips, and homelab-health reports the disk.
-After=var-srv-data.mount homelab-data-dirs.service network-online.target
-Wants=homelab-data-dirs.service network-online.target
+Description=Export all GitHub repos to Google Drive under Projects/
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=oneshot
-# The decrypted GitHub token, from the encrypted file created at setup (see the
-# README, "GitHub project export"). The timer is only enabled after that file
-# exists, so a server without the setup doesn't get a failed unit every day.
 LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred
+LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
 ExecStart=/usr/libexec/homelab/github-export
-# The other nightly oneshots set this explicitly. Without it, the default start
-# timeout (about 90 seconds) can kill a large export mid-run: some repos exported,
-# no last-success written, and a false "export stopped" alert the next day. The
-# budget also has to fit between the 03:40 timer and the Thursday 04:00 reboot,
-# which a 30-minute budget could not.
-TimeoutStartSec=15min
+TimeoutStartSec=2h
 User=docs-sync
 Group=docs-sync
 UMask=0002
-# The sync's state directory too: the export takes the tree lock there before it touches
-# Projects/, and records bulk removals for the sync to raise its delete guard by (see
-# both scripts). Listing it here creates it and makes it writable even on a server
-# where the Drive sync has never run. Two entries also change $STATE_DIRECTORY: it
-# becomes one colon-separated list of both paths, which the script takes apart.
-StateDirectory=github-export drive-sync
+RuntimeDirectory=github-export
+RuntimeDirectoryMode=0700
+StateDirectory=github-export
 StateDirectoryMode=0700
 Environment=HOME=/var/lib/github-export
 
-# Sandboxing. Network is needed for GitHub; only the documents tree is writable.
+# Sandboxing. Network is needed for GitHub and Google Drive; scratch clones live in PrivateTmp.
 ProtectSystem=strict
-ReadWritePaths=-/var/srv/data/Documents
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

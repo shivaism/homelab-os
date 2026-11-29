@@ -5,7 +5,7 @@
 FROM quay.io/fedora/fedora-bootc:latest
 
 # Packages, grouped by purpose in the notes below. One per line keeps diffs clean.
-# Backup & sync: restic, rclone, rsync, inotify-tools, sqlite (consistent sqlite3 .backup dumps)
+# Backup & sync: restic, rclone, rsync, sqlite (consistent sqlite3 .backup dumps)
 # Time: chrony (TLS certificates and TOTP codes depend on an accurate clock)
 # Admin & alerts: sudo, msmtp (email alerts), openssl (cert checks)
 # Boot health: greenboot, greenboot-default-health-checks
@@ -41,7 +41,6 @@ RUN dnf install -y \
         exfatprogs \
         samba \
         rsync \
-        inotify-tools \
         openssh-server \
         fish \
         ncurses \

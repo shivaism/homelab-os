@@ -1,12 +1,11 @@
 [Unit]
-Description=Run a Drive sync every hour, as a backstop to the change check
+Description=Pull the personal Google Drive into Documents/ each night
 
 [Timer]
-# Changes are normally picked up within a minute by homelab-drive-changes. This timer is the
-# backstop, for a check that failed. The timer ships disabled: it's enabled once the Drive
-# credentials are set up (see the README, "Drive sync").
-OnBootSec=5min
-OnUnitActiveSec=60min
+# 01:00 sits between the 23:00 GitHub export to Drive and the 02:00 restic backup.
+# Ships disabled until credentials are set up (see the README, "Drive sync").
+OnCalendar=*-*-* 01:00:00
+Persistent=true
 
 [Install]
 WantedBy=timers.target

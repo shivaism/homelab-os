@@ -1,7 +1,8 @@
 [Unit]
-Description=Two-way sync between the personal Google Drive and Documents/
+Description=One-way pull from the personal Google Drive into Documents/
 Requires=var-srv-data.mount
-After=var-srv-data.mount homelab-data-dirs.service network-online.target
+# Order after github-export when catch-up timers replay so Drive is not pulled mid-export.
+After=var-srv-data.mount homelab-data-dirs.service network-online.target github-export.service
 Wants=network-online.target homelab-data-dirs.service
 
 [Service]
@@ -12,33 +13,19 @@ UMask=0002
 # Decrypted by root with the host key. The rclone config holds the Google token for the
 # personal account, and it's separate from the restic one, so each can be revoked alone.
 LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
-# Bisync keeps its state here, and the first run is a resync (see the README). The
-# state directory also holds the watcher's decrypted config copy and access token,
-# so it is private like the cache.
-CacheDirectory=drive-sync
-CacheDirectoryMode=0700
+# Transient token copy and sync log live in tmpfs; .tree.lock lives in state for cold-backup.
+RuntimeDirectory=drive-sync
+RuntimeDirectoryMode=0700
 StateDirectory=drive-sync
 StateDirectoryMode=0700
 Environment=HOME=/var/lib/drive-sync
-# A bisync that transfers more than a trivial amount — the first resync, or a night's
-# batch of phone photos — runs well past the default start timeout (about 90 seconds).
-# A killed bisync leaves rclone's state dirty: the next runs abort wanting a --resync,
-# and the minute timer would re-kill the unit until then.
-TimeoutStartSec=2h
-# The change position is saved before the listing, and kept once the run succeeds (see
-# drive-changes). Edits made during the run are then picked up by the next check.
-# Files saved from a Mac over Samba can come out without group write, which the sync account
-# needs to update them. This runs as root, so it can fix files owned by others. It only touches
-# regular files and folders that lack group write, and never follows symlinks.
-ExecStartPre=+/usr/bin/find /var/srv/data/Documents -path /var/srv/data/Documents/Projects -prune -o ( -type f -o -type d ) ! -perm -020 -execdir chmod g+w {} +
-ExecStartPre=/usr/libexec/homelab/drive-changes start
-ExecStart=/usr/libexec/homelab/drive-sync sync
-ExecStartPost=/usr/libexec/homelab/drive-changes commit
+TimeoutStartSec=55min
+ExecStart=/usr/libexec/homelab/drive-sync
+ExecStartPost=+/usr/libexec/homelab/backup-succeeded drive-sync
 
-# Sandboxing. Network is needed for Google; only the documents tree and the sync's own
-# directories are writable.
+# Sandboxing. Network is needed for Google; only Documents/ and the backup stamp are writable.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Documents
+ReadWritePaths=/var/srv/data/Documents /var/lib/homelab-health
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

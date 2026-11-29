@@ -1,11 +1,10 @@
 [Unit]
-Description=Run the GitHub repo export every day
+Description=Export all GitHub repos to Google Drive each night
 
 [Timer]
-# 03:40, between the restic backup window and the Thursday 04:00 upgrade. The
-# export is light, and skips repos that haven't changed. The timer ships
-# disabled: it's enabled when the GitHub token is set up (see the README).
-OnCalendar=*-*-* 03:40:00
+# 23:00 runs well ahead of the 01:00 Drive pull, 02:00 restic backup, and 04:00 Thursday reboot.
+# Ships disabled: enabled when the GitHub token is set up (see the README).
+OnCalendar=*-*-* 23:00:00
 Persistent=true
 
 [Install]

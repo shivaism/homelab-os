@@ -26,7 +26,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 
 ## Overview and layout
 
-This repository and its published image are **public**, so neither contains secrets, passwords, private keys, or real IP addresses. Real LAN/WAN addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share, so it is synced to Drive and backed up by restic and cold backup).
+This repository and its published image are **public**, so neither contains secrets, passwords, private keys, or real IP addresses. Real LAN/WAN addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`, exported nightly to Google Drive `Projects/infra/network-topology` and pulled into `/var/srv/data/Documents/` for restic and cold backup).
 
 - **In the image:** packages, systemd units, rootless quadlets, `sshd` policy, authorized public keys, and service users (`rootfs/usr/lib/sysusers.d/homelab.conf`).
 - **On the host only:** console break-glass and Samba passwords, encrypted `systemd-creds` secrets (`/var/lib/homelab/secrets/`), alerting config, network allow-lists, and data disk contents.
@@ -35,7 +35,7 @@ This repository and its published image are **public**, so neither contains secr
 
 | Account | Role |
 |---|---|
-| **Main Account** | Personal Google Drive (two-way synced with `/var/srv/data/Documents/`), Gmail, Contacts, and primary Google Photos (via Pixel XL) |
+| **Main Account** | Personal Google Drive (pulled daily into `/var/srv/data/Documents/`; receives `github-export` under `Projects/`), Gmail, Contacts, and primary Google Photos (via Pixel XL) |
 | **Backup Account** | Dedicated Drive holding the encrypted nightly restic repository (`Backups/`) |
 | **Mirror Account** | Offsite mirror of Main Account's Drive/Gmail/Contacts (via `oracle-vps`) and weekly `gotohp` photo archive uploads |
 
@@ -52,7 +52,7 @@ This repository and its published image are **public**, so neither contains secr
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`) |
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
-| `rootfs/etc/samba/smb.conf` | SMB3 shares (`Documents`, `Photos`, `Scratch`, `Outbox`) |
+| `rootfs/etc/samba/smb.conf` | SMB3 shares (`Photos`, `Scratch`, `Outbox`) |
 | `rootfs/usr/libexec/homelab/` | Unit scripts: `lib.sh`, `agent-status`, `agent-journal`, `backup-succeeded`, `drive-*`, `restic-backup`, `vaultwarden-*`, `router-backup`, `github-export`, `photos-*`, `gotohp-*`, `homelab-*`, `caddy-prepare`, `cloudflared-prepare`, `creds-key-sync`, `subuids-sync`, `smart-*` |
 | `rootfs/usr/bin/` | Interactive CLIs: `cold-backup`, `photos-ingest`, `photos-index` |
 | `rootfs/usr/lib/homelab/photos_common.py` | Shared photo rules, EXIF batching, and JSONL helpers |
@@ -101,7 +101,7 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
 
 1. [Drive health](#drive-health) — run initial long SMART tests before storing data
 2. [Network shares](#network-shares) — set Samba passwords and enable `smb.service`
-3. [Drive sync](#drive-sync) — configure `personal` rclone credential and initial resync
+3. [Drive sync](#drive-sync) — configure `personal` rclone credential and initial pull
 4. [Backups](#backups) — configure `homelab` rclone credential, restic password, and `restic init`
 5. [Router key](#router-key) — install server key on router and AP and configure `/root/.ssh/config`
 6. [Monitoring and alerts](#monitoring-and-alerts) — set ntfy topic, healthchecks.io URL, and Gmail app password
@@ -131,8 +131,7 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
 ├── Apps/<name>/            # live container and pipeline state (NEVER share over Samba)
 │   ├── dumps/              # consistent nightly DB dumps (e.g. Vaultwarden)
 │   └── photos/             # manifest, .review, and .ingest-* state files
-├── Documents/              # two-way Google Drive sync (Main Account), backed up by restic
-│   └── Projects/           # one-way GitHub checkouts (excluded from local watcher)
+├── Documents/              # daily one-way Google Drive pull (Main Account, incl. Projects/), backed up by restic and cold backup
 ├── Photos/YYYY/MM/         # permanent photo archive, sorted by capture date
 └── Scratch/Photos/         # staging area shared over Samba
     ├── Inbox/              # phone uploads awaiting dating/ingest
@@ -149,14 +148,14 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
 ├── alerting/       # 0700: ntfy-topic, healthchecks-url, alert-email, msmtprc
 ├── backups/        # 0755: routers/<alias>/<stamp>
 └── config/         # 0755: caddy-allowed.caddyfile, caddy.env, beszel-agent.env,
-                    #       github-export-exclude (opt), photos-review.env (opt)
+                    #       photos-review.env (opt)
 ```
 
 `homelab-creds-sync.service` runs early in boot (before `sysinit.target`) to keep `/var/lib/systemd/credential.secret` and its backup copy `/var/lib/homelab/secrets/credential.secret` in sync. It uses plain `0400` copies (not links, which `systemd-creds` rejects) and fails loudly if the two ever diverge—resolve by hand using the Vaultwarden attachment copy as tiebreaker.
 
 ### Network shares
 
-`rootfs/etc/samba/smb.conf` shares `Documents`, `Photos`, `Scratch`, and `Outbox` (all RW, never `Apps/`) over **SMB3** (`server min protocol = SMB3_00`, `server smb encrypt = desired`, `server signing = mandatory`). Only the home LAN and VPN can reach TCP 445 via router firewall rules.
+`rootfs/etc/samba/smb.conf` shares `Photos`, `Scratch`, and `Outbox` (all RW, never `Apps/` or `Documents/`) over **SMB3** (`server min protocol = SMB3_00`, `server smb encrypt = desired`, `server signing = mandatory`). Only the home LAN and VPN can reach TCP 445 via router firewall rules.
 
 <details>
 <summary>One-time setup: Samba & client connection</summary>
@@ -169,59 +168,49 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
    sudo systemctl enable --now smb.service
    ```
 2. Verify router firewall allows `lan → homelab` and explicit `vpn → homelab` rules (HTTPS, DNS, TCP 445).
-3. **macOS Finder:** `Go → Connect to Server` → `smb://homelab/Documents` (also `Photos`, `Scratch`) as `shiva`.
+3. **macOS Finder:** `Go → Connect to Server` → `smb://homelab/Photos` (also `Scratch`) as `shiva`.
 4. **Phones (FolderSync, mobile SMB sync app):** Primary phone upload profile → SMB server `homelab`, share `Scratch`, user `foldersync`, path `Photos/Inbox` (flat, delete after upload). Pixel XL outbox profile → share `Outbox`, user `pixel`, root `/` (isolated from `Inbox` and `Apps/photos`).
 
 </details>
 
 ### Drive sync
 
-Two-way sync between `/var/srv/data/Documents/` and the Main Account's Google Drive using `rclone bisync` as `docs-sync`:
+One-way nightly pull (`01:00`) from the Main Account's Google Drive into `/var/srv/data/Documents/` using `rclone sync` as `docs-sync`:
 
-- `homelab-drive-changes.timer` polls Drive's Changes API once a minute (read-only, 50-minute cached token) and triggers `homelab-drive-sync.path` only when Drive changed. `drive-changes start` / `commit` bracket each sync so edits made mid-run aren't missed.
-- `homelab-drive-sync.timer` runs hourly as a backstop (`--fast-list`, ~13s).
-- `homelab-drive-watch.service` watches `Documents/` (skipping `Documents/Projects/`) and triggers a sync after edits settle; events overlapping a running sync are ignored.
-- **Safety & recovery:** `--max-delete 20` aborts mass deletions and writes a sticky marker at `/var/lib/drive-sync/max-delete-abort` that holds syncs until you run the manual `drive-sync resync` command below (a successful resync clears the marker automatically). Interrupted runs self-recover via `--recover --resilient` without running a destructive `--resync`; stale `.lck` files whose PID is no longer `rclone` are cleared automatically. Shares `.tree.lock` with `github-export` and `cold-backup`.
-- Google Docs/Sheets/Slides export to `docx`/`xlsx`/`pptx`; symlinks store as `.rclonelink`; conflicts keep both `.conflict1` and `.conflict2`.
+- `homelab-drive-sync.timer` runs once daily at `01:00` (after `23:00` `github-export` and before `02:00` `restic-backup`), pulling the whole Drive—including `Projects/`—for `restic` and `cold-backup`.
+- **Safety & flags:** Uses `--track-renames` (so moved repos rename locally without re-downloading), `--max-delete 1000`, `--links` (`.rclonelink` symlinks), `--drive-export-formats docx,xlsx,pptx`, and `--fast-list`. Shares `.tree.lock` with `cold-backup`, stores transient token copies in tmpfs (`RuntimeDirectory=`), and records freshness via `backup-succeeded drive-sync` (`homelab-health` alerts after 26h without success).
+- If a large reorganization on Drive ever trips `--max-delete`, inspect with `--dry-run` and override once with `MAX_DELETE=-1`.
 
 <details>
-<summary>One-time setup: Drive sync (and manual resync command)</summary>
+<summary>One-time setup: Drive sync</summary>
 
 1. On your Mac, create a standalone remote named `personal` (type `drive`, full `drive` scope):
    ```bash
    rclone --config ~/rclone-personal.conf config
    scp ~/rclone-personal.conf homelab:rclone-personal.conf && rm ~/rclone-personal.conf
    ```
-2. On the server, encrypt and shred the plaintext, run the initial `resync`, verify `Documents/`, then enable the units:
+2. On the server, encrypt and shred the plaintext, run a dry run or initial pull, verify `Documents/`, then enable the timer:
    ```bash
    sudo systemd-creds encrypt --with-key=host --name=rclone-personal.conf \
      ~/rclone-personal.conf /var/lib/homelab/secrets/rclone-personal.conf.cred && shred -u ~/rclone-personal.conf
 
-   sudo systemd-run --wait --pipe -p User=docs-sync -p Group=docs-sync -p UMask=0002 \
-     -p CacheDirectory=drive-sync -p CacheDirectoryMode=0700 \
-     -p StateDirectory=drive-sync -p StateDirectoryMode=0700 \
-     -p Environment=HOME=/var/lib/drive-sync \
-     -p LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred \
-     /usr/libexec/homelab/drive-sync resync
-
-   sudo systemctl enable --now homelab-drive-sync.timer homelab-drive-changes.timer \
-     homelab-drive-sync.path homelab-drive-watch.service
+   sudo systemctl start homelab-drive-sync.service && journalctl -u homelab-drive-sync.service -n 30
+   sudo systemctl enable --now homelab-drive-sync.timer
    ```
 
 </details>
 
 ### GitHub project export
 
-`github-export.timer` runs `github-export` daily (as `docs-sync`) to mirror owned GitHub repos with any `group-*` topic (except `group-archive`) into `/var/srv/data/Documents/Projects/<repo>/` (one-way, shallow clone + `rsync -rlc` without `.git`, skipped when `pushed_at` is unchanged). Once enabled, `homelab-health` alerts after 26h without success.
+`github-export.timer` runs `github-export` daily at `23:00` (as `docs-sync`) to export primary-branch snapshots (no `.git`, `rclone sync --checksum --links`) of **all** owned GitHub repos (including owned forks and private repos, with no exclude list) directly to `personal:Projects/<topic>/<repo>` (from the alphabetically first `group-<topic>` tag) or `personal:Projects/unsorted/<repo>`. Once enabled, `homelab-health` alerts after 26h without success.
 
-- **Excludes:** `rootfs/usr/share/homelab/excludes/github-export` and optional `/var/lib/homelab/config/github-export-exclude` (`name` or `owner/name` per line).
-- **Safe removals:** Tracks exported files in `/var/lib/github-export/<repo>.files` so user-added files are never deleted; removes archived repos' copies, caps removals at 1,000/run, and records bulk removals for `drive-sync` to raise `--max-delete`.
-- **Private repos:** Exported files sync to Drive and restic—exclude anything that shouldn't live there.
+- **Incremental & move tracking:** Unchanged repos skip cloning via `pushed_at`; non-default-branch pushes skip `rclone sync` when primary `HEAD` matches the prior commit SHA. Each repo's `.export` file on Drive carries `id`, `repo`, `commit`, and `pushed_at` so `/var/lib/github-export` can rebuild from Drive after an NVMe wipe, renames or topic moves relocate cleanly via `rclone moveto`, and repos deleted from GitHub stay preserved in `Projects/`. Manual non-repo folders outside repo paths are kept untouched (unless a newly created GitHub repo takes that exact path).
+- **Credentials & privacy:** Uses `github_token.cred` and `rclone-personal.conf.cred` (`RuntimeDirectory=` tmpfs). All owned repos (including private repos and forks) upload to Main Drive, mirror to Mirror Drive (`oracle-vps`), pull down via `drive-sync` to `restic`, and copy to unencrypted USB `cold-backup`.
 
 <details>
 <summary>One-time setup: GitHub project export</summary>
 
-1. Create a fine-grained GitHub PAT (*All repositories*, read-only *Metadata* and *Contents*).
+1. Ensure `rclone-personal.conf.cred` is configured (see *Drive sync* above) and create a fine-grained GitHub PAT (*All repositories*, read-only *Metadata* and *Contents*).
 2. Encrypt on the server, enable the timer, and test:
    ```bash
    read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
@@ -334,7 +323,7 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
      sudo restorecon -RF /var/srv/data/Apps/vaultwarden
      sudo systemctl --user -M vaultwarden@ start vaultwarden.service
      ```
-   - If restoring `Documents/` on a fresh NVMe (no prior `/var/lib/drive-sync/` state), run the manual `drive-sync resync` command from *Drive sync* before enabling the sync timers.
+   - After restoring `Documents/` on a fresh NVMe, verify `Documents/` before enabling `homelab-drive-sync.timer` (it pulls one-way from Drive and deletes local files absent on Drive).
 4. **Restore `Photos/` and recreate host-only state outside `/var/lib/homelab/`:**
    - Restore `Photos/` from the cold-backup SSD (preferred) or Google Takeout (Main/Mirror Accounts). Gmail/Contacts recover from the Mirror Account.
    - Recreate host state not stored in `/var/lib/homelab/`: `sudo passwd shiva` (console break-glass), `smbpasswd` (`shiva`, `foldersync`, and `pixel`) + enable `smb.service` (`smb.service.d/homelab.conf` sets SELinux `samba_export_all_rw` automatically), `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*), and optional router NTP (`confdir /etc/chrony.d` in `/etc/chrony.conf` + `server <router-address> iburst prefer` in `/etc/chrony.d/homelab-router.conf`, then `sudo systemctl restart chronyd`).
@@ -671,20 +660,18 @@ Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-suc
 
 ### Scheduled tasks
 
-All times in server local time (KST, UTC+9). `homelab-drive-watch.service` runs continuously. Inspect with `systemctl list-timers --all`.
+All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers --all`.
 
 | Time | Unit | Notes |
 |---|---|---|
-| Every minute | `homelab-drive-changes.timer` | Polls Drive Changes API; triggers `homelab-drive-sync.path` (ships disabled) |
-| Hourly | `homelab-drive-sync.timer` | Drive bisync backstop (ships disabled) |
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
 | Hourly | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
 | Daily (~00:30) | `logrotate.timer` | System log rotation |
 | Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, and Beszel |
+| Daily 01:00 | `homelab-drive-sync.timer` | One-way Google Drive pull into `Documents/` (ships disabled) |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
 | Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
-| Daily 03:40 | `github-export.timer` | GitHub repo export (ships disabled) |
 | Daily 04:00 | `smartd.service` | SMART self-tests (short Mon–Sat, long Sun) |
 | Sun 05:00 | `homelab-restic-check.timer` | Weekly restic repository integrity verify |
 | Mon ~01:00 | `fstrim.timer` | Weekly SSD trim |
@@ -692,6 +679,7 @@ All times in server local time (KST, UTC+9). `homelab-drive-watch.service` runs 
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
 | Thu 04:00 (+0–10m) | `bootc-fetch-apply-updates.timer` | Weekly unattended OS upgrade (~2h after Wed 17:00 UTC CI rebuild) |
 | Thu 19:00 | `homelab-digest.timer` | Emails weekly status summary |
+| Daily 23:00 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 
 ### Upgrades
 
@@ -730,7 +718,7 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-
 
 ## Network, DNS and routing
 
-Real addresses live privately in `~/Projects/network-topology/network-values.md` (stored on the server's `Documents` share; never commit them): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vpn-client-subnet>`.
+Real addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`; never commit them here): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vpn-client-subnet>`.
 
 ### Topology
 

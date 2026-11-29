@@ -59,17 +59,9 @@ jobs:
         # Runs photos-ingest on a temporary inbox and checks where each file ends up.
         run: scripts/test-photos-ingest.sh
 
-      - name: Drive change check
-        # Checks the decisions in drive-changes, with Google and the sync stubbed out.
-        run: scripts/test-drive-changes.sh
-
       - name: Drive sync lock
         # Checks that a stale rclone lock is cleared and a live one is kept, with rclone stubbed out.
         run: scripts/test-drive-sync.sh
-
-      - name: Local Drive watcher decisions
-        # Checks which local changes start a sync, with inotify and systemd stubbed out.
-        run: scripts/test-drive-watch.sh
 
       - name: Photo archive index
         # Checks photos-index on a small archive: duplicates, the manifest, and dry runs.

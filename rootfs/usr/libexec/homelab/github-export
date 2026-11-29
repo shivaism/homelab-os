@@ -1,91 +1,48 @@
 #!/bin/bash
-# Exports GitHub repositories into /var/srv/data/Documents/Projects/<repo>/, as plain
-# files the Drive sync can read. This is a one-way export: each run overwrites the files whose
-# contents changed in the repo, so edits made in Drive to those files are lost on the next export.
+# Exports primary-branch snapshots of all owned GitHub repositories (including forks) directly
+# to Google Drive under Projects/<topic>/<repo> (or Projects/unsorted/<repo>). Repos deleted
+# from GitHub remain untouched on Drive; renamed or re-grouped repos move in place by GitHub ID.
 #
-# Repos are chosen by topic, the same rule clone-repos.sh uses on the laptop: a repo is exported
-# when it has a `group-*` topic, except the `archive` group. Repos held back by name are in
-# /usr/share/homelab/excludes/github-export (shared with the laptop clone), and a host can add its
-# own names in /var/lib/homelab/config/github-export-exclude.
-#
-# Each repo is cloned shallowly, and its working tree is copied in with rsync,
-# so the tree holds files only, with no .git directory. A repo whose pushed_at
-# stamp is unchanged since its last export is skipped. The stamps and the
-# last-success time live in /var/lib/github-export, which homelab-health reads
-# to alert when exports stop.
-#
-# The GitHub token arrives as a systemd credential (see the unit), and is given
-# to git and curl through files they read, never through the command line.
+# Run through systemd, which supplies github_token, rclone-personal.conf, runtime tmpfs, and
+# /var/lib/github-export state. See the README, "GitHub project export".
 #
 # Usage: sudo systemctl start github-export.service
 set -euo pipefail
 
-# shellcheck source=/dev/null
-source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
-
-umask 0002
-
-projects="${PROJECTS_ROOT:-/var/srv/data/Documents/Projects}"
-
-# The unit lists two StateDirectory entries (its own, and the Drive sync's, which it
-# must be able to write the tree lock into). With more than one entry systemd sets
-# $STATE_DIRECTORY to all of them as one colon-separated list — sorted by name, not
-# in the order the unit lists them, so on this host it starts with drive-sync. Taking
-# that whole list as one path once made the run open "$state/.lock" literally and die
-# with "No such file or directory" before anything was exported. Pick this service's
-# own entry out of the list; a single entry (tests, or a unit listing only this
-# directory) is used as-is.
-state=""
-case ${STATE_DIRECTORY:-} in
-    *:*)
-        # shellcheck disable=SC2086 # splitting the list on ":" is the point
-        for d in ${STATE_DIRECTORY//:/ }; do
-            case "$d" in */github-export) state="$d" ;; esac
-        done
-        ;;
-    "") state="/var/lib/github-export" ;;
-    *) state="$STATE_DIRECTORY" ;;
-esac
-state="${state:-/var/lib/github-export}"
-
-# The Drive sync's state directory, where the tree lock and the mass-delete marker
-# live (see drive-sync). Overridable for tests.
-drive_state="${DRIVE_STATE_DIR:-/var/lib/drive-sync}"
-shared_exclude_file="/usr/share/homelab/excludes/github-export"
-exclude_file="${EXCLUDE_FILE:-/var/lib/homelab/config/github-export-exclude}"
+state="${STATE_DIRECTORY:-/var/lib/github-export}"
+creds="${CREDENTIALS_DIRECTORY:-/run/credentials/github-export.service}"
+runtime="${RUNTIME_DIRECTORY:?run through systemd, with the runtime directory set}"
+remote="${GITHUB_EXPORT_REMOTE:-personal:Projects}"
 
 log() { printf '%s %s\n' "$(date -Is)" "$*" >&2; }
 
-# The data disk is optional. Without it there's nowhere to export to, and
-# homelab-health is already reporting the missing disk.
-if ! mountpoint -q /var/srv/data; then
-    log "the data disk is not mounted; skipping"
-    exit 0
-fi
-
-token_file="${CREDENTIALS_DIRECTORY:-/run/credentials/github-export.service}/github_token"
+token_file="$creds/github_token"
 if [ ! -r "$token_file" ]; then
     log "no GitHub token; set it up as described in the README"
     exit 1
 fi
 
-# Only one export at a time.
+rclone_src="$creds/rclone-personal.conf"
+if [ ! -r "$rclone_src" ]; then
+    log "no rclone-personal.conf credential; set up Drive sync first"
+    exit 1
+fi
+
+mkdir -p "$state"
 exec 9>"$state/.lock"
 flock -n 9 || { log "another export is running; exiting"; exit 0; }
 
-# Scratch space for the export before it is copied in. It's in the state directory, not in
-# Documents: Documents is synced to Google Drive, and the token file below must never be there.
-work="$(mktemp -d "$state/.export-XXXXXX")"
+# Sweep scratch dirs left by the old implementation or hard-killed runs, plus old .files lists.
+rm -rf -- "$state"/.export-*
+rm -f -- "$state"/*.files
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/github-export.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-# A run killed hard — SIGKILL after the stop timeout, or the OOM killer — skips the trap
-# above and leaves its scratch tree behind. Nothing else looks at these, so sweep them
-# at startup: any .export-* older than a day can't be a live run (the lock is held for
-# the whole run, so a concurrent one can't exist, and a live one isn't a day old).
-find "$state" -maxdepth 1 -name '.export-*' -type d -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+rclone_conf="$runtime/rclone.conf"
+install -m 0600 "$rclone_src" "$rclone_conf"
 
 # git reads the token through askpass, and curl reads it through a header file.
-# In both cases the token moves by file, never in argv.
 cat > "$work/askpass" <<'EOF'
 #!/bin/sh
 case "$1" in
@@ -100,7 +57,7 @@ export HOMELAB_GITHUB_TOKEN_FILE="$token_file"
 printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$token_file")" > "$work/auth"
 chmod 600 "$work/auth"
 
-# List owned repos, following pagination.
+# List all owned repos (including forks and private repos), following pagination.
 repos="$work/repos.jsonl"
 : > "$repos"
 page=1
@@ -118,183 +75,226 @@ while :; do
     page=$((page + 1))
 done
 
-# excluded <name> <full_name>: true when either exclude file names the repo. Lines
-# starting with # are comments, blank lines are ignored, and surrounding whitespace
-# doesn't stop a line from matching.
-excluded() {
-    local f
-    for f in "$shared_exclude_file" "$exclude_file"; do
-        if [ -f "$f" ] && grep -vE '^[[:space:]]*(#|$)' "$f" | tr -d '[:space:]' | grep -qxF -e "$1" -e "$2"; then
-            return 0
-        fi
-    done
-    return 1
+jq -r 'select(.id != null and (.pushed_at // "") != "")
+       | [
+           (.id | tostring),
+           (([.topics[]? | select(startswith("group-") and length > 6) | ltrimstr("group-")
+             | select(test("^[A-Za-z0-9._-]+$") and . != "unsorted")] | sort | first) // "unsorted"),
+           (.name // ""),
+           (.full_name // ""),
+           (.pushed_at // "")
+         ]
+       | join("\u001f")' "$repos" > "$work/repos.tsv"
+
+write_atomic() {
+    local target="$1" val="$2"
+    printf '%s\n' "$val" > "$target.tmp" || return 1
+    mv -f "$target.tmp" "$target" || return 1
 }
 
-# export_repo <name> <full_name> <pushed_at>
-# drop_stale <name> <folder> <list>: removes the files this export wrote on an earlier run that the
-# repo no longer has. Anything else in the folder is kept, whatever its name. <list> is the
-# repo's files now, sorted. Returns 1 when the removal is refused, and the old list is kept for
-# the next run.
-drop_stale() {
-    local name="$1" dest="$2" now="$3" old="$state/$1.files" stale n f d
-    [ -f "$old" ] || return 0
-    stale="$(LC_ALL=C comm -23 "$old" "$now")"
-    n="$(printf '%s' "$stale" | grep -c . || true)"
-    [ "$n" -eq 0 ] && return 0
-    if ! reserve "$n"; then
-        log "refusing to remove $n file(s) from $name: this run would remove more than $max_removals files"
-        return 1
+write_export_json() {
+    local dest="$1" id="$2" full="$3" sha="$4" pushed="$5"
+    jq -nc --argjson id "$id" --arg repo "$full" --arg commit "$sha" --arg pushed_at "$pushed" \
+        '{id: $id, repo: $repo, commit: $commit, pushed_at: $pushed_at}' > "$dest" || return 1
+}
+
+# Single-pass inventory of existing .export files on Drive so NVMe rebuilds and legacy
+# flat Projects/<repo> layouts are seeded without polling Drive per repository.
+rclone mkdir --config "$rclone_conf" "$remote"
+rclone lsf -R --files-only --include '/.export' --include '/*/.export' --include '/*/*/.export' \
+    --fast-list --config "$rclone_conf" "$remote" > "$work/remote-exports.txt"
+
+: > "$work/known-paths.txt"
+for p in "$state"/*.path; do
+    [ -e "$p" ] && cat "$p" >> "$work/known-paths.txt"
+done
+if [ -f "$state/orphaned-paths" ]; then
+    cat "$state/orphaned-paths" >> "$work/known-paths.txt"
+fi
+
+while IFS= read -r line; do
+    case "$line" in
+        */.export) dir="${line%/.export}" ;;
+        *) continue ;;
+    esac
+    grep -qxF -- "$dir" "$work/known-paths.txt" && continue
+    raw="$(rclone cat --config "$rclone_conf" "$remote/$dir/.export" 2>/dev/null || true)"
+    [ -n "$raw" ] || continue
+    exp_id="$(printf '%s' "$raw" | jq -r '.id // empty' 2>/dev/null || true)"
+    exp_repo="$(printf '%s' "$raw" | jq -r '.repo // empty' 2>/dev/null || true)"
+    exp_commit="$(printf '%s' "$raw" | jq -r '.commit // empty' 2>/dev/null || true)"
+    exp_pushed="$(printf '%s' "$raw" | jq -r '.pushed_at // empty' 2>/dev/null || true)"
+    if [ -z "$exp_id" ] && [ -n "$exp_repo" ]; then
+        exp_id="$(jq -r --arg r "$exp_repo" 'select((.full_name | ascii_downcase) == ($r | ascii_downcase)) | .id // empty' "$repos" | head -n1)"
     fi
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        if [ -f "$dest/$f" ] || [ -L "$dest/$f" ]; then
-            rm -f -- "$dest/$f" || return 1
+    case "$exp_id" in
+        ''|*[!0-9]*)
+            printf '%s\n' "$dir" >> "$state/orphaned-paths"
+            printf '%s\n' "$dir" >> "$work/known-paths.txt"
+            continue
+            ;;
+    esac
+    if [ ! -f "$state/$exp_id.path" ]; then
+        write_atomic "$state/$exp_id.path" "$dir"
+        if [ -n "$exp_commit" ]; then
+            write_atomic "$state/$exp_id.commit" "$exp_commit"
         fi
-        d="$(dirname -- "$dest/$f")"
-        while [ "$d" != "$dest" ] && rmdir -- "$d" 2>/dev/null; do d="$(dirname -- "$d")"; done
-    done <<< "$stale"
+        if [ -n "$exp_pushed" ]; then
+            write_atomic "$state/$exp_id.pushed_at" "$exp_pushed"
+        elif [ -f "$state/${dir##*/}.pushed_at" ]; then
+            cp "$state/${dir##*/}.pushed_at" "$state/$exp_id.pushed_at"
+        fi
+    fi
+    printf '%s\n' "$dir" >> "$work/known-paths.txt"
+done < "$work/remote-exports.txt"
+
+replace_remote_export_path() {
+    local old_p="$1" new_p="$2"
+    awk -v o="$old_p/.export" -v n="$new_p/.export" '
+        $0 == o { if (!seen++) print n; next }
+        { print }
+        END { if (!seen && n != "/.export") print n }
+    ' "$work/remote-exports.txt" > "$work/remote-exports.tmp" || return 1
+    mv -f "$work/remote-exports.tmp" "$work/remote-exports.txt" || return 1
+}
+
+# Preserve a deleted GitHub repository if a new or renamed active repository targets its path.
+displace_deleted_if_needed() {
+    local target_rel="$1" active_id="$2" raw other_id tag new_del
+    grep -qxF -- "$target_rel/.export" "$work/remote-exports.txt" || return 0
+    if [ -f "$state/$active_id.path" ] && [ "$(cat "$state/$active_id.path")" = "$target_rel" ]; then
+        return 0
+    fi
+    raw="$(rclone cat --config "$rclone_conf" "$remote/$target_rel/.export" 2>/dev/null || true)"
+    other_id="$(printf '%s' "$raw" | jq -r '.id // empty' 2>/dev/null || true)"
+    if [ "$other_id" = "$active_id" ]; then
+        return 0
+    fi
+    tag="${other_id:-legacy}"
+    new_del="${target_rel}.deleted-${tag}-$(date +%s)"
+    rclone moveto --config "$rclone_conf" "$remote/$target_rel" "$remote/$new_del" || return 1
+    replace_remote_export_path "$target_rel" "$new_del" || return 1
+    if [ -n "$other_id" ] && [ -f "$state/$other_id.path" ] && [ "$(cat "$state/$other_id.path")" = "$target_rel" ]; then
+        write_atomic "$state/$other_id.path" "$new_del" || return 1
+    fi
+    if [ -f "$state/orphaned-paths" ] && grep -qxF -- "$target_rel" "$state/orphaned-paths"; then
+        awk -v o="$target_rel" -v n="$new_del" '{ print ($0 == o ? n : $0) }' "$state/orphaned-paths" > "$state/orphaned-paths.tmp" || return 1
+        mv -f "$state/orphaned-paths.tmp" "$state/orphaned-paths" || return 1
+    fi
+    log "moved preserved repository from $target_rel to $new_del before writing $active_id"
+}
+
+move_remote_dir() {
+    local old_rel="$1" dest_rel="$2" id="$3" stage
+    if [[ "$dest_rel" == "$old_rel/"* ]]; then
+        stage=".moving-$id"
+        rclone moveto --config "$rclone_conf" "$remote/$old_rel" "$remote/$stage" || return 1
+        rclone moveto --config "$rclone_conf" "$remote/$stage" "$remote/$dest_rel" || return 1
+        return 0
+    fi
+    if ! rclone moveto --config "$rclone_conf" "$remote/$old_rel" "$remote/$dest_rel"; then
+        rclone move --config "$rclone_conf" "$remote/$old_rel" "$remote/$dest_rel" || return 1
+    fi
 }
 
 export_repo() {
-    local name="$1" full="$2" pushed="$3" sha dest
-    local src="$work/$name.src"
-    dest="$projects/$name"
-    # Each step ends in "|| return 1". This function runs inside an if, where bash ignores set -e,
-    # so without these a failed step would still record the repo as exported.
-    #
-    # Drop stale tracked files before rsync so file<->directory replacements never fail with
-    # "Is a directory" (rm) or "cannot delete non-empty directory" (rsync without --delete).
+    local id="$1" dest_rel="$2" name="$3" full="$4" pushed="$5" sha
+    local src="$work/$id.src"
     git clone --quiet --depth 1 "https://github.com/$full.git" "$src" || return 1
     if ! sha="$(git -C "$src" rev-parse --verify -q HEAD)"; then
         rm -rf "$src"
+        write_atomic "$state/$id.commit" "unborn" || return 1
+        write_atomic "$state/$id.pushed_at" "$pushed" || return 1
         log "skipping $full: repository has no commits"
         return 0
     fi
-    mkdir -p "$dest" || return 1
-    (cd "$src" && find . \( -type f -o -type l \) -not -path './.git/*' | sed 's#^\./##' | LC_ALL=C sort) \
-        > "$work/$name.files" || return 1
-    drop_stale "$name" "$dest" "$work/$name.files" || return 1
-    rsync -rlc --exclude=.git "$src/" "$dest/" || return 1
-    mv -f "$work/$name.files" "$state/$name.files" || return 1
-    printf '{"repo":"%s","commit":"%s"}\n' "$full" "$sha" > "$dest/.export" || return 1
-    rm -rf "$src"
-    printf '%s\n' "$pushed" > "$state/$name.pushed_at" || return 1
-    log "exported $full to $name at $sha"
-}
-
-# Remove the copies that the older group-folder layout left in Projects/<group>/<repo>. A group
-# folder has no .export file of its own, but the repos inside it do. The group folder is
-# removed once it's empty — but only when it actually held such copies, so an empty folder
-# of your own in Projects is never touched.
-#
-# The tree lock first. The Drive bisync must not run while the tree changes under it, and
-# the sync holds the same lock for its whole run (see drive-sync), so this waits for it
-# rather than skipping: the export runs once a day and a sync is minutes. This is taken
-# after the repositories are listed, so a slow API call doesn't block syncs needlessly.
-# The wait is a fraction of the unit's 15-minute budget, not all of it: a wait that could
-# consume the whole run made a long sync cost the export its whole window, and the health
-# check then reported a failed export on a day nothing was wrong with it.
-exec 8>"$drive_state/.tree.lock"
-flock -w 300 8 || { log "a Drive sync held the tree lock for 5 minutes; exiting"; exit 1; }
-
-# Removing many files at once would trip the bisync --max-delete guard, leaving the next
-# syncs aborted wanting a --resync. The removals are deliberate, so each file that goes
-# is counted, and the total is left for the sync, which raises its guard by exactly that
-# amount once (see drive-sync). The raise is recorded as the removals happen, not at the
-# end of the run: a run killed between the first removal and the end (the unit timeout,
-# OOM, the 04:00 reboot) used to leave the tree changed with no marker, and the next
-# sync then wanted to delete the files itself and tripped its guard.
-prior_mass_delete=0
-if [ -f "$drive_state/mass-delete" ]; then
-    prior_mass_delete="$(int_or_zero "$(head -n1 "$drive_state/mass-delete" || true)")"
-fi
-mass_delete=0
-failed=0
-# A ceiling on what one run may remove. The sync's guard is raised by this count, so a wrong
-# answer from GitHub (every repo reported archived, say) would otherwise let the sync delete
-# the whole tree on Drive. Past the ceiling the copy stays, the run fails, and the removal
-# is done by hand if it is really intended.
-max_removals=1000
-# reserve <count>: books <count> removals for this run and records the total for the Drive sync.
-# Returns 1, and books nothing, past the ceiling.
-reserve() {
-    local n="$1" total
-    if [ $((mass_delete + n)) -gt "$max_removals" ]; then
-        return 1
-    fi
-    mass_delete=$((mass_delete + n))
-    total=$((prior_mass_delete + mass_delete))
-    if [ "$total" -gt 0 ]; then
-        printf '%s\n' "$total" > "$drive_state/mass-delete.tmp"
-        mv "$drive_state/mass-delete.tmp" "$drive_state/mass-delete"
-    fi
-}
-
-removed() {
-    local n
-    n="$(find "$1" \( -type f -o -type l \) 2>/dev/null | wc -l)"
-    if ! reserve "$n"; then
-        log "refusing to remove $1: this run would remove more than $max_removals files"
-        failed=1
+    # GitHub updates pushed_at on non-default branch pushes too; skip file sync when primary HEAD is unchanged.
+    if [ -f "$state/$id.path" ] && [ "$(cat "$state/$id.path")" = "$dest_rel" ] \
+            && [ -f "$state/$id.commit" ] && [ "$(cat "$state/$id.commit")" = "$sha" ]; then
+        write_export_json "$work/export.json" "$id" "$full" "$sha" "$pushed" || { rm -rf "$src"; return 1; }
+        rclone copyto --config "$rclone_conf" "$work/export.json" "$remote/$dest_rel/.export" || { rm -rf "$src"; return 1; }
+        rm -rf "$src"
+        write_atomic "$state/$id.pushed_at" "$pushed" || return 1
         return 0
     fi
-    rm -rf -- "$1"
+    displace_deleted_if_needed "$dest_rel" "$id" || { rm -rf "$src"; return 1; }
+    rm -rf "$src/.git"
+    write_export_json "$src/.export" "$id" "$full" "$sha" "$pushed" || { rm -rf "$src"; return 1; }
+    rclone sync "$src/" "$remote/$dest_rel" \
+        --config "$rclone_conf" --checksum --links --fast-list --log-level INFO || { rm -rf "$src"; return 1; }
+    rm -rf "$src"
+    write_atomic "$state/$id.path" "$dest_rel" || return 1
+    write_atomic "$state/$id.commit" "$sha" || return 1
+    write_atomic "$state/$id.pushed_at" "$pushed" || return 1
+    rm -f -- "$state/$name.pushed_at"
+    if ! grep -qxF -- "$dest_rel/.export" "$work/remote-exports.txt"; then
+        printf '%s/.export\n' "$dest_rel" >> "$work/remote-exports.txt"
+    fi
+    log "exported $full to $dest_rel at $sha"
 }
 
-for g in "$projects"/*/; do
-    [ -f "$g/.export" ] && continue
-    legacy=false
-    for r in "$g"*/; do
-        if [ -f "$r/.export" ]; then
-            legacy=true
-            log "removing the nested copy: $(basename "$g")/$(basename "$r")"
-            removed "$r"
-        fi
-    done
-    $legacy && rmdir -- "$g" 2>/dev/null || true
-done
-
+failed=0
+moved=0
 exported=0
-while IFS=$'\x1f' read -r group name full pushed; do
-    case "${name:-}" in
-        ''|.|..|-*|*[!A-Za-z0-9._-]*) continue ;;
-    esac
-    if [ "$group" = archive ]; then
-        # Archive repos are never exported. A copy from before the group was archived is removed.
-        if [ -f "$projects/$name/.export" ]; then
-            log "removing the archived copy: $name"
-            removed "${projects:?}/${name:?}"
-            if [ ! -d "$projects/$name" ]; then
-                rm -f -- "$state/$name.files" "$state/$name.pushed_at"
-            fi
+
+# Pass 1: relocate existing repos whose group topic or repo name changed, even if pushed_at is unchanged.
+while IFS=$'\x1f' read -r id group name full pushed; do
+    case "${id:-}" in ''|*[!0-9]*) continue ;; esac
+    case "${group:-}" in ''|.|..|-*|*[!A-Za-z0-9._-]*) continue ;; esac
+    case "${name:-}" in ''|.|..|-*|*[!A-Za-z0-9._-]*) continue ;; esac
+    dest_rel="$group/$name"
+    [ -f "$state/$id.path" ] || continue
+    old_rel="$(cat "$state/$id.path")"
+    [ "$old_rel" = "$dest_rel" ] && continue
+    if ! grep -qxF -- "$old_rel/.export" "$work/remote-exports.txt"; then
+        rm -f -- "$state/$id.path" "$state/$id.pushed_at" "$state/$id.commit"
+        continue
+    fi
+    if ! displace_deleted_if_needed "$dest_rel" "$id"; then
+        log "could not clear $dest_rel before moving $old_rel"
+        failed=1
+        continue
+    fi
+    if ! move_remote_dir "$old_rel" "$dest_rel" "$id"; then
+        log "failed to move $old_rel to $dest_rel for $full"
+        failed=1
+        continue
+    fi
+    write_atomic "$state/$id.path" "$dest_rel"
+    replace_remote_export_path "$old_rel" "$dest_rel"
+    moved=$((moved + 1))
+    log "moved $full on Drive: $old_rel -> $dest_rel"
+    # If content is unchanged (e.g. legacy flat export migrated), upgrade remote .export with id/pushed_at now.
+    if [ -f "$state/$id.pushed_at" ] && [ "$(cat "$state/$id.pushed_at")" = "$pushed" ] && [ -f "$state/$id.commit" ]; then
+        cur_sha="$(cat "$state/$id.commit")"
+        if write_export_json "$work/export.json" "$id" "$full" "$cur_sha" "$pushed" \
+                && rclone copyto --config "$rclone_conf" "$work/export.json" "$remote/$dest_rel/.export"; then
+            rm -f -- "$state/$name.pushed_at"
+        else
+            log "failed to refresh .export metadata at $dest_rel"
+            failed=1
         fi
+    fi
+done < "$work/repos.tsv"
+
+# Pass 2: clone and sync new or pushed_at-changed repositories.
+while IFS=$'\x1f' read -r id group name full pushed; do
+    case "${id:-}" in ''|*[!0-9]*) continue ;; esac
+    case "${group:-}" in ''|.|..|-*|*[!A-Za-z0-9._-]*) continue ;; esac
+    case "${name:-}" in ''|.|..|-*|*[!A-Za-z0-9._-]*) continue ;; esac
+    dest_rel="$group/$name"
+    if [ -f "$state/$id.pushed_at" ] && [ "$(cat "$state/$id.pushed_at")" = "$pushed" ] \
+            && { { [ -f "$state/$id.path" ] && [ "$(cat "$state/$id.path")" = "$dest_rel" ]; } \
+                 || { [ ! -f "$state/$id.path" ] && [ -f "$state/$id.commit" ] && [ "$(cat "$state/$id.commit")" = "unborn" ]; }; }; then
         continue
     fi
-    if excluded "$name" "$full"; then
-        log "skipping $name: listed in an exclude file"
-        continue
-    fi
-    if [ -f "$projects/$name/.export" ] && [ -f "$state/$name.pushed_at" ] && [ "$(cat "$state/$name.pushed_at")" = "$pushed" ]; then
-        continue
-    fi
-    if export_repo "$name" "$full" "$pushed"; then
+    if export_repo "$id" "$dest_rel" "$name" "$full" "$pushed"; then
         exported=$((exported + 1))
     else
-        log "exporting $name failed"
+        log "exporting $full failed"
         failed=1
     fi
-done < <(jq -r 'select(.pushed_at != null and .pushed_at != "")
-                | select(any(.topics[]?; startswith("group-") and length > 6))
-                | [([.topics[]? | select(startswith("group-") and length > 6)] | sort | first | ltrimstr("group-")),
-                   (.name // ""), (.full_name // ""), (.pushed_at // "")]
-                | map(tostring) | join("\u001f")' "$repos")
-
-# The raise was already recorded by reserve() as removals happened, so a run killed
-# part-way through still leaves the marker consistent with the tree.
-if [ "$mass_delete" -gt 0 ]; then
-    log "recorded $mass_delete removal(s) from Projects for the next Drive sync"
-fi
+done < "$work/repos.tsv"
 
 if [ "$failed" -ne 0 ]; then
     log "some repositories failed to export"
@@ -302,4 +302,4 @@ if [ "$failed" -ne 0 ]; then
 fi
 
 touch "$state/last-success"
-log "export finished: $exported repo(s) updated"
+log "export finished: $exported repo(s) synced, $moved moved"

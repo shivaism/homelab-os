@@ -44,7 +44,7 @@ cat > "$work/bin/systemctl" <<'EOF'
 case "$*" in
     *"--failed"*) exit 0 ;;
     *"ActiveState"*"homelab-gotohp-upload.service"*) echo "${STUB_GOTOHP_STATE:-inactive}" ;;
-    *"is-active"*"github-export.timer"*) exit 1 ;;
+    *"is-active"*"github-export.timer"*|*"is-active"*"homelab-drive-sync.timer"*) exit 1 ;;
     *) exit 0 ;;
 esac
 EOF
@@ -325,15 +325,27 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
 [ ! -s "$NOTIFY_LOG" ] || fail "unconfigured routers/vaultwarden fired false alerts or by-label SMART failed: $(cat "$NOTIFY_LOG")"
 grep -qF '✅ certificate *.example.com: expires 2099-12-31' "$work/health-state/status.txt" \
     || fail "expected wildcard cert expiry in YYYY-MM-DD: $(cat "$work/health-state/status.txt")"
+grep -qF 'ℹ️ drive sync: timer not enabled' "$work/health-state/status.txt" \
+    || fail "drive sync note missing or wrong label: $(cat "$work/health-state/status.txt")"
 grep -qF 'ℹ️ github export: timer not enabled' "$work/health-state/status.txt" \
     || fail "github export note missing or wrong label"
 grep -qF 'ℹ️ vaultwarden: setup not done' "$work/health-state/status.txt" \
     || fail "vaultwarden backup was not skipped cleanly"
 grep -qF 'ℹ️ routers: setup not done' "$work/health-state/status.txt" \
     || fail "routers was not skipped cleanly"
-awk '/restic:/{r=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} END{exit !(r && rt && g && v && r < rt && rt < g && g < v)}' \
+awk '/restic:/{r=NR} /drive sync:/{ds=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} END{exit !(r && ds && rt && g && v && r < ds && ds < rt && rt < g && g < v)}' \
     "$work/health-state/status.txt" || fail "Backups order wrong: $(cat "$work/health-state/status.txt")"
 grep -q 'by-label/data: passed' "$work/health-state/status.txt" || fail "by-label drive did not resolve to /dev/sdb"
+
+PATH="$work/bin:$PATH" STUB_MOUNTED=0 NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+grep -qF 'ℹ️ github export: timer not enabled' "$work/health-state/status.txt" \
+    || fail "check_exports should run even when data disk is unmounted: $(cat "$work/health-state/status.txt")"
+rm -rf "$work/health-state/alerts"
 
 # --- Test 9: cloudflared-prepare config assembly and end-to-end HTTPS probes ---
 mkdir -p "$work/cf-creds" "$work/cf-run"
