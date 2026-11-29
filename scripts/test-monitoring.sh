@@ -156,7 +156,7 @@ HOMELAB_DATA_ROOT="$work/data" \
 
 after_json="$(cat "$gotohp_json")"
 [ "$before_json" = "$after_json" ] || fail "homelab-health modified upload-status.json: $after_json"
-grep -q 'mirror job:' "$work/health-state/status.txt" || fail "mirror job note missing from status.txt"
+grep -q 'mirror:' "$work/health-state/status.txt" || fail "mirror note missing from status.txt"
 grep -q 'completed no file for' "$NOTIFY_LOG" || fail "stalled gotohp alert did not fire while unit was activating"
 
 # --- Test 1b: activating gotohp with last week's "done" status does not fire a false stall alert ---
@@ -177,8 +177,8 @@ HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
 HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 [ ! -s "$NOTIFY_LOG" ] || fail "false gotohp-stalled alert fired on done status: $(cat "$NOTIFY_LOG")"
-grep -q 'mirror job: running, status unreadable' "$work/health-state/status.txt" \
-    || fail "expected running, status unreadable note for pre-heartbeat done status"
+grep -q 'mirror: running, status unreadable' "$work/health-state/status.txt" \
+    || fail "expected mirror: running, status unreadable note for pre-heartbeat done status"
 
 # --- Test 2: homelab-notify passes ntfy-topic via -K (not argv), sends body on stdin, and rejects empty topic ---
 printf 'super-secret-topic\n' > "$work/alerting/ntfy-topic"
@@ -418,7 +418,7 @@ esac
 EOF
 cat > "$work/bin/ssh" <<'EOF'
 #!/bin/bash
-printf '✅ Oracle SSH logins: 0\n✅ Oracle CrowdSec SSH bans: 12\n'
+printf '✅ oracle SSH logins: 0\n✅ oracle crowdsec SSH bans: 12\n'
 EOF
 chmod +x "$work/bin/journalctl" "$work/bin/ssh"
 
@@ -438,16 +438,16 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" \
     HOMELAB_ROUTER_BACKUP_ARCHIVE="$work/router-settings.tar.gz" \
     HOMELAB_CUTOFF_YMD=2026-11-22 \
     "$libexec/homelab-digest"
-grep -qF '⚠️ Vaultwarden auth failures: 1 (203.0.113.9)' "$NOTIFY_LOG" \
-    || fail "digest missing Vaultwarden auth failures line: $(cat "$NOTIFY_LOG")"
-grep -qF '⚠️ Homelab auth failures: 1 (ssh:1, smb:0, sudo:0)' "$NOTIFY_LOG" \
-    || fail "digest missing Homelab auth failures breakdown: $(cat "$NOTIFY_LOG")"
-grep -qF '✅ Homelab SSH logins: 2 (shiva@192.0.2.10)' "$NOTIFY_LOG" \
-    || fail "digest missing Homelab SSH logins line: $(cat "$NOTIFY_LOG")"
-grep -qF '⚠️ Router local auth bans: 1 (198.51.100.2)' "$NOTIFY_LOG" \
-    || fail "digest missing Router local auth bans line: $(cat "$NOTIFY_LOG")"
-grep -qF '✅ Oracle CrowdSec SSH bans: 12' "$NOTIFY_LOG" \
-    || fail "digest missing Oracle VM summary lines: $(cat "$NOTIFY_LOG")"
+grep -qF '⚠️ vaultwarden auth failures: 1 (203.0.113.9)' "$NOTIFY_LOG" \
+    || fail "digest missing vaultwarden auth failures line: $(cat "$NOTIFY_LOG")"
+grep -qF '⚠️ homelab auth failures: 1 (ssh:1, smb:0, sudo:0)' "$NOTIFY_LOG" \
+    || fail "digest missing homelab auth failures breakdown: $(cat "$NOTIFY_LOG")"
+grep -qF '✅ homelab SSH logins: 2 (shiva@192.0.2.10)' "$NOTIFY_LOG" \
+    || fail "digest missing homelab SSH logins line: $(cat "$NOTIFY_LOG")"
+grep -qF '⚠️ router local auth bans: 1 (198.51.100.2)' "$NOTIFY_LOG" \
+    || fail "digest missing router local auth bans line: $(cat "$NOTIFY_LOG")"
+grep -qF '✅ oracle crowdsec SSH bans: 12' "$NOTIFY_LOG" \
+    || fail "digest missing oracle VM summary lines: $(cat "$NOTIFY_LOG")"
 awk '/(\t|^)Alerts$/{a=NR} /^Security$/{s=NR} /^Storage$/{st=NR} END{exit !(a && s && st && a < s && s < st)}' "$NOTIFY_LOG" \
     || fail "Digest section ordering wrong (expected Alerts < Security < Storage): $(cat "$NOTIFY_LOG")"
 
@@ -463,7 +463,7 @@ grep -q $'^high\t.*\tVaultwarden recorded 5 failed auth attempts in the past hou
     || fail "homelab-health did not alert on 1h Vaultwarden auth spike: $(cat "$NOTIFY_LOG")"
 
 # backup pending counts regular media files in Photos missing from upload-ledger.
-mkdir -p "$work/data/Photos/2026" "$work/data/Photos/.tmp"
+mkdir -p "$work/data/Scratch/Photos/Inbox" "$work/data/Photos/2026" "$work/data/Photos/.tmp"
 printf 'a' > "$work/data/Photos/2026/confirmed.jpg"
 printf 'bb' > "$work/data/Photos/2026/pending1.heic"
 printf 'ccc' > "$work/data/Photos/2026/pending2.MP4"
@@ -488,8 +488,12 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
     HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
     "$libexec/homelab-health"
+grep -qE '✅ mirror: [0-9]+h ago \(0 uploaded, 0 skipped, 0 failed, 0 deleted\)' "$work/health-state/status.txt" \
+    || fail "expected compact mirror status line: $(cat "$work/health-state/status.txt")"
 grep -qF '⏳ backup pending: 2 of 3' "$work/health-state/status.txt" \
     || fail "expected ⏳ backup pending: 2 of 3: $(cat "$work/health-state/status.txt")"
+awk '/inbox files over a week:/{i=NR} /✅ mirror:/{m=NR} /backup pending:/{bp=NR} END{exit !(i && m && bp && i < m && m < bp)}' \
+    "$work/health-state/status.txt" || fail "Photos line ordering wrong: $(cat "$work/health-state/status.txt")"
 awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Backups$/{b=NR} /^Photos$/{p=NR} /^Services$/{sv=NR} END{exit !(a && s && b && p && sv && a < s && s < b && b < p && p < sv)}' \
     "$work/health-state/status.txt" || fail "status.txt section ordering wrong: $(cat "$work/health-state/status.txt")"
 
