@@ -428,4 +428,57 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
 grep -q $'^high\t.*\tVaultwarden recorded 5 failed auth attempts in the past hour$' "$NOTIFY_LOG" \
     || fail "homelab-health did not alert on 1h Vaultwarden auth spike: $(cat "$NOTIFY_LOG")"
 
+# files pending mirror backup counts regular media files in Photos missing from upload-ledger.
+mkdir -p "$work/data/Photos/2026" "$work/data/Photos/.tmp"
+printf 'a' > "$work/data/Photos/2026/confirmed.jpg"
+printf 'bb' > "$work/data/Photos/2026/pending1.heic"
+printf 'ccc' > "$work/data/Photos/2026/pending2.MP4"
+printf 'x' > "$work/data/Photos/2026/.hidden.jpg"
+printf 'x' > "$work/data/Photos/.tmp/hidden.jpg"
+printf 'x' > "$work/data/Photos/2026/ignore.txt"
+python3 - "$work/gotohp-state/upload-ledger" "$work/data/Photos/2026/confirmed.jpg" <<'PY'
+import os, sys
+entries = []
+for p in sys.argv[2:]:
+    pb = os.fsencode(p)
+    st = os.lstat(pb)
+    entries.append(b"%d\t%d.%09d0\t%s\0" % (
+        st.st_size, st.st_mtime_ns // 1_000_000_000, st.st_mtime_ns % 1_000_000_000, pb
+    ))
+with open(sys.argv[1], "wb") as f:
+    f.write(b"".join(entries))
+PY
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+grep -qF 'ℹ️ files pending mirror backup: 2' "$work/health-state/status.txt" \
+    || fail "expected 2 files pending mirror backup: $(cat "$work/health-state/status.txt")"
+
+python3 - "$work/gotohp-state/upload-ledger" \
+    "$work/data/Photos/2026/confirmed.jpg" \
+    "$work/data/Photos/2026/pending1.heic" \
+    "$work/data/Photos/2026/pending2.MP4" <<'PY'
+import os, sys
+entries = []
+for p in sys.argv[2:]:
+    pb = os.fsencode(p)
+    st = os.lstat(pb)
+    entries.append(b"%d\t%d.%09d0\t%s\0" % (
+        st.st_size, st.st_mtime_ns // 1_000_000_000, st.st_mtime_ns % 1_000_000_000, pb
+    ))
+with open(sys.argv[1], "wb") as f:
+    f.write(b"".join(entries))
+PY
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+grep -qF '✅ files pending mirror backup: 0' "$work/health-state/status.txt" \
+    || fail "expected 0 files pending mirror backup: $(cat "$work/health-state/status.txt")"
+
 echo "PASS: all monitoring and service helper checks passed"

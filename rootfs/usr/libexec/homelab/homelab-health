@@ -338,6 +338,49 @@ check_photos() {
 # the gotohp user writes.
 check_gotohp() {
     local status_file="$GOTOHP_STATE/upload-status.json" row
+    if mountpoint -q "$DATA_ROOT" && [ -d "$DATA_ROOT/Photos" ]; then
+        local pending
+        pending="$(python3 - "$DATA_ROOT/Photos" "$GOTOHP_STATE/upload-ledger" <<'PY' 2>/dev/null || true
+import os, stat, sys
+photos_dir = os.fsencode(sys.argv[1])
+ledger_path = sys.argv[2]
+exts = {
+    b".jpg", b".jpeg", b".png", b".heic", b".heif", b".webp", b".gif", b".dng",
+    b".mp4", b".mov", b".m4v", b".3gp", b".avi", b".wmv", b".mpg",
+}
+ledger = set()
+try:
+    with open(ledger_path, "rb") as f:
+        ledger = {r for r in f.read().split(b"\0") if r}
+except OSError:
+    pass
+pending = 0
+for cur, dirs, files in os.walk(photos_dir):
+    dirs[:] = [d for d in dirs if not d.startswith(b".")]
+    for fn in files:
+        if fn.startswith(b".") or os.path.splitext(fn)[1].lower() not in exts:
+            continue
+        p = os.path.join(cur, fn)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        rec = b"%d\t%d.%09d0\t%s" % (
+            st.st_size, st.st_mtime_ns // 1_000_000_000, st.st_mtime_ns % 1_000_000_000, p
+        )
+        if rec not in ledger:
+            pending += 1
+print(pending)
+PY
+        )"
+        case "$pending" in
+            0) note "✅ files pending mirror backup: 0" ;;
+            *[!0-9]*|'') ;;
+            *) note "ℹ️ files pending mirror backup: $pending" ;;
+        esac
+    fi
     # homelab-gotohp-upload.service is Type=oneshot, so its ActiveState is "activating"
     # while running; unit_busy checks both active and activating.
     if unit_busy homelab-gotohp-upload.service; then
