@@ -1,45 +1,32 @@
 # homelab-os
 
-Immutable operating system for my homelab server, built as a [bootc](https://containers.github.io/bootc/) image on [Fedora bootc](https://docs.fedoraproject.org/en-US/bootc/) and published to GitHub Container Registry (`ghcr.io/shivaism/homelab-os`).
-
-| Tag | Meaning |
-|---|---|
-| `:stable` | Channel the server tracks |
-| `:sha-<short>` | Per-commit build for pinning/rollback (commits that don't change the image aren't published) |
-| `:sha-<short>-<date>` | Rebuild of an already-published commit with different bytes (e.g., newer Fedora packages from the weekly rebuild or a forced publish) |
+Immutable operating system for my homelab server, built as a [bootc](https://containers.github.io/bootc/) image on [Fedora bootc](https://docs.fedoraproject.org/en-US/bootc/) and published to GitHub Container Registry (`ghcr.io/shivaism/homelab-os:stable`).
 
 ## Contents
 
-- [Overview and layout](#overview-and-layout)
-- [Fresh installation](#fresh-installation)
-- [Storage and sync](#storage-and-sync) (`Data disk`, `Homelab state`, `Network shares`, `Drive sync`, `GitHub project export`)
-- [Backups and recovery](#backups-and-recovery) (`Backups`, `Offsite copy on the Oracle VM`, `Cold backup`, `Recovery`)
-- [Photos](#photos) (`Review and ingest`, `Google Photos upload (gotohp)`)
-- [Services](#services) (`Caddy`, `Vaultwarden`, `Beszel`, `Cloudflare Tunnel`)
-- [SSH access](#ssh-access) (`Managing keys`, `Router key`, `Automation account`)
-- [Monitoring and maintenance](#monitoring-and-maintenance) (`Monitoring and alerts`, `Drive health`, `Scheduled tasks`, `Upgrades`)
-- [Image builds and signing](#image-builds-and-signing)
-- [Network, DNS and routing](#network-dns-and-routing) (`Topology`, `DNS`, `Checks and runbooks`)
-- [Known gaps](#known-gaps)
+- [Overview](#overview) — [Repository Layout](#repository-layout)
+- [Installation](#installation) — [Install Steps](#install-steps) · [Post-Install Setup](#post-install-setup)
+- [Storage](#storage) — [Data Disk](#data-disk) · [Host State](#host-state) · [Network Shares](#network-shares)
+- [Backups](#backups) — [Google Accounts](#google-accounts) · [GitHub Export](#github-export) · [Drive Sync](#drive-sync) · [Nightly Backups](#nightly-backups) · [Offsite Mirror](#offsite-mirror) · [Cold Backup](#cold-backup) · [Recovery](#recovery)
+- [Photos](#photos) — [Review and Ingest](#review-and-ingest) · [Google Photos Upload](#google-photos-upload)
+- [Services](#services) — [Caddy](#caddy) · [Vaultwarden](#vaultwarden) · [Beszel](#beszel) · [Cloudflare Tunnel](#cloudflare-tunnel)
+- [SSH Access](#ssh-access) — [Admin Keys](#admin-keys) · [Router Key](#router-key) · [Automation Account](#automation-account)
+- [Monitoring](#monitoring) — [Alerts](#alerts) · [Drive Health](#drive-health) · [Scheduled Tasks](#scheduled-tasks)
+- [Maintenance](#maintenance) — [Upgrades](#upgrades) · [Image Builds](#image-builds)
+- [Network](#network) — [Topology](#topology) · [DNS](#dns) · [Runbooks](#runbooks)
 
 ---
 
-## Overview and layout
+## Overview
 
-This repository and its published image are **public**, so neither contains secrets, passwords, private keys, or real IP addresses. Real LAN/WAN addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`, exported nightly to Google Drive `Projects/infra/network-topology` and pulled into `/var/srv/data/Documents/` for restic and cold backup).
+This repository and its published image are **public**, so neither contains secrets, passwords, private keys, or real IP addresses. Real LAN and WAN addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`).
 
 - **In the image:** packages, systemd units, rootless quadlets, `sshd` policy, authorized public keys, and service users (`rootfs/usr/lib/sysusers.d/homelab.conf`).
 - **On the host only:** console break-glass and Samba passwords, encrypted `systemd-creds` secrets (`/var/lib/homelab/secrets/`), alerting config, network allow-lists, and data disk contents.
 
-**Google accounts:** Data protection and photo backups span three separate Google accounts:
+### Repository Layout
 
-| Account | Role |
-|---|---|
-| **Main Account** | Personal Google Drive (pulled daily into `/var/srv/data/Documents/`; receives `github-export` under `Projects/`), Gmail, Contacts, and primary Google Photos (via Pixel XL) |
-| **Backup Account** | Dedicated Drive holding the encrypted nightly restic repository (`Backups/`) |
-| **Mirror Account** | Offsite mirror of Main Account's Drive/Gmail/Contacts (via `oracle-vps`) and weekly `gotohp` photo archive uploads |
-
-**Filesystem convention:** `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin/` holds interactive commands and third-party binaries, `/usr/lib/homelab/` holds shared Python modules, and `/usr/share/homelab/` holds static image data.
+On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin/` holds interactive commands and third-party binaries, `/usr/lib/homelab/` holds shared Python modules, and `/usr/share/homelab/` holds static image data.
 
 | Path | Purpose |
 |---|---|
@@ -53,23 +40,22 @@ This repository and its published image are **public**, so neither contains secr
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
 | `rootfs/etc/samba/smb.conf` | SMB3 shares (`Photos`, `Scratch`, `Outbox`) |
-| `rootfs/usr/libexec/homelab/` | Unit scripts: `lib.sh`, `agent-status`, `agent-journal`, `backup-succeeded`, `drive-*`, `restic-backup`, `vaultwarden-*`, `router-backup`, `github-export`, `photos-*`, `gotohp-*`, `homelab-*`, `caddy-prepare`, `cloudflared-prepare`, `creds-key-sync`, `subuids-sync`, `smart-*` |
+| `rootfs/usr/libexec/homelab/` | Unit helper scripts for backups, sync, photos, monitoring, credentials, and upgrades (`lib.sh`, `agent-*`, `homelab-*`, etc.) |
 | `rootfs/usr/bin/` | Interactive CLIs: `cold-backup`, `photos-ingest`, `photos-index` |
 | `rootfs/usr/lib/homelab/photos_common.py` | Shared photo rules, EXIF batching, and JSONL helpers |
 | `rootfs/usr/share/homelab/` | `caddy/Caddyfile`, `cloudflared/ingress.yml`, `excludes/`, `health/`, `mail/msmtprc.example`, `photos-review/` UI |
-| `.github/workflows/`, `scripts/` | CI build/lint/Caddy workflows, fingerprinting, package diffs, smoke tests, and unit tests |
+| `.github/workflows/`, `scripts/` | CI build, lint, and Caddy workflows, fingerprinting, package diffs, smoke tests, and unit tests |
 
 ---
 
-## Fresh installation
+## Installation
 
 Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data disk). Ensure all admin SSH public keys are merged into `rootfs/usr/share/homelab/ssh/authorized_keys/shiva` before installing.
 
-<details>
-<summary>Installation steps (live USB → NVMe → first boot → data disk → policy check)</summary>
+### Install Steps
 
 1. **Boot a Fedora Workstation live USB** and install Podman if missing (`sudo dnf install -y podman`).
-2. **Install to the NVMe** — double-check `lsblk -o NAME,SIZE,MODEL` so you don't wipe the SATA SSD:
+2. **Install to the NVMe** — double-check `lsblk -o NAME,SIZE,MODEL` so you do not wipe the SATA SSD:
    ```bash
    sudo podman run --rm --privileged --pid=host \
      -v /dev:/dev -v /var/lib/containers:/var/lib/containers \
@@ -77,7 +63,10 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
      ghcr.io/shivaism/homelab-os:stable \
      bootc install to-disk /dev/<nvme-device>
    ```
-3. **First boot:** Remove the USB, SSH in as `shiva` (root login is off and `sudo` is passwordless; examples below assume a local `~/.ssh/config` alias `homelab` pointing to `shiva@<server-address>`), verify `bootc status` tracks `:stable`, and set `shiva`'s console break-glass password with `sudo passwd shiva` (store in Vaultwarden once step 8 is complete).
+3. **First boot:**
+   - Remove the live USB and SSH in as `shiva` (root login is off and `sudo` is passwordless; examples below assume a local `~/.ssh/config` alias `homelab` pointing to `shiva@<server-address>`).
+   - Verify `bootc status` tracks `:stable`.
+   - Set `shiva`'s console break-glass password with `sudo passwd shiva`, and store it in Vaultwarden once set up.
 4. **Format and mount the data disk:**
 
    > [!WARNING]
@@ -89,32 +78,33 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
    sudo systemctl start var-srv-data.mount homelab-data-dirs.service
    findmnt /var/srv/data && ls -l /var/srv/data /var/srv/data/Photos
    ```
-5. **Verify the signature policy:** The first pull must succeed, the second must fail with a policy error:
+5. **Verify the signature policy:** The first pull must succeed, and the second must fail with a policy error:
    ```bash
    sudo podman pull ghcr.io/shivaism/caddy-cloudflare:latest
    sudo podman pull docker.io/library/alpine:latest
    ```
 
-</details>
+### Post-Install Setup
 
-**Post-install one-time setup order** (all unconfigured units skip cleanly until their credentials/config exist):
+Enabled units gate cleanly until their credentials or config exist, while `smb.service`, `homelab-drive-sync.timer`, and `github-export.timer` ship disabled until enabled during setup. Configure components in this order:
 
-1. [Drive health](#drive-health) — run initial long SMART tests before storing data
-2. [Network shares](#network-shares) — set Samba passwords and enable `smb.service`
-3. [Drive sync](#drive-sync) — configure `personal` rclone credential and initial pull
-4. [Backups](#backups) — configure `homelab` rclone credential, restic password, and `restic init`
-5. [Router key](#router-key) — install server key on router and AP and configure `/root/.ssh/config`
-6. [Monitoring and alerts](#monitoring-and-alerts) — set ntfy topic, healthchecks.io URL, and Gmail app password
+1. [Drive Health](#drive-health) — run initial long SMART tests before storing data
+2. [Network Shares](#network-shares) — set Samba passwords and enable `smb.service`
+3. [Drive Sync](#drive-sync) — configure `personal` rclone credential, run initial pull, and enable `homelab-drive-sync.timer`
+4. [Nightly Backups](#nightly-backups) — configure `homelab` rclone credential, restic password, and `restic init`
+5. [Router Key](#router-key) — install server key on router and AP and configure `/root/.ssh/config`
+6. [Alerts](#alerts) — set ntfy topic, healthchecks.io URL, and Gmail app password
 7. [Caddy](#caddy) — encrypt Cloudflare token, set allow-list + `caddy.env`, verify router DNS
 8. [Vaultwarden](#vaultwarden) — create account at `vault.shiva.co`, lock signups, and back up `credential.secret` as an attachment
 9. [Photos](#photos) — run `photos-index` and set up FolderSync profiles
-10. [GitHub project export](#github-project-export) — encrypt fine-grained token and enable timer
-11. [Google Photos upload (gotohp)](#google-photos-upload-gotohp) — encrypt `gotohp.config`
+10. [GitHub Export](#github-export) — encrypt fine-grained token and enable `github-export.timer`
+11. [Google Photos Upload](#google-photos-upload) — encrypt `gotohp.config`
 12. [Beszel](#beszel) — create hub admin, configure server + router and AP agents
+13. *(Optional)* **Router NTP:** ensure `confdir /etc/chrony.d` is present in `/etc/chrony.conf`, add `server <router-address> iburst prefer` to `/etc/chrony.d/homelab-router.conf`, and run `sudo systemctl restart chronyd`.
 
 ---
 
-## Storage and sync
+## Storage
 
 | Location | Contents | Backed up by |
 |---|---|---|
@@ -122,9 +112,9 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
 | `/var/lib/homelab/` (NVMe, `0755`; `secrets/` and `alerting/` `0700`) | Encrypted secrets, alerting config, host config, router snapshots | Restic, Cold backup (excluding `credential.secret`) |
 | `/var/lib/drive-sync`, `/var/lib/github-export`, `/var/lib/homelab-health`, container storage | Rebuildable runtime state, caches, and container images | None |
 
-### Data disk
+### Data Disk
 
-`/var/srv/data` is mounted by `var-srv-data.mount` (after fsck, `nofail` so a missing disk doesn't block boot). `homelab-data-dirs.service` creates top-level folders with owners only after the mount succeeds.
+`/var/srv/data` is mounted by `var-srv-data.mount` (after fsck, with `nofail` so a missing disk does not block boot). `homelab-data-dirs.service` creates top-level folders with their owners only after the mount succeeds.
 
 ```text
 /var/srv/data/
@@ -138,7 +128,7 @@ Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data 
     └── Outbox/             # copies for Pixel XL backup ([Outbox] share)
 ```
 
-### Homelab state
+### Host State
 
 Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/homelab-dirs.conf`:
 
@@ -153,12 +143,12 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
 
 `homelab-creds-sync.service` runs early in boot (before `sysinit.target`) to keep `/var/lib/systemd/credential.secret` and its backup copy `/var/lib/homelab/secrets/credential.secret` in sync. It uses plain `0400` copies (not links, which `systemd-creds` rejects) and fails loudly if the two ever diverge—resolve by hand using the Vaultwarden attachment copy as tiebreaker.
 
-### Network shares
+### Network Shares
 
 `rootfs/etc/samba/smb.conf` shares `Photos`, `Scratch`, and `Outbox` (all RW, never `Apps/` or `Documents/`) over **SMB3** (`server min protocol = SMB3_00`, `server smb encrypt = desired`, `server signing = mandatory`). Only the home LAN and VPN can reach TCP 445 via router firewall rules.
 
 <details>
-<summary>One-time setup: Samba & client connection</summary>
+<summary>One-time setup</summary>
 
 1. Set Samba passwords (use alphanumeric-only for `foldersync` and `pixel` to avoid FolderSync/macOS mangling; store in Vaultwarden once set up):
    ```bash
@@ -169,20 +159,64 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
    ```
 2. Verify router firewall allows `lan → homelab` and explicit `vpn → homelab` rules (HTTPS, DNS, TCP 445).
 3. **macOS Finder:** `Go → Connect to Server` → `smb://homelab/Photos` (also `Scratch`) as `shiva`.
-4. **Phones (FolderSync, mobile SMB sync app):** Primary phone upload profile → SMB server `homelab`, share `Scratch`, user `foldersync`, path `Photos/Inbox` (flat, delete after upload). Pixel XL outbox profile → share `Outbox`, user `pixel`, root `/` (isolated from `Inbox` and `Apps/photos`).
+4. **Phones (FolderSync, mobile SMB sync app):**
+   - Primary phone upload profile → SMB server `homelab`, share `Scratch`, user `foldersync`, path `Photos/Inbox` (flat, delete after upload).
+   - Pixel XL outbox profile → share `Outbox`, user `pixel`, root `/` (isolated from `Inbox` and `Apps/photos`).
 
 </details>
 
-### Drive sync
+---
 
-One-way nightly pull (`01:00`) from the Main Account's Google Drive into `/var/srv/data/Documents/` using `rclone sync` as `docs-sync`:
+## Backups
 
-- `homelab-drive-sync.timer` runs once daily at `01:00` (after `23:00` `github-export` and before `02:00` `restic-backup`), pulling the whole Drive—including `Projects/`—for `restic` and `cold-backup`.
-- **Safety & flags:** Uses `--track-renames` (so moved repos rename locally without re-downloading), `--max-delete 1000`, `--links` (`.rclonelink` symlinks), `--drive-export-formats docx,xlsx,pptx`, and `--fast-list`. Shares `.tree.lock` with `cold-backup`, stores transient token copies in tmpfs (`RuntimeDirectory=`), and records freshness via `backup-succeeded drive-sync` (`homelab-health` alerts after 26h without success).
-- If a large reorganization on Drive ever trips `--max-delete`, inspect with `--dry-run` and override once with `MAX_DELETE=-1`.
+### Google Accounts
+
+Data protection and photo backups span three separate Google accounts:
+
+| Account | Role |
+|---|---|
+| **Main Account** | Personal Google Drive (pulled daily into `/var/srv/data/Documents/`; receives `github-export` under `Projects/`), Gmail, Contacts, and primary Google Photos (via Pixel XL) |
+| **Backup Account** | Dedicated Drive holding the encrypted nightly restic repository (`Backups/`) |
+| **Mirror Account** | Offsite mirror of Main Account's Drive/Gmail/Contacts (via `oracle-vps`) and weekly `gotohp` photo archive uploads |
+
+Nightly jobs run in sequence so external changes are staged locally before backups snapshot them:
+
+```text
+23:00 github-export ──► 01:00 drive-sync ──► 01:30 vaultwarden-dump
+                                                │
+03:00 UTC Oracle VM offsite pull ◄── 02:00 restic-backup ◄── 01:45 router-backup
+```
+
+### GitHub Export
+
+`github-export.timer` runs `github-export` daily at `23:00` as `docs-sync` (ships disabled). It exports primary-branch snapshots—without `.git`, using `rclone sync --checksum --links`—of **all** owned GitHub repos, including owned forks and private repos with no exclude list, directly to `personal:Projects/<topic>/<repo>` (from the alphabetically first `group-<topic>` tag) or `personal:Projects/unsorted/<repo>`. Once enabled, `homelab-health` alerts after 26 hours without success.
+
+- **Incremental & move tracking:** Unchanged repos skip cloning via `pushed_at`; non-default-branch pushes skip `rclone sync` when primary `HEAD` matches the prior commit SHA. Each repo's `.export` file on Drive records `id`, `repo`, `commit`, and `pushed_at` so `/var/lib/github-export` can rebuild from Drive after an NVMe wipe. Renames or topic moves relocate cleanly via `rclone moveto`, repos deleted from GitHub stay preserved in `Projects/`, and manual non-repo folders outside repo paths are kept untouched (unless a newly created GitHub repo takes that exact path).
+- **Credentials & privacy:** Uses `github_token.cred` and `rclone-personal.conf.cred` via tmpfs (`RuntimeDirectory=`). All owned repos—including private repos and forks—upload to Main Drive, mirror to Mirror Drive (`oracle-vps`), pull down via `drive-sync` to `restic`, and copy to unencrypted USB `cold-backup`.
 
 <details>
-<summary>One-time setup: Drive sync</summary>
+<summary>One-time setup</summary>
+
+1. Ensure `rclone-personal.conf.cred` is configured (see [Drive Sync](#drive-sync)) and create a fine-grained GitHub PAT (*All repositories*, read-only *Metadata* and *Contents*).
+2. Encrypt on the server, enable the timer, and test:
+   ```bash
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
+     --name=github_token - /var/lib/homelab/secrets/github_token.cred && unset TOKEN
+   sudo systemctl enable --now github-export.timer
+   sudo systemctl start github-export.service && journalctl -u github-export.service
+   ```
+
+</details>
+
+### Drive Sync
+
+`homelab-drive-sync.timer` runs a one-way nightly pull at `01:00` as `docs-sync` (ships disabled), syncing the Main Account's Google Drive—including `Projects/`—into `/var/srv/data/Documents/` via `rclone sync` after `github-export` (`23:00`) and before `restic-backup` (`02:00`).
+
+- **Safety & flags:** Uses `--track-renames` (so moved repos rename locally without re-downloading), `--max-delete 1000`, `--links` (`.rclonelink` symlinks), `--drive-export-formats docx,xlsx,pptx`, and `--fast-list`. Shares `.tree.lock` with `cold-backup`, stores transient token copies in tmpfs (`RuntimeDirectory=`), and records freshness via `backup-succeeded drive-sync` (`homelab-health` alerts after 26 hours without success).
+- **Large reorganizations:** If a large Drive cleanup ever trips `--max-delete`, inspect with `--dry-run` and override once with `MAX_DELETE=-1`.
+
+<details>
+<summary>One-time setup</summary>
 
 1. On your Mac, create a standalone remote named `personal` (type `drive`, full `drive` scope):
    ```bash
@@ -200,40 +234,13 @@ One-way nightly pull (`01:00`) from the Main Account's Google Drive into `/var/s
 
 </details>
 
-### GitHub project export
+### Nightly Backups
 
-`github-export.timer` runs `github-export` daily at `23:00` (as `docs-sync`) to export primary-branch snapshots (no `.git`, `rclone sync --checksum --links`) of **all** owned GitHub repos (including owned forks and private repos, with no exclude list) directly to `personal:Projects/<topic>/<repo>` (from the alphabetically first `group-<topic>` tag) or `personal:Projects/unsorted/<repo>`. Once enabled, `homelab-health` alerts after 26h without success.
-
-- **Incremental & move tracking:** Unchanged repos skip cloning via `pushed_at`; non-default-branch pushes skip `rclone sync` when primary `HEAD` matches the prior commit SHA. Each repo's `.export` file on Drive carries `id`, `repo`, `commit`, and `pushed_at` so `/var/lib/github-export` can rebuild from Drive after an NVMe wipe, renames or topic moves relocate cleanly via `rclone moveto`, and repos deleted from GitHub stay preserved in `Projects/`. Manual non-repo folders outside repo paths are kept untouched (unless a newly created GitHub repo takes that exact path).
-- **Credentials & privacy:** Uses `github_token.cred` and `rclone-personal.conf.cred` (`RuntimeDirectory=` tmpfs). All owned repos (including private repos and forks) upload to Main Drive, mirror to Mirror Drive (`oracle-vps`), pull down via `drive-sync` to `restic`, and copy to unencrypted USB `cold-backup`.
-
-<details>
-<summary>One-time setup: GitHub project export</summary>
-
-1. Ensure `rclone-personal.conf.cred` is configured (see *Drive sync* above) and create a fine-grained GitHub PAT (*All repositories*, read-only *Metadata* and *Contents*).
-2. Encrypt on the server, enable the timer, and test:
-   ```bash
-   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host \
-     --name=github_token - /var/lib/homelab/secrets/github_token.cred && unset TOKEN
-   sudo systemctl enable --now github-export.timer
-   sudo systemctl start github-export.service && journalctl -u github-export.service
-   ```
-
-</details>
-
----
-
-## Backups and recovery
-
-### Backups
-
-All backup timers ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic/gotohp gate on their encrypted credentials).
+These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-router-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic gates on its encrypted credentials).
 
 - **Vaultwarden dump (`homelab-vaultwarden-dump.timer`, 01:30):** Runs `sqlite3 .backup` as `vaultwarden` into `Apps/vaultwarden/dumps/db.sqlite3`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
-- **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to the router and AP (root's SSH aliases `router` and `wifi`), collects `sysupgrade -b` archives + release/board/package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Devices without a firewall package (the AP, which bridges into the router) are skipped by design — the journal says "does not apply".
-  - Unreachable devices are skipped; custom files must be listed in `/etc/sysupgrade.conf`; restore on a reflashed device with `sysupgrade -r`.
-- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`).
-  - Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` in favor of the dump; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, 6 monthly snapshots; capped at 90 minutes.
+- **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to the router and AP (root's SSH aliases `router` and `wifi`), collects `sysupgrade -b` archives plus release, board, and package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Unreachable devices are skipped; devices without a firewall package (the AP, which bridges into the router) are skipped by design ("does not apply" in the journal). Custom files must be listed in `/etc/sysupgrade.conf`; restore on a reflashed device with `sysupgrade -r`.
+- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` in favor of the dump; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
 
 <details>
 <summary>One-time setup: restic</summary>
@@ -261,26 +268,26 @@ All backup timers ship enabled and skip cleanly until configured (`homelab-route
 
 </details>
 
-### Offsite copy on the Oracle VM
+### Offsite Mirror
 
 The Oracle VM (documented in the private [oracle-vps](https://github.com/shivaism/oracle-vps) repository) runs two independent offsite jobs not managed or monitored by this server:
 
-- **`repo-copy` (daily 03:00 UTC):** Pulls the raw encrypted restic repository from the Backup Account's Drive onto the VM (ciphertext only; VM has no restic password).
+- **`repo-copy` (daily 03:00 UTC):** Pulls the raw encrypted restic repository from the Backup Account's Drive onto the VM (ciphertext only; the VM has no restic password).
 - **Google account mirrors (nightly):** One-way copy of the Main Account's Drive, Gmail, and Contacts into the Mirror Account (protecting Gmail/Contacts, which aren't in restic, and surviving loss of the Main Account).
 
 The VM monitors itself and pings its own healthchecks.io heartbeat.
 
-### Cold backup
+### Cold Backup
 
-Manual, unencrypted USB copy (`sudo cold-backup`) onto exFAT drives labeled `COLD-BACKUP` (readable on macOS/Windows/Linux with no software or restic password). Only the Vaultwarden dump is encrypted (by the master password on paper).
+Manual, unencrypted USB copy (`sudo cold-backup`) onto exFAT drives labeled `COLD-BACKUP`, readable on macOS, Windows, and Linux with no extra software or restic password. Only the Vaultwarden dump is encrypted (by the master password on paper).
 
-- **32 GB flash stick:** `sudo cold-backup` (`Apps/`, `Documents/`, `state/` — i.e. `/var/lib/homelab/`)
-- **2 TB SSD:** `sudo cold-backup --photos` (adds `Photos/`; add `--verify` to checksum-verify the archive, ~1h)
-- **Excludes (`/usr/share/homelab/excludes/cold-backup`):** live Vaultwarden & Beszel DBs, and `state/secrets/credential.secret` (so `.cred` files stay ciphertext until fetched from Vaultwarden).
-- Refuses any volume containing unexpected top-level files; checksum-verifies the small set automatically; writes `RECOVER.txt` and `manifest.txt`; flushes & unmounts on success (leaves mounted + alerts on failure). Rotate the two drives on a roughly monthly calendar reminder.
+- **32 GB flash stick:** `sudo cold-backup` (`Apps/`, `Documents/`, `state/` — i.e., `/var/lib/homelab/`).
+- **2 TB SSD:** `sudo cold-backup --photos` (adds `Photos/`; add `--verify` to checksum-verify the archive, ~1h).
+- **Excludes (`/usr/share/homelab/excludes/cold-backup`):** live Vaultwarden and Beszel DBs, plus `state/secrets/credential.secret` (so `.cred` files stay ciphertext until fetched from Vaultwarden).
+- **Safeguards:** Refuses any volume containing unexpected top-level files, checksum-verifies the small set automatically, writes `RECOVER.txt` and `manifest.txt`, and flushes and unmounts on success (leaving the drive mounted and alerting on failure). Rotate the two drives on a roughly monthly calendar reminder.
 
 <details>
-<summary>One-time setup: formatting a new cold-backup drive</summary>
+<summary>One-time setup: formatting a cold-backup drive</summary>
 
 ```bash
 lsblk -d -o NAME,SIZE,MODEL,TRAN          # confirm TRAN=usb and size!
@@ -299,9 +306,9 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
 
 **Rebuild sequence:**
 
-1. **Install the OS and mount `/var/srv/data`:** Follow `Fresh installation` steps 1–3, then mount `/var/srv/data` (**do not run `mkfs.ext4`** if reusing an intact data disk).
+1. **Install the OS and mount `/var/srv/data`:** Follow [Install Steps](#install-steps) 1–3, then mount `/var/srv/data` (**do not run `mkfs.ext4`** if reusing an intact data disk).
 2. **Restore `/var/lib/homelab/` and `credential.secret`:**
-   - **From restic (preferred):** On your Mac, create a temporary `homelab` rclone config for the Backup Account (see *One-time setup: restic* step 1), copy it to the server as `/tmp/rclone.conf`, and restore using your paper restic password:
+   - **From restic (preferred):** On your Mac, create a temporary `homelab` rclone config for the Backup Account (see [Nightly Backups](#nightly-backups) setup step 1), copy it to the server as `/tmp/rclone.conf`, and restore using your paper restic password:
      ```bash
      sudo RCLONE_CONFIG=/tmp/rclone.conf restic -r rclone:homelab:Backups restore latest \
        --target / --include /var/lib/homelab
@@ -312,7 +319,7 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
      sudo rm -f /var/lib/systemd/credential.secret
      sudo systemctl start homelab-creds-sync.service
      ```
-   - **From cold backup (USB):** Cold backups exclude `credential.secret`. Extract `credential.secret` from Vaultwarden first (see below), copy `state/` to `/var/lib/homelab/`, install `credential.secret` with the restore commands below, and reboot.
+   - **From cold backup (USB):** Cold backups exclude `credential.secret`. Extract `credential.secret` from Vaultwarden first (see below), copy `state/` to `/var/lib/homelab/`, install `credential.secret` using the manual restore commands below, and reboot.
 3. **Restore `Apps/` and `Documents/`** (skip if reusing an intact data disk):
    - Restore `/var/srv/data/Apps` and `/var/srv/data/Documents` from restic (or USB).
    - For Vaultwarden, stop the service, restore the consistent dump with UID `902` ownership and SELinux context, then restart:
@@ -325,10 +332,16 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
      ```
    - After restoring `Documents/` on a fresh NVMe, verify `Documents/` before enabling `homelab-drive-sync.timer` (it pulls one-way from Drive and deletes local files absent on Drive).
 4. **Restore `Photos/` and recreate host-only state outside `/var/lib/homelab/`:**
-   - Restore `Photos/` from the cold-backup SSD (preferred) or Google Takeout (Main/Mirror Accounts). Gmail/Contacts recover from the Mirror Account.
-   - Recreate host state not stored in `/var/lib/homelab/`: `sudo passwd shiva` (console break-glass), `smbpasswd` (`shiva`, `foldersync`, and `pixel`) + enable `smb.service` (`smb.service.d/homelab.conf` sets SELinux `samba_export_all_rw` automatically), `/root/.ssh/config` + symlink to `/var/lib/homelab/secrets/router_ed25519` (see *Router key*), and optional router NTP (`confdir /etc/chrony.d` in `/etc/chrony.conf` + `server <router-address> iburst prefer` in `/etc/chrony.d/homelab-router.conf`, then `sudo systemctl restart chronyd`).
+   - **Photos, Gmail, Contacts:** Restore `Photos/` from the cold-backup SSD (preferred) or Google Takeout (Main/Mirror Accounts). Gmail and Contacts recover from the Mirror Account.
+   - **Console break-glass password:** Set `sudo passwd shiva`.
+   - **Samba:** Run `smbpasswd -a` for `shiva`, `foldersync`, and `pixel`, then `sudo systemctl enable --now smb.service` (`smb.service.d/homelab.conf` sets SELinux `samba_export_all_rw` automatically).
+   - **Router SSH:** Recreate `/root/.ssh/config` and symlink `/root/.ssh/router_ed25519` to `/var/lib/homelab/secrets/router_ed25519` (see [Router Key](#router-key)).
+   - **Router NTP (optional):** Ensure `confdir /etc/chrony.d` is in `/etc/chrony.conf`, add `server <router-address> iburst prefer` in `/etc/chrony.d/homelab-router.conf`, and run `sudo systemctl restart chronyd`.
 
 **Opening Vaultwarden without the server:** Copy `Apps/vaultwarden/dumps/db.sqlite3` and `attachments/` into `./data` on any machine with Docker and run `docker run -d -p 8080:80 -v "$PWD/data:/data" vaultwarden/server:latest` — fastest way to retrieve `credential.secret`. Test a scratch restore every few months.
+
+<details>
+<summary>Backing up and restoring credential.secret</summary>
 
 **Backing up `credential.secret` to Vaultwarden:**
 
@@ -356,6 +369,8 @@ sudo install -m 400 ./credential.secret /var/lib/systemd/credential.secret
 sudo systemctl start homelab-creds-sync.service
 ```
 
+</details>
+
 ---
 
 ## Photos
@@ -370,7 +385,7 @@ Phone ──FolderSync──► Scratch/Photos/Inbox ──photos-ingest──�
 Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 ```
 
-### Review and ingest
+### Review and Ingest
 
 1. **Upload:** Run FolderSync on the phone (flat into `Scratch/Photos/Inbox`, delete after upload).
 2. **Date undated/messenger files:** Open `https://photos.shiva.co` (LAN/VPN). Lists files needing dates (WhatsApp/WeChat or missing EXIF dates), supports batch dating, optional Leaflet/OSM GPS pinning, and triggers `photos-ingest` via `homelab-photos-ingest.path`.
@@ -384,7 +399,7 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 - **Thumbnails & config:** `vipsthumbnail` for images, `ffmpegthumbnailer` for supported videos, cached in `/var/cache/photos-review/` (pruned after 30 days). Optional overrides (`PHOTOS_REVIEW_BIND`, `PHOTOS_REVIEW_HOSTS`) go in `/var/lib/homelab/config/photos-review.env`.
 - **Missing files / audits:** Re-copy missing batches from `Photos/YYYY/MM/` to `Scratch/Photos/Outbox/`. Periodically audit Google Photos via [Google Takeout](https://takeout.google.com).
 
-### Google Photos upload (gotohp)
+### Google Photos Upload
 
 Uploads `/var/srv/data/Photos/` weekly to the Mirror Account using [gotohp-cli](https://github.com/xob0t/gotohp) as the `gotohp` user (read-only archive access, encrypted config decrypted into RAM per run).
 
@@ -395,7 +410,7 @@ Uploads `/var/srv/data/Photos/` weekly to the Mirror Account using [gotohp-cli](
 - **Visibility:** Logs 5-minute heartbeats to the journal, writes live progress/outcome to `/var/lib/gotohp/state/upload-status.json` (monitored by `homelab-health` for 3h stalls and included in the weekly digest alongside archive-deletion and mirror-deletion counts), and keeps per-file errors in `last-errors.log`.
 
 <details>
-<summary>One-time setup: gotohp</summary>
+<summary>One-time setup</summary>
 
 1. Obtain the `oauth_token` cookie per the [gotohp README](https://github.com/xob0t/gotohp#sign-in), save it to `~/gotohp-token.txt` (`chmod 600`), then encrypt and test on the server:
    ```bash
@@ -417,7 +432,10 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 
 ### Caddy
 
-Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`). Every external site below is restricted to LAN and VPN clients (`@home`); only paths explicitly allowed in Caddy's loopback tunnel origin (`http://127.0.0.1:8081`, currently `vault.shiva.co` client API paths `/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`) are served to the local [Cloudflare Tunnel](#cloudflare-tunnel).
+Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`).
+
+- **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`).
+- **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`).
 
 | Site | Upstream | Notes |
 |---|---|---|
@@ -428,7 +446,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 | `dashboard.shiva.co` | `127.0.0.1:8090` | Beszel hub |
 
 <details>
-<summary>One-time setup: Caddy</summary>
+<summary>One-time setup</summary>
 
 1. Create a Cloudflare API token (*Zone → DNS → Edit* for `shiva.co`) and encrypt it:
    ```bash
@@ -462,10 +480,10 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 
 ### Vaultwarden
 
-Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`. Admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists. Bitwarden mobile/desktop apps and browser extensions sync off-VPN through the homelab's API-only [Cloudflare Tunnel](#cloudflare-tunnel), while the browser web vault requires LAN or WireGuard.
+Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`, and the admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks that `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists. Bitwarden mobile/desktop apps and browser extensions sync off-VPN through the homelab's API-only [Cloudflare Tunnel](#cloudflare-tunnel), while the browser web vault requires LAN or WireGuard.
 
 <details>
-<summary>One-time setup: Vaultwarden account creation</summary>
+<summary>One-time setup</summary>
 
 1. Restart Vaultwarden (`sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`), open `https://vault.shiva.co`, create your account (`<your-email>`), and enable 2FA immediately.
 2. Restart again to lock signups and verify: `sudo cat /run/user/902/vaultwarden-signups.env` → `SIGNUPS_ALLOWED=false`.
@@ -477,7 +495,7 @@ Rootless container (`vaultwarden`, UID 902, isolated network namespace publishin
 Host metrics and systemd service monitoring for the server, router, and AP alongside `homelab-health`. The hub runs as rootless container `beszel` (UID 903, `127.0.0.1:8090`, served at `dashboard.shiva.co`); the server runs `beszel-agent.service` (native binary as root for SMART metrics, active/failed systemd unit status, and recent `journalctl` logs; SSH bound to `127.0.0.1:45876`). By default, all active and failed systemd units appear in the UI; optionally set `SERVICE_PATTERNS="homelab-*,..."` in `/var/lib/homelab/config/beszel-agent.env` to filter the list.
 
 <details>
-<summary>One-time setup: Beszel (hub, server agent, and OpenWrt router and AP agents)</summary>
+<summary>One-time setup: hub, server agent, and OpenWrt router/AP agents</summary>
 
 1. Open `https://dashboard.shiva.co` immediately and create the admin account.
 2. **Server agent:** Click **Add System** to get `KEY` and `TOKEN`, then on the server:
@@ -499,10 +517,10 @@ Host metrics and systemd service monitoring for the server, router, and AP along
    ```
    - Create `0600` `/etc/beszel-agent.env` with `KEY`, `TOKEN`, `HUB_URL="https://dashboard.shiva.co"`, and `FILESYSTEM="ubiblock0_2"` (OpenWrt rootfs device; adjust if your board differs).
    - Create `0755` `/etc/init.d/beszel-agent` (`USE_PROCD=1`, `START=99`, sourcing `/etc/beszel-agent.env`, running `/usr/bin/beszel-agent` with `LISTEN=127.0.0.1:45876`, `respawn`). Binding to loopback is intentional: the agent connects outbound to `HUB_URL` over WebSocket.
-   - Add `/usr/bin/beszel-agent`, `/etc/beszel-agent.env`, `/etc/init.d/beszel-agent`, `/etc/crontabs/root` to `/etc/sysupgrade.conf`.
+   - Add `/usr/bin/beszel-agent`, `/etc/beszel-agent.env`, `/etc/init.d/beszel-agent`, and `/etc/crontabs/root` to `/etc/sysupgrade.conf`.
    - Add `[ -x /usr/bin/beszel-agent ] && /etc/init.d/beszel-agent enable && /etc/init.d/beszel-agent start` to `/etc/rc.local`.
    - Add weekly update cron to `/etc/crontabs/root`: `0 4 * * 0 /usr/bin/beszel-agent update && /etc/init.d/beszel-agent restart` and restart `cron`.
-   - Enable "system down" alerts for both the router and AP in the Beszel UI and verify `wget -qO- https://dashboard.shiva.co` isn't 403 (confirming Caddy allows the device's IP).
+   - Enable "system down" alerts for both the router and AP in the Beszel UI and verify `wget -qO- https://dashboard.shiva.co` is not 403 (confirming Caddy allows the device's IP).
 
 </details>
 
@@ -510,14 +528,19 @@ Host metrics and systemd service monitoring for the server, router, and AP along
 
 Rootless container (`cloudflared`, UID 904, `Network=host`) making an outbound connection to Cloudflare edge using decrypted credentials prepared by `homelab-cloudflared-creds.service` (`cloudflared-prepare`) and routing allowed paths from `/usr/share/homelab/cloudflared/ingress.yml` to Caddy's loopback origin (`http://127.0.0.1:8081`). Nothing runs until `/var/lib/homelab/secrets/cloudflared.json.cred` is enrolled; once enrolled, `homelab-health` probes `https://vault.shiva.co/alive` through Cloudflare's edge every hour.
 
-To expose another homelab service through this tunnel later (keeping the same encrypted credentials and tunnel):
+<details>
+<summary>Exposing another service through the tunnel</summary>
+
+Keeping the same encrypted credentials and tunnel:
 
 1. Add a `handle @<service>` block inside `http://:8081` in `rootfs/usr/share/homelab/caddy/Caddyfile`.
 2. Add the matching `hostname` (and optional `path` regex) rule targeting `http://127.0.0.1:8081` above `- service: http_status:404` in `rootfs/usr/share/homelab/cloudflared/ingress.yml`.
 3. Create the DNS CNAME (`cloudflared tunnel route dns homelab <service>.shiva.co`) and leave the router without a `server=/<service>.shiva.co/...` override so LAN and VPN clients continue hitting Caddy directly.
 
+</details>
+
 <details>
-<summary>One-time setup: Cloudflare Tunnel</summary>
+<summary>One-time setup</summary>
 
 1. From your workstation (`brew install cloudflared`), log in to Cloudflare, create the tunnel, and point `vault.shiva.co` at it:
    ```bash
@@ -527,7 +550,7 @@ To expose another homelab service through this tunnel later (keeping the same en
    ```
 2. Stream `~/.cloudflared/<tunnel-id>.json` over SSH directly into `systemd-creds encrypt` and start the units:
    ```bash
-   ssh shiva@homelab.local '
+   ssh homelab '
      sudo systemd-creds encrypt --with-key=host --name=cloudflared.json \
        - /var/lib/homelab/secrets/cloudflared.json.cred &&
      sudo systemctl restart homelab-cloudflared-creds.service &&
@@ -540,16 +563,16 @@ To expose another homelab service through this tunnel later (keeping the same en
 
 ---
 
-## SSH access
+## SSH Access
 
 `rootfs/etc/ssh/sshd_config.d/10-homelab.conf` enforces key-only auth, `PermitRootLogin no`, `X11Forwarding no`, `AllowUsers shiva agent`, and reads keys from `/usr/share/homelab/ssh/authorized_keys/%u` (managed in git). `shiva` has passwordless `sudo` via `rootfs/etc/sudoers.d/shiva`; `shiva`'s local password is only for physical console login (keyboard + monitor) as the break-glass fallback if SSH is unavailable.
 
 > [!WARNING]
 > Always test SSH config or key changes from a second terminal before closing your active session.
 
-### Managing keys
+### Admin Keys
 
-- **Add/remove a device:** Generate `ssh-keygen -t ed25519 -C "<device-name>" -f ~/.ssh/homelab`, add/delete the single `.pub` line in `rootfs/usr/share/homelab/ssh/authorized_keys/shiva`, merge, upgrade, and reboot.
+- **Add/remove a device:** Generate `ssh-keygen -t ed25519 -C "<device-name>" -f ~/.ssh/homelab`, add or delete the single `.pub` line in `rootfs/usr/share/homelab/ssh/authorized_keys/shiva`, merge, upgrade, and reboot.
 - **Emergency revoke (before reboot):**
   ```bash
   sudo bootc usr-overlay
@@ -559,12 +582,12 @@ To expose another homelab service through this tunnel later (keeping the same en
   Then merge the removal and upgrade so it persists past reboot.
 - **Verify policy:** `sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authorizedkeysfile|allowusers) '`
 
-### Router key
+### Router Key
 
 Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphrase, backed up by restic) for automated router backups and manual `sudo ssh router` / `sudo ssh wifi`.
 
 <details>
-<summary>One-time setup: router and AP SSH key</summary>
+<summary>One-time setup</summary>
 
 1. Generate the key on the server and link it into `/root/.ssh/`:
    ```bash
@@ -607,18 +630,19 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 
 - **Revoke:** Delete the public key from both the router and AP's `/etc/dropbear/authorized_keys` first, then delete the private key.
 
-### Automation account
+### Automation Account
 
 `agent` (UID 1001) is a read-only inspection account with SSH forwarding disabled (`Match User agent` + key restrictions). `rootfs/etc/sudoers.d/agent` permits only validated wrappers (`/usr/libexec/homelab/agent-status`, `/usr/libexec/homelab/agent-journal`), read-only `bootc status`, and `NOEXEC` `smartctl` commands. Revoke by removing its key and dropping it from `AllowUsers`.
 
 ---
 
-## Monitoring and maintenance
+## Monitoring
 
-### Monitoring and alerts
+### Alerts
 
 - **Delivery (`homelab-notify`):** Logs every alert to the journal, sends all priorities to ntfy, and emails `urgent`/`high`/`default` alerts via Gmail SMTP (`msmtp`).
-- **Health checks (`homelab-health.timer`):** Runs hourly, repeats active alerts daily, writes `/var/lib/homelab-health/status.txt` (combined with a 7-day `Security` summary — Vaultwarden auth failures, homelab SSH/Samba/`sudo` failures + SSH logins, router local auth bans, and optional `oracle-status` VM metrics — and emailed Thursdays by `homelab-digest.timer`), and pings healthchecks.io.
+- **Health checks (`homelab-health.timer`):** Runs hourly, repeats active alerts daily, writes `/var/lib/homelab-health/status.txt`, and pings healthchecks.io.
+- **Weekly digest (`homelab-digest.timer`):** Runs Thursdays at `19:00`, emailing `/var/lib/homelab-health/status.txt` combined with a 7-day `Security` summary covering Vaultwarden auth failures, homelab SSH/Samba/`sudo` failures and SSH logins, router local auth bans, and optional `oracle-status` VM metrics.
 - **Noise control:** Probes and cert reads require 3 consecutive hourly failures before alerting; disk usage has 2% hysteresis (alerts >80%, clears ≤78%). Monitoring never triggers greenboot rollbacks.
 
 | Alert | Priority | Source |
@@ -633,7 +657,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-succeeded <name>`) and HTTP probes to `/usr/share/homelab/health/probes` (includes `caddy-health`, `vaultwarden`, `beszel-hub`, and `internet`).
 
 <details>
-<summary>One-time setup: ntfy, healthchecks.io, and Email alerts</summary>
+<summary>One-time setup: ntfy, healthchecks.io, and email alerts</summary>
 
 1. Configure ntfy and healthchecks.io (60m period, 30m grace):
    ```bash
@@ -652,13 +676,13 @@ Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-suc
 
 </details>
 
-### Drive health
+### Drive Health
 
 - **Scheduled SMART tests (`rootfs/etc/smartd.conf`):** Runs daily 04:00 tests (short Mon–Sat, long Sun), warns on 4°C temperature jumps or 50°C/60°C thresholds (`-W 4,50,60`), and queues alerts via `smart-notify` for `homelab-smart-alert.path` (`smart-alert-send`, keeping `smartd` inside its `fsdaemon_t` SELinux sandbox).
 - **Presence checks:** `homelab-health` verifies every drive in `/usr/share/homelab/health/expected-drives` (`/dev/nvme0`, `/dev/disk/by-label/data`) is present and passing.
 - **New-drive burn-in:** Before storing data on a new drive, start an asynchronous long test (`sudo smartctl -t long /dev/sda`), verify completion with `sudo smartctl -l selftest /dev/sda`, and inspect `sudo smartctl -x /dev/nvme0` / `/dev/sda`.
 
-### Scheduled tasks
+### Scheduled Tasks
 
 All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers --all`.
 
@@ -673,13 +697,17 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
 | Daily 04:00 | `smartd.service` | SMART self-tests (short Mon–Sat, long Sun) |
+| Daily 23:00 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Sun 05:00 | `homelab-restic-check.timer` | Weekly restic repository integrity verify |
 | Mon ~01:00 | `fstrim.timer` | Weekly SSD trim |
 | Tue 05:00 | `homelab-gotohp-update.timer` | Weekly `gotohp-cli` update check |
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
 | Thu 04:00 (+0–10m) | `bootc-fetch-apply-updates.timer` | Weekly unattended OS upgrade (~2h after Wed 17:00 UTC CI rebuild) |
 | Thu 19:00 | `homelab-digest.timer` | Emails weekly status summary |
-| Daily 23:00 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
+
+---
+
+## Maintenance
 
 ### Upgrades
 
@@ -694,29 +722,43 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-
 
 **Automatic upgrades:**
 
-- `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer` (full unit replacement — don't add a drop-in `OnCalendar=`) runs `homelab-upgrade --unattended` every Thursday at 04:00 KST. Reboots only if `:stable` changed.
+- `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer` (full timer unit replacement — don't add a drop-in `OnCalendar=`) triggers updates every Thursday at 04:00 KST, while `rootfs/etc/systemd/system/bootc-fetch-apply-updates.service.d/homelab.conf` overrides `ExecStart=` to run `homelab-upgrade --unattended` (reboots only if `:stable` changed).
 - **`boot.automount` is masked** (`/dev/null`) to prevent idle unmounts from breaking OSTree `/boot` remounts ([upstream issue #86](https://github.com/cgwalters-forge/tracker/issues/86)). Verify with `findmnt /boot` (ext4, not autofs).
 - **Greenboot rollback:** `rootfs/etc/greenboot/check/required.d/` checks `sshd`, `chronyd`, and `photos-review` (when data disk mounted), rolling back automatically on persistent boot failure. Pause auto-upgrades with `sudo systemctl disable --now bootc-fetch-apply-updates.timer`.
 
----
+### Image Builds
 
-## Image builds and signing
+Published tags on `ghcr.io/shivaism/homelab-os`:
 
-- **OS builds (`build.yml`):** Tracks `quay.io/fedora/fedora-bootc:latest` (weekly rebuild Wed 17:00 UTC). `scripts/image-fingerprint.sh` hashes files, modes, ownership, symlinks, and RPMs against `org.homelab.image-fingerprint` on `:stable` and skips publishing unchanged images (override via `workflow_dispatch` `force=true`). Docs, tests, and lint-only changes skip OS builds.
+| Tag | Meaning |
+|---|---|
+| `:stable` | Channel the server tracks |
+| `:sha-<short>` | Per-commit build for pinning/rollback (commits that don't change the image aren't published) |
+| `:sha-<short>-<date>` | Rebuild of an already-published commit with different bytes (e.g., newer Fedora packages from the weekly rebuild or a forced publish) |
+
+- **OS builds (`build.yml`):** Tracks `quay.io/fedora/fedora-bootc:latest` (weekly rebuild Wed 17:00 UTC) and checks out `shivaism/client-setup` via `CLIENT_SETUP_DEPLOY_KEY` for Fish, vendored Tide v6, and `xterm-ghostty` terminfo. `scripts/image-fingerprint.sh` hashes files, modes, ownership, symlinks, and RPMs against `org.homelab.image-fingerprint` on `:stable` and skips publishing unchanged images (override via `workflow_dispatch` `force=true`). Docs, tests, and lint-only changes skip OS builds.
 - **Caddy & lint (`build-caddy.yml`, `lint.yml`):** `Caddyfile` is validated in `lint.yml`; `build-caddy.yml` rebuilds `caddy-cloudflare` monthly or on `containers/caddy/**` changes.
 - **Gates & notifications:** `scripts/smoke-test.sh` gates every publish, and `scripts/package-diff.sh` prints package diffs in the job summary. Optional `NTFY_TOPIC` repo secret sends publish notifications.
+- **Scheduled workflow note:** GitHub Actions auto-disables scheduled workflows after 60 days without commits; re-enable from the Actions tab or push a commit.
 - **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, and `cloudflare/cloudflared`.
   ```bash
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
   ```
-- **Key rotation (two-step to avoid locking out the running server):**
-  1. Generate a new key pair (`cosign generate-key-pair`), commit the new `.pub` alongside the old one (or trust both keys temporarily in `rootfs/etc/containers/policy.json`), push to `main`, and upgrade the server so it trusts both keys.
-  2. Update `COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` in GitHub secrets, switch `policy.json` to the new key, push to `main` (re-signs `homelab-os`), and manually trigger `build-caddy.yml` via `workflow_dispatch` (pushing `policy.json` does not trigger `build-caddy.yml`) so `caddy-cloudflare:latest` re-signs with the new key too.
+
+<details>
+<summary>Rotating the signing key</summary>
+
+Two-step rotation avoids locking out the running server:
+
+1. Generate a new key pair (`cosign generate-key-pair`), commit the new `.pub` alongside the old one (or trust both keys temporarily in `rootfs/etc/containers/policy.json`), push to `main`, and upgrade the server so it trusts both keys.
+2. Update `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD` in GitHub secrets, switch `policy.json` to the new key, push to `main` (re-signs `homelab-os`), and manually trigger `build-caddy.yml` via `workflow_dispatch` (pushing `policy.json` does not trigger `build-caddy.yml`) so `caddy-cloudflare:latest` re-signs with the new key too.
+
+</details>
 
 ---
 
-## Network, DNS and routing
+## Network
 
 Real addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`; never commit them here): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vpn-client-subnet>`.
 
@@ -737,7 +779,7 @@ Real addresses live in the private `network-topology` repository (`~/Projects/ne
 
 Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add a `server=/vault.shiva.co/...` line on the router so LAN and VPN clients hit `<server-address>` directly.
 
-### Checks and runbooks
+### Runbooks
 
 ```bash
 dig +short vault.shiva.co && dig +short vpn.shiva.co    # expect <server-address>, then <oracle-address>
@@ -748,9 +790,3 @@ curl -sI https://vault.shiva.co | head -n 1             # trusted TLS from LAN/V
 - **Add public service:** Add Cloudflare record + `uci add_list dhcp.@dnsmasq[0].server='/<name>/127.0.0.1#5453'` on router + restart `dnsmasq`.
 - **Remove public name:** Delete Cloudflare record, remove router `server=` line, and add empty `uci add_list dhcp.@dnsmasq[0].address='/<name>/'` (returns NXDOMAIN instead of falling back to `<server-address>`).
 - **Change server / AP IP:** Update router `address` lines (for server), `caddy.env` (`ROUTER_ADDRESS`/`AP_ADDRESS`), restart Caddy, and update `network-values.md`.
-
----
-
-## Known gaps
-
-- **Scheduled CI workflows auto-disable after 60 days without commits:** Re-enable from the Actions tab or push a commit.
