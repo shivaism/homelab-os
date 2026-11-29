@@ -147,7 +147,7 @@ echo 1 > "$PENDING_IDX"
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="$new_digest" \
     HOMELAB_HEALTH_STATE="$work/state" HOMELAB_OSTREE_STAGED="$STAGED_MARKER" \
     bash "$libexec/homelab-upgrade" --unattended > "$work/up.out"
-grep -q '^ostree admin finalize-staged$' "$CALLS" || fail "did not finalize staged deployment"
+grep -q '^ostree admin finalize-staged$' "$CALLS" || fail "did not finalise staged deployment"
 grep -q '^ostree admin set-default 1$' "$CALLS" || fail "did not promote pending index 1 (Version: line may have skewed awk)"
 grep -q '^systemctl reboot$' "$CALLS" || fail "did not reboot after staging valid upgrade"
 [ "$(cat "$work/state/upgrade-expect")" = "$new_digest" ] || fail "upgrade-expect was not written"

@@ -99,10 +99,10 @@ RUN --mount=type=secret,id=github_token \
 
 # Users are defined in rootfs/usr/lib/sysusers.d/ and created at boot, not here.
 # The admin user, shiva, has passwordless sudo via /etc/sudoers.d/shiva (and stays in wheel
-# for journal access). SSH keys come from rootfs/usr/share/homelab/ssh/authorized_keys/
+# for journal access). SSH keys come from rootfs/usr/share/homelab/ssh/authorised_keys/
 # (see the README), and a local password for physical console break-glass login is set at install time.
 
-# Repo-managed files: SSH policy, authorized keys, units, scripts and config.
+# Repo-managed files: SSH policy, authorised keys, units, scripts and config.
 COPY rootfs/ /
 
 # Interactive shell (Fish + vendored Tide v6) and Ghostty terminfo, pulled at build time
@@ -113,7 +113,7 @@ COPY build-deps/client-setup/shared/fish/functions/ /etc/fish/functions/
 COPY build-deps/client-setup/shared/fish/completions/ /etc/fish/completions/
 COPY build-deps/client-setup/shared/terminfo/xterm-ghostty.terminfo /tmp/xterm-ghostty.terminfo
 
-# Finalize permissions, symlinks, enabled units, subordinate ID ranges, runtime cleanup,
+# Finalise permissions, symlinks, enabled units, subordinate ID ranges, runtime cleanup,
 # and bootc lint in a single layer.
 RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
     && chmod 0440 /etc/sudoers.d/agent /etc/sudoers.d/shiva \

@@ -455,7 +455,7 @@ check_gotohp() {
         return
     fi
     # Only a finished run has an outcome; the running shape (a stopped run's leftover)
-    # and anything unrecognized say nothing here.
+    # and anything unrecognised say nothing here.
     local ok uploaded skipped failed archive_removed finished fin_s age_h mf mf_count="" summary warn=false
     row="$(jq -r 'select(.state == "done")
                   | [.ok, (.uploaded // ""), (.skipped // ""), (.failed // ""),

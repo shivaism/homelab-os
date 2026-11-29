@@ -21,7 +21,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 
 This repository and its published image are **public**, so neither contains secrets, passwords, private keys, or real IP addresses. Real LAN and WAN addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`).
 
-- **In the image:** packages, systemd units, rootless quadlets, `sshd` policy, authorized public keys, and service users (`rootfs/usr/lib/sysusers.d/homelab.conf`).
+- **In the image:** packages, systemd units, rootless quadlets, `sshd` policy, authorised public keys, and service users (`rootfs/usr/lib/sysusers.d/homelab.conf`).
 - **On the host only:** console break-glass and Samba passwords, encrypted `systemd-creds` secrets (`/var/lib/homelab/secrets/`), alerting config, network allow-lists, and data disk contents.
 
 ### Repository Layout
@@ -34,7 +34,7 @@ On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin
 | `containers/caddy/` | Custom `caddy-cloudflare` image (`xcaddy` + Cloudflare DNS plugin) |
 | `rootfs/usr/lib/sysusers.d/homelab.conf` | All accounts (including `shiva`) created at boot — never add users with `useradd` in `Containerfile` (bootc preserves local `/etc/passwd`) |
 | `rootfs/usr/lib/tmpfiles.d/` | Boot-time directories, including `/var/lib/homelab/` |
-| `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorized_keys/` | `sshd` policy and per-user public keys |
+| `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorised_keys/` | `sshd` policy and per-user public keys |
 | `rootfs/etc/sudoers.d/` | Passwordless admin sudo (`shiva`) and read-only automation rules (`agent`) |
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`) |
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
@@ -50,7 +50,7 @@ On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin
 
 ## Installation
 
-Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data disk). Ensure all admin SSH public keys are merged into `rootfs/usr/share/homelab/ssh/authorized_keys/shiva` before installing.
+Assumes an Intel J6412 with a 256 GB NVMe (OS target) and a 2 TB SATA SSD (data disk). Ensure all admin SSH public keys are merged into `rootfs/usr/share/homelab/ssh/authorised_keys/shiva` before installing.
 
 ### Install Steps
 
@@ -213,7 +213,7 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 `homelab-drive-sync.timer` runs a one-way nightly pull at `01:00` as `docs-sync` (ships disabled), syncing the Main Account's Google Drive—including `Projects/`—into `/var/srv/data/Documents/` via `rclone sync` after `github-export` (`23:00`) and before `restic-backup` (`02:00`).
 
 - **Safety & flags:** Uses `--track-renames` (so moved repos rename locally without re-downloading), `--max-delete 1000`, `--links` (`.rclonelink` symlinks), `--drive-export-formats docx,xlsx,pptx`, and `--fast-list`. Shares `.tree.lock` with `cold-backup`, stores transient token copies in tmpfs (`RuntimeDirectory=`), and records freshness via `backup-succeeded drive-sync` (`homelab-health` alerts after 26 hours without success).
-- **Large reorganizations:** If a large Drive cleanup ever trips `--max-delete`, inspect with `--dry-run` and override once with `MAX_DELETE=-1`.
+- **Large reorganisations:** If a large Drive cleanup ever trips `--max-delete`, inspect with `--dry-run` and override once with `MAX_DELETE=-1`.
 
 <details>
 <summary>One-time setup</summary>
@@ -240,7 +240,7 @@ These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-router-backup.ti
 
 - **Vaultwarden dump (`homelab-vaultwarden-dump.timer`, 01:30):** Runs `sqlite3 .backup` as `vaultwarden` into `Apps/vaultwarden/dumps/db.sqlite3`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
 - **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to the router and AP (root's SSH aliases `router` and `wifi`), collects `sysupgrade -b` archives plus release, board, and package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Unreachable devices are skipped; devices without a firewall package (the AP, which bridges into the router) are skipped by design ("does not apply" in the journal). Custom files must be listed in `/etc/sysupgrade.conf`; restore on a reflashed device with `sysupgrade -r`.
-- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` in favor of the dump; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
+- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` in favour of the dump; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
 
 <details>
 <summary>One-time setup: restic</summary>
@@ -250,7 +250,7 @@ These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-router-backup.ti
    rclone --config ~/rclone.conf config
    scp ~/rclone.conf homelab:rclone.conf && rm ~/rclone.conf
    ```
-2. Generate a repository password (`openssl rand -base64 32`), store it in Vaultwarden **and on paper**, then encrypt both credentials and initialize on the server:
+2. Generate a repository password (`openssl rand -base64 32`), store it in Vaultwarden **and on paper**, then encrypt both credentials and initialise on the server:
    ```bash
    sudo systemd-creds encrypt --with-key=host --name=rclone.conf \
      ~/rclone.conf /var/lib/homelab/secrets/rclone.conf.cred && shred -u ~/rclone.conf
@@ -279,7 +279,7 @@ The VM monitors itself and pings its own healthchecks.io heartbeat.
 
 ### Cold Backup
 
-Manual, unencrypted USB copy (`sudo cold-backup`) onto exFAT drives labeled `COLD-BACKUP`, readable on macOS, Windows, and Linux with no extra software or restic password. Only the Vaultwarden dump is encrypted (by the master password on paper).
+Manual, unencrypted USB copy (`sudo cold-backup`) onto exFAT drives labelled `COLD-BACKUP`, readable on macOS, Windows, and Linux with no extra software or restic password. Only the Vaultwarden dump is encrypted (by the master password on paper).
 
 - **32 GB flash stick:** `sudo cold-backup` (`Apps/`, `Documents/`, `state/` — i.e., `/var/lib/homelab/`).
 - **2 TB SSD:** `sudo cold-backup --photos` (adds `Photos/`; add `--verify` to checksum-verify the archive, ~1h).
@@ -392,7 +392,7 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 3. **Ingest:** `homelab-photos-ingest.timer` runs hourly (or manually: `sudo photos-ingest [--dry-run]`). Index an existing archive first with `sudo photos-index [--dry-run] [--verify]`.
 4. **Pixel XL backup:** Pull `Outbox` via FolderSync, wait until Google Photos shows the batch backed up in the Main Account (compare counts), then run **Free Up Space** (FolderSync clears `Outbox` on its next run). Keep the Pixel XL on a restricted network.
 
-**Key behavior & isolation:**
+**Behaviour & isolation:**
 
 - **Shared rules (`photos_common.py`):** Non-media files, dotfiles, symlinks, subfolders, and files modified in the last minute are skipped. Camera originals with usable EXIF dates (`DateTimeOriginal`/`CreateDate`/`MediaCreateDate`, 1990–2099) file automatically; WhatsApp (`IMG/VID-YYYYMMDD-WA*`) and WeChat (`mmexport*`) files always require review.
 - **Duplicates & safety:** Deduplicated by original pre-review SHA-256 against `manifest` (verifying the archived copy on disk hasn't been modified over Samba). Outbox receives copies (not hard links). All three tools share `.ingest.lock` and run unprivileged as `photos` (`photos-review` mounts `Photos/` read-only; `photos-ingest` runs with `PrivateNetwork=yes` and isolated `HOME=/nonexistent`).
@@ -470,7 +470,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
    ROUTER_ADDRESS=<router-address>
    AP_ADDRESS=<ap-address>
    ```
-3. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns `caddy-allowed.caddyfile` for `:ro,z` relabeling), then restart and verify Caddy:
+3. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns `caddy-allowed.caddyfile` for `:ro,z` relabelling), then restart and verify Caddy:
    ```bash
    sudo systemctl restart homelab-caddy-config.service
    sudo systemctl --user -M caddy@ restart caddy.service && sudo systemctl --user -M caddy@ status caddy.service
@@ -565,18 +565,18 @@ Keeping the same encrypted credentials and tunnel:
 
 ## SSH Access
 
-`rootfs/etc/ssh/sshd_config.d/10-homelab.conf` enforces key-only auth, `PermitRootLogin no`, `X11Forwarding no`, `AllowUsers shiva agent`, and reads keys from `/usr/share/homelab/ssh/authorized_keys/%u` (managed in git). `shiva` has passwordless `sudo` via `rootfs/etc/sudoers.d/shiva`; `shiva`'s local password is only for physical console login (keyboard + monitor) as the break-glass fallback if SSH is unavailable.
+`rootfs/etc/ssh/sshd_config.d/10-homelab.conf` enforces key-only auth, `PermitRootLogin no`, `X11Forwarding no`, `AllowUsers shiva agent`, and reads keys from `/usr/share/homelab/ssh/authorised_keys/%u` (managed in git). `shiva` has passwordless `sudo` via `rootfs/etc/sudoers.d/shiva`; `shiva`'s local password is only for physical console login (keyboard + monitor) as the break-glass fallback if SSH is unavailable.
 
 > [!WARNING]
 > Always test SSH config or key changes from a second terminal before closing your active session.
 
 ### Admin Keys
 
-- **Add/remove a device:** Generate `ssh-keygen -t ed25519 -C "<device-name>" -f ~/.ssh/homelab`, add or delete the single `.pub` line in `rootfs/usr/share/homelab/ssh/authorized_keys/shiva`, merge, upgrade, and reboot.
+- **Add/remove a device:** Generate `ssh-keygen -t ed25519 -C "<device-name>" -f ~/.ssh/homelab`, add or delete the single `.pub` line in `rootfs/usr/share/homelab/ssh/authorised_keys/shiva`, merge, upgrade, and reboot.
 - **Emergency revoke (before reboot):**
   ```bash
   sudo bootc usr-overlay
-  sudoedit /usr/share/homelab/ssh/authorized_keys/shiva
+  sudoedit /usr/share/homelab/ssh/authorised_keys/shiva
   sudo systemctl restart sshd
   ```
   Then merge the removal and upgrade so it persists past reboot.
@@ -712,13 +712,13 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 ### Upgrades
 
 ```bash
-sudo homelab-upgrade              # verify :stable amd64 digest, stage, finalize, 10s countdown, reboot
+sudo homelab-upgrade              # verify :stable amd64 digest, stage, finalise, 10s countdown, reboot
 bootc status                      # current, staged, and rollback deployments
 sudo bootc rollback               # roll back to previous deployment (then reboot)
 sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-good build
 ```
 
-`homelab-upgrade` compares `:stable`'s amd64 manifest digest with the staged digest (from `bootc status --json`), finalizes early (`ostree admin finalize-staged` while `/boot` is writable), ensures pending is index 0, records the expected digest for `homelab-upgrade-verify`, and reboots after a 10s countdown (`Ctrl-C` cancels while leaving the upgrade queued; `MISMATCH` never reboots).
+`homelab-upgrade` compares `:stable`'s amd64 manifest digest with the staged digest (from `bootc status --json`), finalises early (`ostree admin finalize-staged` while `/boot` is writable), ensures pending is index 0, records the expected digest for `homelab-upgrade-verify`, and reboots after a 10s countdown (`Ctrl-C` cancels while leaving the upgrade queued; `MISMATCH` never reboots).
 
 **Automatic upgrades:**
 
@@ -760,7 +760,7 @@ Two-step rotation avoids locking out the running server:
 
 ## Network
 
-Real addresses live in the private `network-topology` repository (`~/Projects/network-topology/network-values.md`; never commit them here): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vpn-client-subnet>`.
+Real addresses live in the private `network-topology` repository (never commit them here): `<router-address>`, `<server-address>`, `<ap-address>`, `<oracle-address>`, `<vpn-client-subnet>`.
 
 ### Topology
 

@@ -608,7 +608,7 @@ fi
 # The final JSON carries the exact outcome — and every per-file result, which is why it is
 # reduced to three numbers before it reaches the journal or a notification. The per-file
 # error detail is not lost with it: the stderr error lines kept by the reader are what the
-# failure report below summarizes and persists.
+# failure report below summarises and persists.
 finished="$(now)"
 dur=$(( $(date -d "$finished" +%s 2>/dev/null || echo 0) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
 [ "$dur" -ge 0 ] || dur=0

@@ -232,7 +232,7 @@ check "signature policy" check_signing
 # The automation account exists, its key is in the image, and its sudo rules parse.
 check_agent() {
     grep -q '^u agent 1001 ' /usr/lib/sysusers.d/homelab.conf
-    test -s /usr/share/homelab/ssh/authorized_keys/agent
+    test -s /usr/share/homelab/ssh/authorised_keys/agent
     visudo -cf /etc/sudoers.d/agent
 }
 check "automation account" check_agent

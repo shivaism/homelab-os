@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: read  # read earlier build artifacts for the package diff
+      actions: read  # read earlier build artefacts for the package diff
 
     steps:
       - name: Checkout repository
@@ -118,7 +118,7 @@ jobs:
             scripts/smoke-test.sh homelab-os:candidate
 
       - name: Fingerprint image contents
-        # The per-file list is kept as an artifact, so two builds can be diffed
+        # The per-file list is kept as an artefact, so two builds can be diffed
         # if their fingerprints differ unexpectedly. The image's own /etc/hostname
         # is added here, from the checkout: inside the fingerprint container the
         # file is masked by Docker's injected hostname, so the script can't see it.
@@ -222,8 +222,8 @@ jobs:
           # Add the fingerprint as a label. The label is metadata, so the layers
           # and contents stay the same as the image that was fingerprinted.
           printf 'FROM homelab-os:candidate\nLABEL org.homelab.image-fingerprint=%s\n' "$FINGERPRINT" \
-            | docker build -t homelab-os:labeled -
-          scripts/publish-image.sh homelab-os:labeled "$IMAGE" "$VERSION_TAG" stable
+            | docker build -t homelab-os:labelled -
+          scripts/publish-image.sh homelab-os:labelled "$IMAGE" "$VERSION_TAG" stable
 
       - name: Notify on publish
         # Optional. Set the NTFY_TOPIC secret to a hard-to-guess ntfy.sh topic

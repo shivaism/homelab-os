@@ -21,7 +21,7 @@ sha="$(gh run view "$run_id" --repo "$repo" --json headSha --jq .headSha 2>/dev/
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 
-# Artifacts are named with the short commit hash, as in the build workflow.
+# Artefacts are named with the short commit hash, as in the build workflow.
 if ! gh run download "$run_id" --repo "$repo" -n "fingerprint-files-${sha:0:7}" -D "$dir" >/dev/null 2>&1; then
     echo "The earlier main build has no file list (it may have expired); nothing to compare."
     exit 0
