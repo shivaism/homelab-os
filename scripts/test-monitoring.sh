@@ -117,6 +117,10 @@ fi
 exec /usr/bin/stat "$@"
 EOF
 fi
+cat > "$work/bin/journalctl" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
 chmod +x "$work/bin/"*
 
 # --- Test 1: homelab-health check_gotohp does not corrupt upload-status.json and detects Type=oneshot activating ---
@@ -358,5 +362,70 @@ grep -q '127.0.0.1:20241/ready' "$CURL_LOG" \
     || fail "homelab-health did not probe cloudflared when cloudflared.json.cred exists"
 grep -q 'cloudflared' "$work/health-state/status.txt" \
     || fail "homelab-health missing cloudflared status note"
+
+# --- Test 10: Security section in homelab-digest + 1h auth failure spike alert in homelab-health ---
+cat > "$work/bin/journalctl" <<'EOF'
+#!/bin/bash
+case "$*" in
+    *systemd-vaultwarden*7\ days\ ago*)
+        printf '[2026-11-29 01:00:00][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: 203.0.113.9. Username: a@b\n'
+        ;;
+    *systemd-vaultwarden*1\ hour\ ago*)
+        for _ in 1 2 3 4 5; do
+            printf '[2026-11-29 01:00:00][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: 203.0.113.9.\n'
+        done
+        ;;
+    *sshd.service*7\ days\ ago*)
+        printf 'Nov 29 01:00:00 homelab sshd-session[1]: Invalid user admin from 192.0.2.99 port 1234\n'
+        printf 'Nov 29 01:01:00 homelab sshd-session[2]: Accepted publickey for shiva from 192.0.2.10 port 1235 ssh2\n'
+        printf 'Nov 29 01:02:00 homelab sshd-session[3]: Accepted publickey for shiva from 192.0.2.10 port 1236 ssh2\n'
+        ;;
+esac
+EOF
+cat > "$work/bin/ssh" <<'EOF'
+#!/bin/bash
+printf '✅ Oracle SSH logins (7d): 0\n✅ Oracle CrowdSec SSH bans (7d): 12\n'
+EOF
+chmod +x "$work/bin/journalctl" "$work/bin/ssh"
+
+mkdir -p "$work/rtar/etc/banip"
+printf '198.51.100.1 # added on 2020-01-01 00:00:00\n198.51.100.2 # added on 2099-01-01 00:00:00\n' \
+    > "$work/rtar/etc/banip/banip.blocklist"
+tar -czf "$work/router-settings.tar.gz" -C "$work/rtar" etc
+printf 'Host oracle-status\n  HostName vpn.shiva.co\n' > "$work/oracle-ssh.conf"
+printf 'Checked 2026-11-29 13:00 KST\nStorage\n  ✅ /var: 3%% used\n\nAlerts\n  ✅ none\n' \
+    > "$work/sec-status.txt"
+
+: > "$NOTIFY_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATUS="$work/sec-status.txt" \
+    HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_ROUTER_SSH_CONFIG="$work/oracle-ssh.conf" \
+    HOMELAB_ROUTER_BACKUP_ARCHIVE="$work/router-settings.tar.gz" \
+    HOMELAB_CUTOFF_YMD=2026-11-22 \
+    "$libexec/homelab-digest"
+grep -qF '⚠️ Vaultwarden auth failures (7d): 1 (203.0.113.9)' "$NOTIFY_LOG" \
+    || fail "digest missing Vaultwarden auth failures line: $(cat "$NOTIFY_LOG")"
+grep -qF '⚠️ Homelab auth failures (7d): 1 (ssh:1, smb:0, sudo:0)' "$NOTIFY_LOG" \
+    || fail "digest missing Homelab auth failures breakdown: $(cat "$NOTIFY_LOG")"
+grep -qF '✅ Homelab SSH logins (7d): 2 (shiva@192.0.2.10)' "$NOTIFY_LOG" \
+    || fail "digest missing Homelab SSH logins line: $(cat "$NOTIFY_LOG")"
+grep -qF '⚠️ Router local auth bans (7d): 1 (198.51.100.2)' "$NOTIFY_LOG" \
+    || fail "digest missing Router local auth bans line: $(cat "$NOTIFY_LOG")"
+grep -qF '✅ Oracle CrowdSec SSH bans (7d): 12' "$NOTIFY_LOG" \
+    || fail "digest missing Oracle VM summary lines: $(cat "$NOTIFY_LOG")"
+awk '/^Security$/{s=NR} /^Alerts$/{a=NR} END{exit !(s && a && s < a)}' "$NOTIFY_LOG" \
+    || fail "Security section was not placed before Alerts"
+
+: > "$NOTIFY_LOG"
+rm -rf "$work/health-state/alerts"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+grep -q $'^high\t.*\tVaultwarden recorded 5 failed auth attempts in the past hour$' "$NOTIFY_LOG" \
+    || fail "homelab-health did not alert on 1h Vaultwarden auth spike: $(cat "$NOTIFY_LOG")"
 
 echo "PASS: all monitoring and service helper checks passed"

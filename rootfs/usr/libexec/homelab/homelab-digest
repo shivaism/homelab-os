@@ -7,6 +7,92 @@ set -u
 
 status="${HOMELAB_HEALTH_STATUS:-/var/lib/homelab-health/status.txt}"
 notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
+ROUTER_SSH_CONFIG="${HOMELAB_ROUTER_SSH_CONFIG:-/root/.ssh/config}"
+ROUTER_BACKUP_ARCHIVE="${HOMELAB_ROUTER_BACKUP_ARCHIVE:-/var/lib/homelab/backups/routers/router/latest/settings.tar.gz}"
+
+security_section() {
+    if command -v journalctl >/dev/null 2>&1; then
+        { journalctl SYSLOG_IDENTIFIER=systemd-vaultwarden --since '7 days ago' --no-pager 2>/dev/null || true; } | awk '
+            /\[vaultwarden::api::(identity|core::accounts)\]\[ERROR\]/ {
+                n++
+                if (match($0, /IP: [^ ]+/)) {
+                    ip = substr($0, RSTART + 4, RLENGTH - 4)
+                    sub(/\.$/, "", ip)
+                    if (ip != "" && !seen[ip]++) ips = (ips == "" ? ip : ips ", " ip)
+                }
+            }
+            END {
+                if (n + 0 == 0) print "  ✅ Vaultwarden auth failures (7d): 0"
+                else if (ips != "") printf "  ⚠️ Vaultwarden auth failures (7d): %d (%s)\n", n, ips
+                else printf "  ⚠️ Vaultwarden auth failures (7d): %d\n", n
+            }'
+
+        local ssh_f=0 smb_f=0 sudo_f=0 total_f=0
+        ssh_f="$({ journalctl -u sshd.service --since '7 days ago' --no-pager 2>/dev/null || true; } \
+            | grep -cE 'Failed (password|publickey)|Invalid user |not allowed because|Connection closed by invalid user|maximum authentication attempts' || true)"
+        smb_f="$({ journalctl -u smb.service --since '7 days ago' --no-pager 2>/dev/null || true; } \
+            | grep -cE 'NT_STATUS_(WRONG_PASSWORD|LOGON_FAILURE|NO_SUCH_USER)|authentication for user .* FAILED' || true)"
+        sudo_f="$({ journalctl SYSLOG_IDENTIFIER=sudo --since '7 days ago' --no-pager 2>/dev/null || true; } \
+            | grep -cE 'authentication failure|command not allowed|NOT in sudoers' || true)"
+        case "$ssh_f" in ''|*[!0-9]*) ssh_f=0 ;; esac
+        case "$smb_f" in ''|*[!0-9]*) smb_f=0 ;; esac
+        case "$sudo_f" in ''|*[!0-9]*) sudo_f=0 ;; esac
+        total_f=$((ssh_f + smb_f + sudo_f))
+        if [ "$total_f" -eq 0 ]; then
+            printf '  ✅ Homelab auth failures (7d): 0\n'
+        else
+            printf '  ⚠️ Homelab auth failures (7d): %d (ssh:%d, smb:%d, sudo:%d)\n' \
+                "$total_f" "$ssh_f" "$smb_f" "$sudo_f"
+        fi
+
+        { journalctl -u sshd.service --since '7 days ago' --no-pager 2>/dev/null || true; } | awk '
+            /Accepted publickey for / {
+                line = $0
+                sub(/^.*Accepted publickey for /, "", line)
+                u = line; sub(/ from .*$/, "", u)
+                sub(/^[^ ]+ from /, "", line)
+                ip = line; sub(/ port .*$/, "", ip)
+                n++
+                k = u "@" ip
+                if (!seen[k]++) peers = (peers == "" ? k : peers ", " k)
+            }
+            END {
+                if (n + 0 == 0) print "  ✅ Homelab SSH logins (7d): 0"
+                else printf "  ✅ Homelab SSH logins (7d): %d (%s)\n", n, peers
+            }'
+    fi
+
+    if [ -r "$ROUTER_BACKUP_ARCHIVE" ]; then
+        local cutoff_ymd
+        cutoff_ymd="${HOMELAB_CUTOFF_YMD:-$(date -d '7 days ago' +%Y-%m-%d 2>/dev/null || date -v-7d +%Y-%m-%d 2>/dev/null || echo 0000-00-00)}"
+        { tar -xOzf "$ROUTER_BACKUP_ARCHIVE" etc/banip/banip.blocklist 2>/dev/null || true; } | awk -v cut="$cutoff_ymd" '
+            /added on [0-9]{4}-[0-9]{2}-[0-9]{2}/ {
+                line = $0
+                sub(/^.*added on /, "", line)
+                ymd = substr(line, 1, 10)
+                if (ymd >= cut && $1 != "") {
+                    n++
+                    if (!seen[$1]++) ips = (ips == "" ? $1 : ips ", " $1)
+                }
+            }
+            END {
+                if (n + 0 == 0) print "  ✅ Router local auth bans (7d): 0"
+                else printf "  ⚠️ Router local auth bans (7d): %d (%s)\n", n, ips
+            }'
+    fi
+
+    if grep -qE '^[[:space:]]*Host[[:space:]]+oracle-status([[:space:]]|$)' "$ROUTER_SSH_CONFIG" 2>/dev/null; then
+        local vm_out
+        vm_out="$(ssh -F "$ROUTER_SSH_CONFIG" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+            oracle-status 2>/dev/null | tr -d '\000-\010\013-\037\177' | head -n 8 || true)"
+        if [ -n "$vm_out" ]; then
+            printf '%s\n' "$vm_out" | sed '/^$/d; s/^/  /'
+        else
+            printf '  ⚠️ Oracle VM security status: unreachable\n'
+        fi
+    fi
+}
+
 subject="Weekly Report"
 body=""
 if [ -r "$status" ]; then
@@ -35,4 +121,12 @@ if [ -r "$status" ]; then
     esac
 fi
 [ -n "$body" ] || body="No health data yet. Check that homelab-health.timer is running."
+sec="$(security_section)"
+if [ -n "$sec" ]; then
+    body="$(printf '%s\n' "$body" | HOMELAB_SEC="$sec" awk '
+        !inserted && $0 == "Alerts" { print "Security"; print ENVIRON["HOMELAB_SEC"]; print ""; inserted = 1 }
+        { print }
+        END { if (!inserted) { print ""; print "Security"; print ENVIRON["HOMELAB_SEC"] } }
+    ')"
+fi
 exec "$notify" default "$subject" "$body"

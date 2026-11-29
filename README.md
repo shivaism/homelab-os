@@ -600,6 +600,14 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
        IdentityFile /root/.ssh/router_ed25519
        BatchMode yes
        StrictHostKeyChecking accept-new
+
+   # Optional: lets weekly homelab-digest read /run/vm-health/security.txt on the Oracle VM.
+   Host oracle-status
+       HostName vpn.shiva.co
+       User homelab-status
+       IdentityFile /var/lib/homelab/secrets/router_ed25519
+       IdentitiesOnly yes
+       StrictHostKeyChecking accept-new
    ```
 4. Test and pin both host keys in `/root/.ssh/known_hosts`:
    ```bash
@@ -621,14 +629,14 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 ### Monitoring and alerts
 
 - **Delivery (`homelab-notify`):** Logs every alert to the journal, sends all priorities to ntfy, and emails `urgent`/`high`/`default` alerts via Gmail SMTP (`msmtp`).
-- **Health checks (`homelab-health.timer`):** Runs hourly, repeats active alerts daily, writes `/var/lib/homelab-health/status.txt` (emailed Thursdays by `homelab-digest.timer`), and pings healthchecks.io.
+- **Health checks (`homelab-health.timer`):** Runs hourly, repeats active alerts daily, writes `/var/lib/homelab-health/status.txt` (combined with a 7-day `Security` summary — Vaultwarden auth failures, homelab SSH/Samba/`sudo` failures + SSH logins, router local auth bans, and optional `oracle-status` VM metrics — and emailed Thursdays by `homelab-digest.timer`), and pings healthchecks.io.
 - **Noise control:** Probes and cert reads require 3 consecutive hourly failures before alerting; disk usage has 2% hysteresis (alerts >80%, clears ≤78%). Monitoring never triggers greenboot rollbacks.
 
 | Alert | Priority | Source |
 |---|---|---|
 | Backup missing/stale (>26h), SMART health failed, unit failed, probe down 3h, upgrade failed | `urgent` | `homelab-health`, `homelab-upgrade-verify` |
 | Router firewall (`inet fw4`) missing; greenboot failed (reported next boot) | `urgent` | `router-backup`, `/etc/greenboot/red.d` |
-| SMART warning; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h | `high` | `smartd`, `homelab-health` |
+| SMART warning; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h; ≥5 Vaultwarden or ≥3 local auth failures in 1h | `high` | `smartd`, `homelab-health` |
 | Photo upload failed; cold backup failed | `high` | `gotohp-upload` / `gotohp-upload-notify`, `cold-backup` |
 | Booted image changed, upgrade applied, weekly digest (`Weekly Report (dd-mmm)`) | `default` | `homelab-boot-report`, `homelab-upgrade-verify`, `homelab-digest` |
 | Photo upload finished; `gotohp` updated / update failed; cold backup finished (ntfy only) | `low` | `gotohp-upload`, `gotohp-update`, `cold-backup` |

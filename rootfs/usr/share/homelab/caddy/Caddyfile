@@ -41,12 +41,14 @@ http://127.0.0.1:2020 {
 # Only routes explicitly allowed here and in cloudflared's ingress.yml are exposed.
 http://:8081 {
 	bind 127.0.0.1
+	@cf_ip header CF-Connecting-IP *
 	@vault_api {
 		host vault.shiva.co
 		path /api/* /identity/* /notifications/* /icons/* /attachments/* /sends/* /events/* /.well-known/* /alive
 	}
 	handle @vault_api {
 		import security_headers
+		request_header @cf_ip X-Real-IP {http.request.header.CF-Connecting-IP}
 		reverse_proxy 127.0.0.1:8000
 	}
 	respond 403
@@ -72,7 +74,9 @@ import /etc/caddy/allowed.caddyfile
 
 	handle @vault {
 		handle @home {
-			reverse_proxy 127.0.0.1:8000
+			reverse_proxy 127.0.0.1:8000 {
+				header_up X-Real-IP {remote_host}
+			}
 		}
 		respond 403
 	}

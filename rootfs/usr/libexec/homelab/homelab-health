@@ -437,6 +437,32 @@ send_alerts() {
     done
 }
 
+check_security() {
+    command -v journalctl >/dev/null 2>&1 || return 0
+    local vw_1h=0 ssh_1h=0 smb_1h=0 sudo_1h=0 local_1h=0 n
+
+    vw_1h="$({ journalctl SYSLOG_IDENTIFIER=systemd-vaultwarden --since '1 hour ago' --no-pager 2>/dev/null || true; } \
+        | grep -cE '\[vaultwarden::api::(identity|core::accounts)\]\[ERROR\]' || true)"
+    case "$vw_1h" in ''|*[!0-9]*) vw_1h=0 ;; esac
+    if [ "$vw_1h" -ge 5 ]; then
+        raise "security-vaultwarden-auth" high "Vaultwarden recorded $vw_1h failed auth attempts in the past hour"
+    fi
+
+    ssh_1h="$({ journalctl -u sshd.service --since '1 hour ago' --no-pager 2>/dev/null || true; } \
+        | grep -cE 'Failed (password|publickey)|Invalid user |not allowed because|Connection closed by invalid user|maximum authentication attempts' || true)"
+    smb_1h="$({ journalctl -u smb.service --since '1 hour ago' --no-pager 2>/dev/null || true; } \
+        | grep -cE 'NT_STATUS_(WRONG_PASSWORD|LOGON_FAILURE|NO_SUCH_USER)|authentication for user .* FAILED' || true)"
+    sudo_1h="$({ journalctl SYSLOG_IDENTIFIER=sudo --since '1 hour ago' --no-pager 2>/dev/null || true; } \
+        | grep -cE 'authentication failure|command not allowed|NOT in sudoers' || true)"
+    for n in "$ssh_1h" "$smb_1h" "$sudo_1h"; do
+        case "$n" in ''|*[!0-9]*) n=0 ;; esac
+        local_1h=$((local_1h + n))
+    done
+    if [ "$local_1h" -ge 3 ]; then
+        raise "security-local-auth" high "Homelab recorded $local_1h failed SSH/Samba/sudo auth attempts in the past hour"
+    fi
+}
+
 write_status() {
     # Written to a temp file and renamed: the digest reads this file, and a run
     # overlapping the rewrite would otherwise email a truncated summary.
@@ -481,6 +507,7 @@ check_exports
 section Photos
 check_photos
 check_gotohp
+check_security
 send_alerts
 write_status
 

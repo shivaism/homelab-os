@@ -8,6 +8,7 @@ Type=oneshot
 ExecStart=/usr/libexec/homelab/homelab-digest
 TimeoutStartSec=60
 ProtectSystem=strict
-ProtectHome=yes
+# Hide user homes while keeping /root/.ssh/config reachable for oracle-status.
+InaccessiblePaths=-/home -/var/home
 PrivateTmp=yes
 NoNewPrivileges=yes
