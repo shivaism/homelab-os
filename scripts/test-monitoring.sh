@@ -384,7 +384,7 @@ esac
 EOF
 cat > "$work/bin/ssh" <<'EOF'
 #!/bin/bash
-printf '✅ Oracle SSH logins (7d): 0\n✅ Oracle CrowdSec SSH bans (7d): 12\n'
+printf '✅ Oracle SSH logins: 0\n✅ Oracle CrowdSec SSH bans: 12\n'
 EOF
 chmod +x "$work/bin/journalctl" "$work/bin/ssh"
 
@@ -404,15 +404,15 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" \
     HOMELAB_ROUTER_BACKUP_ARCHIVE="$work/router-settings.tar.gz" \
     HOMELAB_CUTOFF_YMD=2026-11-22 \
     "$libexec/homelab-digest"
-grep -qF '⚠️ Vaultwarden auth failures (7d): 1 (203.0.113.9)' "$NOTIFY_LOG" \
+grep -qF '⚠️ Vaultwarden auth failures: 1 (203.0.113.9)' "$NOTIFY_LOG" \
     || fail "digest missing Vaultwarden auth failures line: $(cat "$NOTIFY_LOG")"
-grep -qF '⚠️ Homelab auth failures (7d): 1 (ssh:1, smb:0, sudo:0)' "$NOTIFY_LOG" \
+grep -qF '⚠️ Homelab auth failures: 1 (ssh:1, smb:0, sudo:0)' "$NOTIFY_LOG" \
     || fail "digest missing Homelab auth failures breakdown: $(cat "$NOTIFY_LOG")"
-grep -qF '✅ Homelab SSH logins (7d): 2 (shiva@192.0.2.10)' "$NOTIFY_LOG" \
+grep -qF '✅ Homelab SSH logins: 2 (shiva@192.0.2.10)' "$NOTIFY_LOG" \
     || fail "digest missing Homelab SSH logins line: $(cat "$NOTIFY_LOG")"
-grep -qF '⚠️ Router local auth bans (7d): 1 (198.51.100.2)' "$NOTIFY_LOG" \
+grep -qF '⚠️ Router local auth bans: 1 (198.51.100.2)' "$NOTIFY_LOG" \
     || fail "digest missing Router local auth bans line: $(cat "$NOTIFY_LOG")"
-grep -qF '✅ Oracle CrowdSec SSH bans (7d): 12' "$NOTIFY_LOG" \
+grep -qF '✅ Oracle CrowdSec SSH bans: 12' "$NOTIFY_LOG" \
     || fail "digest missing Oracle VM summary lines: $(cat "$NOTIFY_LOG")"
 awk '/^Security$/{s=NR} /^Alerts$/{a=NR} END{exit !(s && a && s < a)}' "$NOTIFY_LOG" \
     || fail "Security section was not placed before Alerts"

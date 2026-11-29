@@ -22,9 +22,9 @@ security_section() {
                 }
             }
             END {
-                if (n + 0 == 0) print "  ✅ Vaultwarden auth failures (7d): 0"
-                else if (ips != "") printf "  ⚠️ Vaultwarden auth failures (7d): %d (%s)\n", n, ips
-                else printf "  ⚠️ Vaultwarden auth failures (7d): %d\n", n
+                if (n + 0 == 0) print "  ✅ Vaultwarden auth failures: 0"
+                else if (ips != "") printf "  ⚠️ Vaultwarden auth failures: %d (%s)\n", n, ips
+                else printf "  ⚠️ Vaultwarden auth failures: %d\n", n
             }'
 
         local ssh_f=0 smb_f=0 sudo_f=0 total_f=0
@@ -39,9 +39,9 @@ security_section() {
         case "$sudo_f" in ''|*[!0-9]*) sudo_f=0 ;; esac
         total_f=$((ssh_f + smb_f + sudo_f))
         if [ "$total_f" -eq 0 ]; then
-            printf '  ✅ Homelab auth failures (7d): 0\n'
+            printf '  ✅ Homelab auth failures: 0\n'
         else
-            printf '  ⚠️ Homelab auth failures (7d): %d (ssh:%d, smb:%d, sudo:%d)\n' \
+            printf '  ⚠️ Homelab auth failures: %d (ssh:%d, smb:%d, sudo:%d)\n' \
                 "$total_f" "$ssh_f" "$smb_f" "$sudo_f"
         fi
 
@@ -57,8 +57,8 @@ security_section() {
                 if (!seen[k]++) peers = (peers == "" ? k : peers ", " k)
             }
             END {
-                if (n + 0 == 0) print "  ✅ Homelab SSH logins (7d): 0"
-                else printf "  ✅ Homelab SSH logins (7d): %d (%s)\n", n, peers
+                if (n + 0 == 0) print "  ✅ Homelab SSH logins: 0"
+                else printf "  ✅ Homelab SSH logins: %d (%s)\n", n, peers
             }'
     fi
 
@@ -76,8 +76,8 @@ security_section() {
                 }
             }
             END {
-                if (n + 0 == 0) print "  ✅ Router local auth bans (7d): 0"
-                else printf "  ⚠️ Router local auth bans (7d): %d (%s)\n", n, ips
+                if (n + 0 == 0) print "  ✅ Router local auth bans: 0"
+                else printf "  ⚠️ Router local auth bans: %d (%s)\n", n, ips
             }'
     fi
 
