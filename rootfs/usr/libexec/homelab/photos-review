@@ -576,7 +576,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self._json(HTTPStatus.OK, pending())
             except (OSError, ValueError, subprocess.TimeoutExpired):
-                # The hourly ingest moves or removes files while this runs, so an
+                # A concurrent ingest may move or remove files while this runs, so an
                 # OSError is the normal race; the others are belt and braces for the
                 # tag readers (a malformed file name, an exiftool that hung). Any of
                 # them losing the race shouldn't drop the connection: the page polls

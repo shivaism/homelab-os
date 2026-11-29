@@ -2,7 +2,7 @@
 Description=Pull the personal Google Drive into Documents/ each night
 
 [Timer]
-# 01:00 sits between the 23:00 GitHub export to Drive and the 02:00 restic backup.
+# 01:00 sits between the 00:15 GitHub export to Drive and the 02:00 restic backup.
 # Ships disabled until credentials are set up (see the README, "Drive sync").
 OnCalendar=*-*-* 01:00:00
 Persistent=true

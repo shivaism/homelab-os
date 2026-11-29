@@ -2,9 +2,9 @@
 Description=Export all GitHub repos to Google Drive each night
 
 [Timer]
-# 23:00 runs well ahead of the 01:00 Drive pull, 02:00 restic backup, and 04:00 Thursday reboot.
+# 00:15 runs ahead of the 01:00 Drive pull, 02:00 restic backup, and 04:00 Thursday reboot.
 # Ships disabled: enabled when the GitHub token is set up (see the README).
-OnCalendar=*-*-* 23:00:00
+OnCalendar=*-*-* 00:15:00
 Persistent=true
 
 [Install]

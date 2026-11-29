@@ -1,9 +1,10 @@
 [Unit]
-Description=File new phone uploads every hour
+Description=File new phone uploads each night
 
 [Timer]
-# Uploads are filed within the hour. A run that finds nothing new costs a directory listing.
-OnCalendar=hourly
+# 00:30 files the day's uploads before the 02:00 restic backup and Tuesday 05:30 gotohp upload.
+# On-demand runs remain available via homelab-photos-ingest.path or sudo photos-ingest.
+OnCalendar=*-*-* 00:30:00
 Persistent=true
 AccuracySec=5min
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs photos-ingest, tees its output to Apps/photos/.ingest-log for the review page, and
-# lets the stream reach the systemd journal so hourly runs do not erase earlier history.
+# lets the stream reach the systemd journal so scheduled runs do not erase earlier history.
 set -uo pipefail
 state="${PHOTOS_STATE:-/var/srv/data/Apps/photos}"
 ingest="${PHOTOS_INGEST:-/usr/bin/photos-ingest}"

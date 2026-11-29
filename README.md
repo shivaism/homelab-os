@@ -182,14 +182,14 @@ Data protection and photo backups span three separate Google accounts:
 Nightly jobs run in sequence so external changes are staged locally before backups snapshot them:
 
 ```text
-23:00 github-export ──► 01:00 drive-sync ──► 01:30 vaultwarden-dump
-                                                │
+00:15 github-export ──► 00:30 photos-ingest ──► 01:00 drive-sync ──► 01:30 vaultwarden-dump
+                                                                          │
 03:00 UTC Oracle VM offsite pull ◄── 02:00 restic-backup ◄── 01:45 router-backup
 ```
 
 ### GitHub Export
 
-`github-export.timer` runs `github-export` daily at `23:00` as `docs-sync` (ships disabled). It exports primary-branch snapshots—without `.git`, using `rclone sync --checksum --links`—of **all** owned GitHub repos, including owned forks and private repos with no exclude list, directly to `personal:Projects/<topic>/<repo>` (from the alphabetically first `group-<topic>` tag) or `personal:Projects/unsorted/<repo>`. Once enabled, `homelab-health` alerts after 26 hours without success.
+`github-export.timer` runs `github-export` daily at `00:15` as `docs-sync` (ships disabled). It exports primary-branch snapshots—without `.git`, using `rclone sync --checksum --links`—of **all** owned GitHub repos, including owned forks and private repos with no exclude list, directly to `personal:Projects/<topic>/<repo>` (from the alphabetically first `group-<topic>` tag) or `personal:Projects/unsorted/<repo>`. Once enabled, `homelab-health` alerts after 26 hours without success.
 
 - **Incremental & move tracking:** Unchanged repos skip cloning via `pushed_at`; non-default-branch pushes skip `rclone sync` when primary `HEAD` matches the prior commit SHA. Each repo's `.export` file on Drive records `id`, `repo`, `commit`, and `pushed_at` so `/var/lib/github-export` can rebuild from Drive after an NVMe wipe. Renames or topic moves relocate cleanly via `rclone moveto`, repos deleted from GitHub stay preserved in `Projects/`, and manual non-repo folders outside repo paths are kept untouched (unless a newly created GitHub repo takes that exact path).
 - **Credentials & privacy:** Uses `github_token.cred` and `rclone-personal.conf.cred` via tmpfs (`RuntimeDirectory=`). All owned repos—including private repos and forks—upload to Main Drive, mirror to Mirror Drive (`oracle-vps`), pull down via `drive-sync` to `restic`, and copy to unencrypted USB `cold-backup`.
@@ -210,7 +210,7 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 
 ### Drive Sync
 
-`homelab-drive-sync.timer` runs a one-way nightly pull at `01:00` as `docs-sync` (ships disabled), syncing the Main Account's Google Drive—including `Projects/`—into `/var/srv/data/Documents/` via `rclone sync` after `github-export` (`23:00`) and before `restic-backup` (`02:00`).
+`homelab-drive-sync.timer` runs a one-way nightly pull at `01:00` as `docs-sync` (ships disabled), syncing the Main Account's Google Drive—including `Projects/`—into `/var/srv/data/Documents/` via `rclone sync` after `github-export` (`00:15`) and before `restic-backup` (`02:00`).
 
 - **Safety & flags:** Uses `--track-renames` (so moved repos rename locally without re-downloading), `--max-delete 1000`, `--links` (`.rclonelink` symlinks), `--drive-export-formats docx,xlsx,pptx`, and `--fast-list`. Shares `.tree.lock` with `cold-backup`, stores transient token copies in tmpfs (`RuntimeDirectory=`), and records freshness via `backup-succeeded drive-sync` (`homelab-health` alerts after 26 hours without success).
 - **Large reorganisations:** If a large Drive cleanup ever trips `--max-delete`, inspect with `--dry-run` and override once with `MAX_DELETE=-1`.
@@ -389,7 +389,7 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 
 1. **Upload:** Run FolderSync on the phone (flat into `Scratch/Photos/Inbox`, delete after upload).
 2. **Date undated/messenger files:** Open `https://photos.shiva.co` (LAN/VPN). Lists files needing dates (WhatsApp/WeChat or missing EXIF dates), supports batch dating, optional Leaflet/OSM GPS pinning, and triggers `photos-ingest` via `homelab-photos-ingest.path`.
-3. **Ingest:** `homelab-photos-ingest.timer` runs hourly (or manually: `sudo photos-ingest [--dry-run]`). Index an existing archive first with `sudo photos-index [--dry-run] [--verify]`.
+3. **Ingest:** `homelab-photos-ingest.timer` runs nightly at `00:30` (or on demand via the review page button / `sudo photos-ingest [--dry-run]`). Index an existing archive first with `sudo photos-index [--dry-run] [--verify]`.
 4. **Pixel XL backup:** Pull `Outbox` via FolderSync, wait until Google Photos shows the batch backed up in the Main Account (compare counts), then run **Free Up Space** (FolderSync clears `Outbox` on its next run). Keep the Pixel XL on a restricted network.
 
 **Behaviour & isolation:**
@@ -689,15 +689,15 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Time | Unit | Notes |
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
-| Hourly | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
-| Daily (~00:30) | `logrotate.timer` | System log rotation |
 | Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, and Beszel |
+| Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
+| Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
+| Daily (~00:30) | `logrotate.timer` | System log rotation |
 | Daily 01:00 | `homelab-drive-sync.timer` | One-way Google Drive pull into `Documents/` (ships disabled) |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
 | Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
 | Daily 04:00 | `smartd.service` | SMART self-tests (short Mon–Sat, long Sun) |
-| Daily 23:00 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Sun 05:00 | `homelab-restic-check.timer` | Weekly restic repository integrity verify |
 | Mon ~01:00 | `fstrim.timer` | Weekly SSD trim |
 | Tue 05:00 | `homelab-gotohp-update.timer` | Weekly `gotohp-cli` update check |

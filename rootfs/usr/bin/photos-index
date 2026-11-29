@@ -3,7 +3,7 @@
 # that is already filed. Files already in the manifest are skipped, so the script can run again.
 # It also lists exact duplicates inside the archive, such as one photo in two folders.
 #
-# Run it once, before the first hourly ingest, and again after a large import. Pass --verify
+# Run it once, before the first scheduled ingest, and again after a large import. Pass --verify
 # to re-hash files already in the manifest (for example, after in-place edits over Samba).
 # Usage: photos-index [--dry-run] [--verify]
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 
 # Run as the photos user. When started with sudo, switch to it, so the lock and
 # manifest it touches stay owned by photos: a root-owned lock or manifest would
-# leave the next hourly ingest unable to open either, and it would fail every
+# leave the next scheduled ingest unable to open either, and it would fail every
 # run until they were removed. photos-ingest does the same.
 if os.geteuid() == 0:
     os.chdir("/")
@@ -64,7 +64,7 @@ def main() -> int:
                 known_sha[entry["rel"]] = entry["sha"]
 
     # Hash unindexed (or --verify) files without holding .ingest.lock so photos-review saves
-    # and hourly ingests aren't blocked for hours.
+    # and scheduled ingests aren't blocked for hours.
     by_hash = defaultdict(list)
     scanned: dict[str, str] = {}
     present: set[str] = set()
