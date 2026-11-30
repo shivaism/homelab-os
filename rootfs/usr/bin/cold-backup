@@ -303,7 +303,7 @@ drop_tree_lock() {
 # vanished file was changing as it was read), and both are picked up by the next run.
 run_rsync() {
     local src="$1" name="$2" rc skipped
-    local args=(-rt --delete --modify-window=2 --exclude-from="$excludes" --stats)
+    local args=(-rt --delete --delete-excluded --modify-window=2 --exclude-from="$excludes" --stats)
     if [ "$dry_run" = true ]; then
         args+=(--dry-run)
     fi
@@ -489,7 +489,12 @@ main() {
     check_space "${sources[@]}"
     check_dump_age
 
-    if ! run_rsync "$apps" Apps; then failed=1; fi
+    if ! run_rsync "$apps" Apps; then
+        failed=1
+    elif [ "$dry_run" = false ]; then
+        echo "verifying Apps (checksums)"
+        if ! verify_pair "$apps" Apps; then failed=1; fi
+    fi
     take_tree_lock
     if ! run_rsync "$docs" Documents; then
         failed=1
@@ -498,17 +503,17 @@ main() {
         if ! verify_pair "$docs" Documents; then failed=1; fi
     fi
     drop_tree_lock
-    if ! run_rsync "$state" state; then failed=1; fi
+    if ! run_rsync "$state" state; then
+        failed=1
+    elif [ "$dry_run" = false ]; then
+        echo "verifying state (checksums)"
+        if ! verify_pair "$state" state; then failed=1; fi
+    fi
     if [ "$want_photos" = true ]; then
         echo "copying the photo archive; this takes a while"
-        if ! run_rsync "$photos" Photos; then failed=1; fi
-    fi
-
-    if [ "$failed" -eq 0 ] && [ "$dry_run" = false ]; then
-        echo "verifying the copy (checksums)"
-        if ! verify_pair "$apps" Apps; then failed=1; fi
-        if ! verify_pair "$state" state; then failed=1; fi
-        if [ "$want_verify" = true ]; then
+        if ! run_rsync "$photos" Photos; then
+            failed=1
+        elif [ "$dry_run" = false ] && [ "$want_verify" = true ]; then
             echo "verifying the photo archive too; this reads both sides and takes a while"
             if ! verify_pair "$photos" Photos; then failed=1; fi
         fi

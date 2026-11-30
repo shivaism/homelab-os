@@ -15,9 +15,10 @@
 # the README, "Recovery"), so the .cred files on the drive are ciphertext until it is fetched.
 /secrets/credential.secret
 
-# The live beszel database: the hub writes to it constantly, so a copy is torn and its
-# checksum will not match by the time the run verifies it — the verify would fail on every
-# run. Beszel has no nightly dump, but its metrics history is replaceable, and restic still
-# snapshots it best-effort, so this stays out of the cold copy only; excludes/restic keeps
-# vaultwarden/db.sqlite3* as its only database exclusion.
+# The live beszel databases (PocketBase writes to both data.db and auxiliary.db constantly):
+# a live copy is torn and its checksum changes before verification finishes. Beszel has no
+# nightly dump, its metrics/logs are replaceable, and restic still snapshots them best-effort,
+# so these stay out of the cold copy only; excludes/restic keeps vaultwarden/db.sqlite3* as
+# its only database exclusion.
 /beszel/data.db*
+/beszel/auxiliary.db*

@@ -266,6 +266,7 @@ grep -q "symlinks skipped: 0" "$work/drive/manifest.txt" || fail "the manifest m
 grep -q -- "--exclude-from=$repo/rootfs/usr/share/homelab/excludes/cold-backup" "$work/rsync.log" || fail "the excludes file was not passed to rsync"
 grep -q -- "--modify-window=2" "$work/rsync.log" || fail "rsync was not given a modify window"
 grep -q -- "--delete" "$work/rsync.log" || fail "rsync was not told to delete"
+grep -q -- "--delete-excluded" "$work/rsync.log" || fail "rsync was not told to delete-excluded"
 if grep -q -- "--dry-run" "$work/rsync.log"; then
     fail "a plain run passed --dry-run to rsync"
 fi
@@ -275,6 +276,7 @@ grep -q " low " "$work/notify.log" || fail "no success notification was sent"
 # The excludes file's root-anchored patterns are the contract with the drive's contents.
 grep -q '^/vaultwarden/db.sqlite3\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the Vaultwarden pattern"
 grep -q '^/beszel/data.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel pattern"
+grep -q '^/beszel/auxiliary.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel auxiliary.db pattern"
 grep -q '^/secrets/credential.secret$' "$COLD_EXCLUDES" || fail "the excludes file lost the credential.secret exclusion"
 
 # The tree lock is taken for the Documents transfer.
