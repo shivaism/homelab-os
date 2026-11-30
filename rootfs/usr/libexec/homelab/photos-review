@@ -401,7 +401,8 @@ def write_metadata(path, local, offset, lat, lon, is_video):
     if lat is not None and lon is not None:
         args += [f"-GPSLatitude={abs(lat)}", f"-GPSLatitudeRef={'N' if lat >= 0 else 'S'}",
                  f"-GPSLongitude={abs(lon)}", f"-GPSLongitudeRef={'E' if lon >= 0 else 'W'}"]
-    subprocess.run(["exiftool", "-config", "", "-overwrite_original", "-q", *args, str(path)],
+    # -m lets ExifTool write past minor structural defects (e.g. WeChat's dangling IFD2).
+    subprocess.run(["exiftool", "-config", "", "-m", "-overwrite_original", "-q", *args, str(path)],
                    check=True, capture_output=True, timeout=120)
 
 
