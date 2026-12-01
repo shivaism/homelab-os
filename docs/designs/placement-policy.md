@@ -1,6 +1,6 @@
 # Service Placement Policy
 
-A standing policy for choosing which platform hosts each service — the OpenWrt router, the `homelab-os` server, and the Oracle VM — so placement is decided once from principles instead of re-litigated per service. Future design docs should cite it and answer it explicitly, the way they already answer the backup doctrine. The [offsite Beszel and VM backup design](https://github.com/shivaism/oracle-vps/blob/main/docs/designs/offsite-beszel-and-vm-backup.md) is the case that made the pattern worth writing down.
+A standing policy for choosing which platform hosts each service — the OpenWrt router, the `homelab-os` server, and the Oracle VM — so placement is decided once from principles instead of re-litigated per service. Future design docs should cite it and answer it explicitly, the way they already answer the backup doctrine. The [VM backup](https://github.com/shivaism/oracle-vps/blob/main/docs/designs/phase-2-vm-backup.md) and [Beszel migration](https://github.com/shivaism/oracle-vps/blob/main/docs/designs/phase-3-beszel-migration.md) designs are the cases that made the pattern worth writing down.
 
 ## Contents
 
@@ -46,7 +46,7 @@ Ask in order. The first question with a decisive answer wins; later questions re
 3. **Is it a witness or a patient?** A witness must not share a failure domain with what it watches, and its own dead-man's switch must sit outside every platform in the estate (healthchecks.io fills this today for both the server and the VM). A patient may live anywhere convenient.
 4. **Where does its data already live?** Data gravity beats placement preference. Bulk local data (photos, media, downloads) belongs where the disks are; a 100 GB VM never becomes a waypoint for household data. Small deltas and ciphertext may travel; primary payloads do not.
 5. **How large is the blast radius?** Anything holding modify-scoped credentials to an external account belongs on the platform with the least other stuff and the strictest sandboxing — per-job users, per-job `.cred` tokens, fail-closed guards — which is the VM's existing pattern. The Main/Backup/Mirror Google account split is the same principle applied to identities.
-6. **Can the platform's rebuild model carry it?** The server rebuilds from the bootc image plus `/var/lib/homelab/` and `/var/srv/data/`; the VM rebuilds from cloud-init in git plus the staged backup and Vaultwarden; the router rebuilds from a sysupgrade archive. A service that cannot be expressed in its platform's infrastructure-as-code and restored from the existing chain is a snowflake: reject it or redesign it.
+6. **Can the platform's rebuild model carry it?** The server rebuilds from the bootc image plus `/var/lib/homelab/` and `/var/srv/data/`; the VM rebuilds from the imported `oracle-os` seed image (converging to `:stable` on first boot) plus the staged backup and Vaultwarden; the router rebuilds from a sysupgrade archive. A service that cannot be expressed in its platform's infrastructure-as-code and restored from the existing chain is a snowflake: reject it or redesign it.
 7. **What does it cost to manage from the Mac?** The VM is the cheapest to change (git, SSH); the server costs an image CI cycle; the router costs the most of all (console paste limits, `uci` quirks, sysupgrade discipline). Cost is a tiebreaker, not a reason.
 
 ## Default Placement
@@ -62,7 +62,7 @@ The VM is **not** the default landing zone. Admission to the VM is deliberate, g
 | Resources | 16 MB flash, small RAM (AP: 256 MB) | 256 GB NVMe + 2 TB SSD, low-power J6412 (4 cores) | 2 OCPU, 12 GB RAM, ~100 GB total (boot + state), ARM-only |
 | Packaging | procd init scripts, nothing else | Rootless Podman quadlets or native systemd units | Native static binaries under systemd; **no container runtime, by design** |
 | State model | Config only, everything in `sysupgrade -b` reach | `/var/srv/data` + `/var/lib/homelab`, both in the backup chains | `/var/srv/state` on a separate volume, staged into the homelab backup chain |
-| Change cost | Highest: console paste limits, `uci` quirks, sysupgrade discipline | Medium: image CI cycle | Lowest: git, `deploy-jobs`, SSH |
+| Change cost | Highest: console paste limits, `uci` quirks, sysupgrade discipline | Medium: image CI cycle | Lowest: git, SSH; image content rides `oracle-os` CI |
 | Failure domain | House power, WAN | House power, WAN, hardware, upgrades | Oracle account, Cloudflare (for published UIs), `wg-home` (for home↔VM traffic) |
 | Never | Stateful services, anything over a few MB, anything needing a real distro | Services that must survive the server's own death; things better served at the edge | Data gravity, transcoding, bursty compute, anything whose loss would be catastrophic on its own |
 
