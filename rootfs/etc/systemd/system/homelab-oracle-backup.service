@@ -39,7 +39,9 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
+# RestrictSUIDSGID is deliberately absent: the pull extracts a stage whose files are
+# chown'd to the VM's pinned service UIDs (911-913), which that directive exists to
+# block — its seccomp filter broke the extraction with ENOSYS on every file.
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallArchitectures=native
