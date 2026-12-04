@@ -1,6 +1,6 @@
 # Service Placement Policy
 
-A standing policy for choosing which platform hosts each service — the OpenWrt router, the `homelab-os` server, and the Oracle VM — so placement is decided once from principles instead of re-litigated per service. Future design docs should cite it and answer it explicitly, the way they already answer the backup doctrine. The [VM backup](https://github.com/shivaism/oracle-vps/blob/main/docs/designs/phase-2-vm-backup.md) and [Beszel migration](https://github.com/shivaism/oracle-vps/blob/main/docs/designs/phase-3-beszel-migration.md) designs are the cases that made the pattern worth writing down.
+A standing policy for choosing which platform hosts each service — the OpenWrt router, the `homelab-os` server, and the Oracle VM — so placement is decided once from principles instead of re-litigated per service. Future design docs should cite it and answer it explicitly, the way they already answer the backup doctrine. The Oracle VM's backup and Beszel-migration designs (written 2026-11 while the VM moved to the public [`oracle-os`](https://github.com/shivaism/oracle-os) image; the design docs retired with the private `oracle-vps` repository after the migration) are the cases that made the pattern worth writing down.
 
 ## Contents
 

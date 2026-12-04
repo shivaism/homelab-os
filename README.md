@@ -186,7 +186,7 @@ Data protection and photo backups span three separate Google accounts:
 |---|---|
 | **Main Account** | Personal Google Drive (pulled daily into `/var/srv/data/Documents/`; receives `github-export` under `Projects/`), Gmail, Contacts, and primary Google Photos (via Pixel XL) |
 | **Backup Account** | Dedicated Drive holding the encrypted nightly restic repository (`Backups/`) |
-| **Mirror Account** | Offsite mirror of Main Account's Drive/Gmail/Contacts (via `oracle-vps`) and weekly `gotohp` photo archive uploads |
+| **Mirror Account** | Offsite mirror of Main Account's Drive/Gmail/Contacts (on the Oracle VM) and weekly `gotohp` photo archive uploads |
 
 Nightly jobs run in sequence so external changes are staged locally before backups snapshot them:
 
@@ -201,7 +201,7 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 `github-export.timer` runs `github-export` daily at `00:15` as `docs-sync` (ships disabled). It exports primary-branch snapshots—without `.git`, using `rclone sync --checksum --links`—of **all** owned GitHub repos, including owned forks and private repos with no exclude list, directly to `personal:Projects/<topic>/<repo>` (from the alphabetically first `group-<topic>` tag) or `personal:Projects/unsorted/<repo>`. Once enabled, `homelab-health` alerts after 26 hours without success.
 
 - **Incremental & move tracking:** Unchanged repos skip cloning via `pushed_at`; non-default-branch pushes skip `rclone sync` when primary `HEAD` matches the prior commit SHA. Each repo's `.export` file on Drive records `id`, `repo`, `commit`, and `pushed_at` so `/var/lib/github-export` can rebuild from Drive after an NVMe wipe. Renames or topic moves relocate cleanly via `rclone moveto`, repos deleted from GitHub stay preserved in `Projects/`, and manual non-repo folders outside repo paths are kept untouched (unless a newly created GitHub repo takes that exact path).
-- **Credentials & privacy:** Uses `github_token.cred` and `rclone-personal.conf.cred` via tmpfs (`RuntimeDirectory=`). All owned repos—including private repos and forks—upload to Main Drive, mirror to Mirror Drive (`oracle-vps`), pull down via `drive-sync` to `restic`, and copy to unencrypted USB `cold-backup`.
+- **Credentials & privacy:** Uses `github_token.cred` and `rclone-personal.conf.cred` via tmpfs (`RuntimeDirectory=`). All owned repos—including private repos and forks—upload to Main Drive, mirror to Mirror Drive (on the Oracle VM), pull down via `drive-sync` to `restic`, and copy to unencrypted USB `cold-backup`.
 
 <details>
 <summary>One-time setup</summary>
@@ -280,7 +280,7 @@ These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-router-backup.ti
 
 ### Offsite Mirror
 
-The Oracle VM (documented in the private [oracle-vps](https://github.com/shivaism/oracle-vps) repository) runs two independent offsite jobs not managed or monitored by this server:
+The Oracle VM (documented in the public [oracle-os](https://github.com/shivaism/oracle-os) repository) runs two independent offsite jobs not managed or monitored by this server:
 
 - **`repo-copy` (daily 03:00 UTC):** Pulls the raw encrypted restic repository from the Backup Account's Drive onto the VM (ciphertext only; the VM has no restic password).
 - **Google account mirrors (nightly):** One-way copy of the Main Account's Drive, Gmail, and Contacts into the Mirror Account (protecting Gmail/Contacts, which aren't in restic, and surviving loss of the Main Account).
@@ -775,8 +775,8 @@ Real addresses live in the private `network-topology` repository (never commit t
 
 ### Topology
 
-- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM (`oracle-vps`) over `wg-home`, while allowed public service endpoints (currently `vault.shiva.co` client API sync) connect outbound from the homelab server via its Cloudflare Tunnel.
-- **WireGuard VPN** terminates on the Oracle VM (`oracle-vps`) and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
+- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (currently `vault.shiva.co` client API sync) connect outbound from the homelab server via its Cloudflare Tunnel.
+- **WireGuard VPN** terminates on the Oracle VM and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
 
 ### DNS

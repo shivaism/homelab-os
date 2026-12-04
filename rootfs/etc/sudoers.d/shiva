@@ -1,4 +1,4 @@
-# Passwordless sudo for the admin account, matching oracle-vps. SSH access is key-only
+# Passwordless sudo for the admin account, matching the Oracle VM's setup. SSH access is key-only
 # (gated by the Bitwarden SSH agent); shiva's local password is only for physical console
 # break-glass login.
 shiva ALL=(ALL) NOPASSWD: ALL
