@@ -95,6 +95,11 @@ jobs:
         # with the drive, rsync and the system tools stubbed out.
         run: scripts/test-cold-backup.sh
 
+      - name: Oracle backup pull decisions
+        # Checks the download, manifest checksum verification, stage freshness, baseline
+        # and swap decisions in oracle-backup-pull, with ssh and the system tools stubbed out.
+        run: scripts/test-oracle-backup-pull.sh
+
       - name: Monitoring and service helper tests
         run: scripts/test-monitoring.sh
 

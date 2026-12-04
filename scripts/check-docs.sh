@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Fails when the README has fallen behind the code it documents: every timer and path
-# unit shipped in rootfs/etc/systemd/system must be named in README.md, and every site
-# name the Caddyfile serves must appear in the README's Caddy table. The README names
-# units in backticks and sites in plain text, so a fixed-string search covers both.
+# Fails when the repo has fallen behind itself: every timer and path unit shipped in
+# rootfs/etc/systemd/system must be named in README.md, every shipped timer or path
+# unit carrying [Install] must be enabled in the Containerfile (or sit on the explicit
+# ships-disabled list below), and every site name the Caddyfile serves must appear in
+# the README's Caddy table. The README names units in backticks and sites in plain
+# text, so a fixed-string search covers both.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 readme="$repo/README.md"
+containerfile="$repo/Containerfile"
 missing=0
 
 # The scheduled tasks table documents the timers, and the sync sections document the
@@ -15,6 +18,21 @@ while IFS= read -r -d '' unit; do
     name="$(basename "$unit")"
     if ! grep -qF -- "$name" "$readme"; then
         echo "README.md does not mention $name" >&2
+        missing=1
+    fi
+done < <(find "$repo/rootfs/etc/systemd/system" -maxdepth 1 -type f \
+    \( -name '*.timer' -o -name '*.path' \) -print0 | sort -z)
+
+# A timer or path unit that carries [Install] must either be enabled in the image or be
+# a deliberate exception, or a rebuilt host silently loses the job (this caught
+# homelab-oracle-backup.timer shipping unenabled, 2026-12). github-export and the
+# drive sync ship disabled by design.
+while IFS= read -r -d '' unit; do
+    name="$(basename "$unit")"
+    grep -q '^\[Install\]' "$unit" || continue
+    case "$name" in github-export.timer | homelab-drive-sync.timer) continue ;; esac
+    if ! grep -qF -- "$name" "$containerfile"; then
+        echo "$name has [Install] but is neither enabled in the Containerfile nor listed as ships-disabled here" >&2
         missing=1
     fi
 done < <(find "$repo/rootfs/etc/systemd/system" -maxdepth 1 -type f \
