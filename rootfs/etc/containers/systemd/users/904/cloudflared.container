@@ -1,7 +1,5 @@
 [Unit]
 Description=Cloudflare Tunnel daemon (rootless)
-After=network-online.target
-Wants=network-online.target
 ConditionPathExists=/run/cloudflared/config.yml
 
 [Container]
