@@ -2,10 +2,12 @@
 # Built in this repo's CI, so the plugin comes from a source we control, and the
 # Cloudflare token never goes to a third-party image.
 #
-# Tracks the latest Caddy and latest plugin on each build, as the rest of the
-# system does. The monthly CI build and Podman's daily auto-update keep it current.
+# Tracks the latest Caddy on each build. The Cloudflare plugin is a smaller project, so CI passes
+# PLUGIN_VERSION: the newest release at least 7 days old (scripts/resolve-go-module-version.sh).
+# The monthly CI build and Podman's daily auto-update keep it current.
 FROM docker.io/library/caddy:builder AS builder
-RUN xcaddy build --with github.com/caddy-dns/cloudflare
+ARG PLUGIN_VERSION
+RUN xcaddy build --with github.com/caddy-dns/cloudflare@${PLUGIN_VERSION}
 
 FROM docker.io/library/caddy:latest
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy

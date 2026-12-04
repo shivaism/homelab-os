@@ -107,7 +107,9 @@ jobs:
         run: scripts/test-upgrade.sh
 
       - name: Release resolver tests
-        run: scripts/test-resolve-release-version.sh
+        run: |
+          scripts/test-resolve-release-version.sh
+          scripts/test-resolve-go-module-version.sh
 
       - name: Validate Caddyfile
         # Uses the already-published Caddy image (~5s) instead of rebuilding Caddy from Go source.
