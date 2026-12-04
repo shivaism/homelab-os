@@ -148,6 +148,7 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-restic-backup.timer \
         homelab-restic-check.timer \
         homelab-router-backup.timer \
+        homelab-oracle-backup.timer \
         beszel-agent.service \
     && /usr/libexec/homelab/subuids-sync \
     && systemctl --global enable podman-auto-update.timer \

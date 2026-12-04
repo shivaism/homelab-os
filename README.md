@@ -42,6 +42,7 @@ On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin
 | `containers/caddy/` | Custom `caddy-cloudflare` image (`xcaddy` + Cloudflare DNS plugin) |
 | `rootfs/usr/lib/sysusers.d/homelab.conf` | All accounts (including `shiva`) created at boot — never add users with `useradd` in `Containerfile` (bootc preserves local `/etc/passwd`) |
 | `rootfs/usr/lib/tmpfiles.d/` | Boot-time directories, including `/var/lib/homelab/` |
+| `rootfs/usr/lib/sysctl.d/` | Lowers `net.ipv4.ip_unprivileged_port_start` to 80 so rootless services can bind low ports |
 | `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorised_keys/` | `sshd` policy and per-user public keys |
 | `rootfs/etc/sudoers.d/` | Passwordless admin sudo (`shiva`) and read-only automation rules (`agent`) |
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`) |
@@ -99,7 +100,7 @@ Enabled units gate cleanly until their credentials or config exist, while `smb.s
 1. [Drive Health](#drive-health) — run initial long SMART tests before storing data
 2. [Network Shares](#network-shares) — set Samba passwords and enable `smb.service`
 3. [Drive Sync](#drive-sync) — configure `personal` rclone credential, run initial pull, and enable `homelab-drive-sync.timer`
-4. [Nightly Backups](#nightly-backups) — configure `homelab` rclone credential, restic password, and `restic init`
+4. [Nightly Backups](#nightly-backups) — configure `homelab` rclone credential, restic password, and `restic init`; install the Oracle pull key (`oracle_backup_ed25519.cred`) and `oracle-backup.env`
 5. [Router Key](#router-key) — install server key on router and AP and configure `/root/.ssh/config`
 6. [Alerts](#alerts) — set ntfy topic, healthchecks.io URL, and Gmail app password
 7. [Caddy](#caddy) — encrypt Cloudflare token, set allow-list + `caddy.env`, verify router DNS
@@ -146,7 +147,7 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
 ├── alerting/       # 0700: ntfy-topic, healthchecks-url, alert-email, msmtprc
 ├── backups/        # 0755: routers/<alias>/<stamp>
 └── config/         # 0755: caddy-allowed.caddyfile, caddy.env, beszel-agent.env,
-                    #       photos-review.env (opt)
+                    #       oracle-backup.env, photos-review.env (opt)
 ```
 
 `homelab-creds-sync.service` runs early in boot (before `sysinit.target`) to keep `/var/lib/systemd/credential.secret` and its backup copy `/var/lib/homelab/secrets/credential.secret` in sync. It uses plain `0400` copies (not links, which `systemd-creds` rejects) and fails loudly if the two ever diverge—resolve by hand using the Vaultwarden attachment copy as tiebreaker.
@@ -705,6 +706,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily 01:00 | `homelab-drive-sync.timer` | One-way Google Drive pull into `Documents/` (ships disabled) |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
 | Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
+| Daily 01:35 | `homelab-oracle-backup.timer` | Pulls the VM's staged backup over `wg-home` before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
 | Daily 04:00 | `smartd.service` | SMART self-tests (short Mon–Sat, long Sun) |
 | Sun 05:00 | `homelab-restic-check.timer` | Weekly restic repository integrity verify |
