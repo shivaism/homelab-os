@@ -92,13 +92,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve the latest cosign release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: cosign-version
+        env:
+          RELEASE_REPO: sigstore/cosign
+          RELEASE_MIN_AGE_DAYS: "0"
+        run: scripts/resolve-release-version.sh
+
       - name: Install cosign
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        # Pinned to cosign v2: v3 stores signatures as OCI referrers, which the server's
-        # containers tools can't read yet. v2 writes the .sig tag they look for.
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: 'v2.6.5'
+          cosign-release: ${{ steps.cosign-version.outputs.version }}
 
       - name: Publish image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
