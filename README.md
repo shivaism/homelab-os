@@ -192,7 +192,7 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 ```text
 00:15 github-export ──► 00:30 photos-ingest ──► 01:00 drive-sync ──► 01:30 vaultwarden-dump
                                                                           │
-03:00 UTC Oracle VM offsite pull ◄── 02:00 restic-backup ◄── 01:45 router-backup
+   02:00 restic-backup ◄── 01:45 router-backup ◄── 01:35 oracle pull ◄────┘
 ```
 
 ### GitHub Export
@@ -244,11 +244,12 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 
 ### Nightly Backups
 
-These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-router-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic gates on its encrypted credentials).
+These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-router-backup.timer`, `homelab-oracle-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic and the oracle pull gate on their encrypted credentials and, for the oracle pull, `/var/lib/homelab/config/oracle-backup.env`).
 
 - **Vaultwarden dump (`homelab-vaultwarden-dump.timer`, 01:30):** Runs `sqlite3 .backup` as `vaultwarden` into `Apps/vaultwarden/dumps/db.sqlite3`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
 - **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to the router and AP (root's SSH aliases `router` and `wifi`), collects `sysupgrade -b` archives plus release, board, and package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Unreachable devices are skipped; devices without a firewall package (the AP, which bridges into the router) are skipped by design ("does not apply" in the journal). Custom files must be listed in `/etc/sysupgrade.conf`; restore on a reflashed device with `sysupgrade -r`.
 - **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` in favour of the dump; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
+- **Oracle pull (`homelab-oracle-backup.timer`, 01:35 KST / 16:35 UTC):** Streams the VM's staged backup over `wg-home` (`vm-backup-stream` on the VM, staged nightly at 16:05 UTC), verifies every manifest checksum plus the stage's freshness (<26 h) and its required baseline trees, then swaps it into `/var/lib/homelab/backups/oracle/` under the exclusive stage lock (cold-backup holds it shared). Runs before restic, so the night's pull rides the same night's off-site snapshot. One-time setup: the pull key as `oracle_backup_ed25519.cred` and `oracle-backup.env` with `ORACLE_BACKUP_HOST=<vm-tunnel-address>`.
 
 <details>
 <summary>One-time setup: restic</summary>

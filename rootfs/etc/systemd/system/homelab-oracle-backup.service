@@ -1,0 +1,46 @@
+[Unit]
+Description=Pull the Oracle VM's staged backup over wg-home
+RequiresMountsFor=/var/lib/homelab
+# Skips cleanly during staggered setup, the way the restic unit behaves: the pull key
+# and the VM address are created by the backup setup steps (see the README).
+ConditionPathExists=/var/lib/homelab/secrets/oracle_backup_ed25519.cred
+ConditionPathExists=/var/lib/homelab/config/oracle-backup.env
+After=network-online.target homelab-creds-sync.service
+Wants=network-online.target homelab-creds-sync.service
+
+[Service]
+Type=oneshot
+# The VM address lives in a host-only env file, never in the repository.
+EnvironmentFile=/var/lib/homelab/config/oracle-backup.env
+LoadCredentialEncrypted=oracle_backup_ed25519:/var/lib/homelab/secrets/oracle_backup_ed25519.cred
+ExecStart=/usr/libexec/homelab/oracle-backup-pull
+# Record the success for the monitoring. The + runs this step as root, which owns the record.
+ExecStartPost=+/usr/libexec/homelab/backup-succeeded oracle
+# The pull must end before the 02:00 KST restic run; a run that is cut off is retried
+# the next night.
+TimeoutStartSec=60min
+Nice=10
+IOSchedulingClass=idle
+
+# Sandboxing. /root/.ssh/known_hosts is read, so ProtectHome stays read-only instead
+# of hiding /root entirely; the swap writes under backups/ and the cache holds the
+# archive and the extraction.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab/backups /var/cache/oracle-backup /var/lib/homelab-health /run
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

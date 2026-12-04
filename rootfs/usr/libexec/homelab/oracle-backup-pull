@@ -1,0 +1,86 @@
+#!/bin/bash
+# Pulls the Oracle VM's staged backup over wg-home and swaps it into place. Runs nightly
+# at 16:35 UTC: after the VM's 16:05 staging run, before the 02:00 KST restic run that
+# carries the pull into the off-site chain. The VM side is vm-backup-stage; the forced
+# command on the VM (vm-backup-stream) streams the stage as tar.gz.
+#
+# The pull is file-based, not piped: the archive lands on disk before anything touches
+# it (a streamed extraction once silently lost a router-backup archive's biggest
+# member; the same bytes through a file never have). Every manifest checksum is
+# re-verified here, the stage timestamp must be younger than 26 hours, and the required
+# baseline trees must be present. The final swap holds the stage lock exclusive;
+# cold-backup holds it shared around its copy of this tree.
+set -euo pipefail
+
+host="${ORACLE_BACKUP_HOST:?ORACLE_BACKUP_HOST must be set in /var/lib/homelab/config/oracle-backup.env}"
+key="${CREDENTIALS_DIRECTORY:?}/oracle_backup_ed25519"
+scratch="${ORACLE_PULL_SCRATCH:-/var/cache/oracle-backup}"
+target="${ORACLE_BACKUP_TARGET:-/var/lib/homelab/backups/oracle}"
+lock="${ORACLE_STAGE_LOCK:-/run/oracle-backup-stage.lock}"
+max_age_h="${ORACLE_BACKUP_MAX_AGE_H:-26}"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+[ -f "$key" ] || fail "the pull key is not in $CREDENTIALS_DIRECTORY"
+
+mkdir -p "$scratch"
+archive="$scratch/stage.tar.gz"
+rm -f "$archive"
+
+# File-based, not piped. -n: the stream comes to stdout only.
+ssh -n -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts \
+    -o ConnectTimeout=20 \
+    "homelab-backup@$host" > "$archive"
+
+# Manifest freshness: the VM re-stages nightly at 16:05 UTC.
+ts="$(tar -xOzf "$archive" ./STAGE_MANIFEST | sed -n 's/^stage //p')"
+[ -n "$ts" ] || fail "the archive carries no STAGE_MANIFEST stage line"
+# Python parses the ISO timestamp portably; a malformed line fails closed here.
+age_s="$(python3 - "$ts" <<'PY'
+import datetime, sys
+ts = sys.argv[1].replace("Z", "+00:00")
+now = datetime.datetime.now(datetime.timezone.utc)
+print(int((now - datetime.datetime.fromisoformat(ts)).total_seconds()))
+PY
+)"
+[ "$age_s" -ge 0 ] || fail "the stage timestamp is in the future: $ts"
+[ "$age_s" -lt $(( max_age_h * 3600 )) ] || \
+    fail "the stage is $((age_s / 3600))h old (cap ${max_age_h}h); the VM's staging may have stopped"
+
+dir="$scratch/extract.$$"
+rm -rf "$dir"
+mkdir -m 0700 "$dir"
+tar -xzf "$archive" -C "$dir"
+
+# Every file in the stage must match its manifest checksum (the manifest's two header
+# lines are skipped; the manifest cannot checksum itself).
+(cd "$dir" && grep -vE '^(stage|credential-fingerprint) ' STAGE_MANIFEST | sha256sum -c --quiet) \
+    || fail "manifest checksum verification failed"
+
+# Required baseline trees. The stage layout: dumps/<app>/state.sqlite3, files/<app>/,
+# etc/<app>/... — the design's wireguard/ and *.cred live under files/ and etc/ here.
+for want in files/wireguard dumps/gmail-mirror/state.sqlite3 dumps/contacts-mirror/state.sqlite3; do
+    [ -e "$dir/$want" ] || fail "the stage is missing $want"
+done
+find "$dir/etc" -name '*.cred' | grep -q . || fail "the stage carries no .cred files"
+
+# Server-side tidiness: the archive carried the VM's numeric owners.
+chown -R root:root "$dir"
+find "$dir" -type d -exec chmod 0700 {} +
+find "$dir" -type f -exec chmod 0600 {} +
+
+# The swap, exclusive against cold-backup's shared lock. The download and verify above
+# ran unlocked; only the moment the tree is replaced needs mutual exclusion.
+exec 9>"$lock"
+flock -w 300 9 || fail "cold-backup held the stage lock for 5 minutes; the pull retries tomorrow"
+
+install -d -m 0700 "$target" 2>/dev/null || true
+if [ -d "$target" ]; then
+    mv "$target" "$target.old.$$"
+fi
+mv "$dir" "$target"
+chmod 0700 "$target"
+rm -rf "$target.old.$$"
+
+echo "oracle stage pulled and swapped: $ts (${age_s}h old)"

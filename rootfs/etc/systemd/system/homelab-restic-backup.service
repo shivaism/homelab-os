@@ -4,7 +4,7 @@ Requires=var-srv-data.mount
 # Order after the Drive pull, dump, and router backup when timers overlap (e.g. catch-up
 # after downtime), without Wants= so this unit does not re-run those standalone timers a
 # second time every night.
-After=var-srv-data.mount homelab-data-dirs.service network-online.target homelab-photos-ingest.service homelab-drive-sync.service homelab-vaultwarden-dump.service homelab-router-backup.service homelab-creds-sync.service
+After=var-srv-data.mount homelab-data-dirs.service network-online.target homelab-photos-ingest.service homelab-drive-sync.service homelab-vaultwarden-dump.service homelab-router-backup.service homelab-creds-sync.service homelab-oracle-backup.service
 Wants=network-online.target homelab-data-dirs.service homelab-creds-sync.service
 # The creds-key sync must have run, so a key created by yesterday's setup is in
 # tonight's backup, not the next one's.

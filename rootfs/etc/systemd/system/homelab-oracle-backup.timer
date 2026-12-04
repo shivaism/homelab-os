@@ -1,0 +1,12 @@
+[Unit]
+Description=Pull the Oracle VM's staged backup nightly at 16:35 UTC
+
+[Timer]
+# 16:35 UTC (01:35 KST): after the VM's 16:05 UTC staging run, before the 02:00 KST
+# restic run that carries the pull off-site.
+OnCalendar=*-*-* 16:35:00 UTC
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

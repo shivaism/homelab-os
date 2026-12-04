@@ -151,6 +151,8 @@ export COLD_STATE="$work/state"
 export COLD_PHOTOS="$work/photos"
 export COLD_EXCLUDES="$repo/rootfs/usr/share/homelab/excludes/cold-backup"
 export COLD_TREE_LOCK="$work/tree-sync/.tree.lock"
+export ORACLE_STAGE_LOCK="$work/oracle.lock"
+: > "$ORACLE_STAGE_LOCK"
 export COLD_NOTIFY="$work/bin/notify"
 export RSYNC_LOG="$work/rsync.log"
 export MOUNT_LOG="$work/mount.log"
@@ -279,13 +281,21 @@ grep -q '^/beszel/data.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost t
 grep -q '^/beszel/auxiliary.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel auxiliary.db pattern"
 grep -q '^/secrets/credential.secret$' "$COLD_EXCLUDES" || fail "the excludes file lost the credential.secret exclusion"
 
-# The tree lock is taken for the Documents transfer.
+# The tree lock is taken for the Documents transfer, and the stage lock for the state
+# copy (the oracle pull swaps that tree; see oracle-backup-pull).
 grep -q "flock -w 300 8" "$work/mount.log" || fail "the Documents transfer took no tree lock"
+grep -q "flock -w 300 7" "$work/mount.log" || fail "the state transfer took no stage lock"
 if ( COLD_TREE_LOCK="$work/none/.tree.lock"; run_backup ); then
     :
 else
     cat "$work/out" >&2
     fail "a run without a drive-sync lock directory failed"
+fi
+if ( ORACLE_STAGE_LOCK="$work/none/oracle.lock"; run_backup ); then
+    :
+else
+    cat "$work/out" >&2
+    fail "a run without the oracle stage lock file failed"
 fi
 
 # --- a later run updates the copy in place ---
@@ -300,7 +310,7 @@ fi
 if [ -d "$work/drive/backup-a" ] || [ -d "$work/drive/backup-b" ]; then
     fail "generation directories were created although there is one copy per drive"
 fi
-[ "$(sync_calls)" = 9 ] || fail "expected 9 transfers after three runs, got $(sync_calls)"
+[ "$(sync_calls)" = 12 ] || fail "expected 12 transfers after four runs, got $(sync_calls)"
 
 # --- --photos adds the archive transfer; --verify checks it too ---
 reset_drive

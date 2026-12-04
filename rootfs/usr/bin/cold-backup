@@ -46,6 +46,7 @@ state="${COLD_STATE:-/var/lib/homelab}"
 photos="${COLD_PHOTOS:-/var/srv/data/Photos}"
 excludes="${COLD_EXCLUDES:-/usr/share/homelab/excludes/cold-backup}"
 tree_lock="${COLD_TREE_LOCK:-/var/lib/drive-sync/.tree.lock}"
+oracle_lock="${ORACLE_STAGE_LOCK:-/run/oracle-backup-stage.lock}"
 notify_cmd="${COLD_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 
 dry_run=false
@@ -53,6 +54,7 @@ want_photos=false
 want_verify=false
 failed=0
 tree_locked=0
+oracle_locked=0
 symlink_count=0
 scratch=""
 sources=()
@@ -297,6 +299,28 @@ drop_tree_lock() {
     fi
 }
 
+# The state copy reads the oracle stage the same moment the nightly pull may swap it
+# into place (see oracle-backup-pull): the pull takes this lock exclusive around its
+# swap, so the copy here holds it shared and can never see a half-swapped tree. The
+# lock file is created by tmpfiles at every boot; its absence means the pull side is
+# not installed on this system, so there is nothing to lock against.
+take_oracle_lock() {
+    [ -e "$oracle_lock" ] || return 0
+    exec 7>"$oracle_lock"
+    if ! flock -w 300 7; then
+        exec 7>&-
+        die "the oracle pull held the stage lock for 5 minutes; try again later"
+    fi
+    oracle_locked=1
+}
+
+drop_oracle_lock() {
+    if [ "$oracle_locked" -eq 1 ]; then
+        exec 7>&-
+        oracle_locked=0
+    fi
+}
+
 # run_rsync <src> <name>: one transfer into $mnt/<name>. Returns non-zero only on a real
 # failure. rsync's 23 and 24 are tolerated when the log holds nothing but skipped symlinks and
 # vanished files: both are expected on a live tree, neither loses anything that matters (a
@@ -392,6 +416,18 @@ check_dump_age() {
     else
         warn "no Vaultwarden dump found at $dump"
     fi
+    # The oracle stage is only expected once the pull side is set up (the .cred exists);
+    # after that, a stale stage means the nightly pull has stopped.
+    local oracle="$state/backups/oracle/STAGE_MANIFEST"
+    if [ -e /var/lib/homelab/secrets/oracle_backup_ed25519.cred ]; then
+        if [ -e "$oracle" ]; then
+            if [ -n "$(find "$oracle" -mmin +1560)" ]; then
+                warn "the oracle stage is older than 26 hours — the pull may have stopped"
+            fi
+        else
+            warn "no oracle stage found at $oracle"
+        fi
+    fi
 }
 
 write_recover_and_manifest() {
@@ -414,6 +450,9 @@ write_recover_and_manifest() {
         echo "    is consistent, and that dump is what a restore uses"
         echo "  - state/secrets/credential.secret: the systemd-creds host key stays in the"
         echo "    Vaultwarden vault, so the .cred files here are ciphertext until it is fetched"
+        echo "  - state/backups/oracle/ holds the Oracle VM's backup stage: plaintext WireGuard"
+        echo "    private keys (clients.key, home.key) and .cred ciphertext that stays"
+        echo "    undecryptable without the Vaultwarden credential.secret"
         echo
         echo "How to use this drive:"
         echo "  - Mount it on any macOS, Windows or Linux machine. Nothing here is encrypted"
@@ -503,12 +542,14 @@ main() {
         if ! verify_pair "$docs" Documents; then failed=1; fi
     fi
     drop_tree_lock
+    take_oracle_lock
     if ! run_rsync "$state" state; then
         failed=1
     elif [ "$dry_run" = false ]; then
         echo "verifying state (checksums)"
         if ! verify_pair "$state" state; then failed=1; fi
     fi
+    drop_oracle_lock
     if [ "$want_photos" = true ]; then
         echo "copying the photo archive; this takes a while"
         if ! run_rsync "$photos" Photos; then

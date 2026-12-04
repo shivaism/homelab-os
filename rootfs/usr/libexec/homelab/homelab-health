@@ -216,6 +216,13 @@ check_backups() {
                     continue
                 fi
                 ;;
+            oracle)
+                if [ ! -e "$SECRETS_DIR/oracle_backup_ed25519.cred" ] || \
+                   [ ! -e /var/lib/homelab/config/oracle-backup.env ]; then
+                    note "ℹ️ oracle: setup not done"
+                    continue
+                fi
+                ;;
             vaultwarden-dump)
                 label="vaultwarden"
                 if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/vaultwarden/db.sqlite3" ]; then
