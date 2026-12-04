@@ -702,7 +702,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Beszel, and cloudflared |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
-| Daily (~00:30) | `logrotate.timer` | System log rotation |
+| Daily (~00:30) | `logrotate.timer` | System log rotation (ships with the base image) |
 | Daily 01:00 | `homelab-drive-sync.timer` | One-way Google Drive pull into `Documents/` (ships disabled) |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
 | Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
