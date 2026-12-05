@@ -768,6 +768,58 @@ Real addresses live in the private `network-topology` repository (never commit t
 
 ### Topology
 
+```mermaid
+flowchart TB
+    Clients["Client Devices — Laptops, Chromebook, Phones (client-setup)"]
+
+    subgraph Offsite["Edge & Offsite"]
+        CF["Cloudflare Edge — DNS, Access, Tunnel (shiva.co)"]
+        VM["Oracle VM — Witness (oracle-os: WireGuard, Mirrors, vm-health)"]
+    end
+
+    subgraph Home["Home Network — Zero Inbound WAN Ports (network-topology)"]
+        Router["OpenWrt Router — Floor (VLANs, fw4, Split-Horizon dnsmasq)"]
+        AP["OpenWrt Wi-Fi AP (Bridge + Beszel Agent)"]
+
+        subgraph Server["Homelab Server — Workhorse (homelab-os)"]
+            Caddy["Caddy (:443 LAN/VPN, :8081 Tunnel Origin)"]
+            Services["Vaultwarden · Beszel Hub · photos-review · Samba"]
+            Jobs["Nightly Backups · Sync · gotohp · homelab-health"]
+        end
+
+        Pixel["Pixel XL (Restricted LAN)"]
+    end
+
+    subgraph Storage["Offsite Cloud & Cold Media"]
+        MainG["Main Google Account (Drive, Gmail, Contacts, Photos)"]
+        BackupG["Backup Google Account (Encrypted Restic Drive)"]
+        MirrorG["Mirror Google Account (Account Mirrors & gotohp Photos)"]
+        USB["Cold-Backup USB Drives (exFAT)"]
+    end
+
+    Clients -- "Off-VPN: vault API & Access dashboard" --> CF
+    Clients -- "Off-VPN: wg-clients (:47123/udp)" --> VM
+    Clients -- "LAN: *.shiva.co (:443), SMB (:445), SSH" --> Router
+
+    CF -- "Outbound cloudflared tunnel" --> Caddy
+    VM -- "wg-home (:47124/udp): VPN, VM backup, Beszel" --> Router
+
+    Router -- "Bridge (ap-mgmt)" --> AP
+    Router -- "Allow-listed LAN & VPN" --> Caddy
+
+    Caddy --> Services
+    Services -- "SMB Outbox" --> Pixel
+    Pixel -- "Original-quality upload" --> MainG
+
+    Jobs -- "github-export & drive-sync" --> MainG
+    Jobs -- "Nightly restic (Apps, Docs, state, router & VM)" --> BackupG
+    Jobs -- "Weekly gotohp upload" --> MirrorG
+    Jobs -- "Manual cold-backup" --> USB
+
+    VM -. "restic-copy (ciphertext pull)" .-> BackupG
+    VM -. "One-way Drive, Gmail & Contacts mirrors (Main to Mirror)" .-> MirrorG
+```
+
 - **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
 - **WireGuard VPN** terminates on the Oracle VM and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
