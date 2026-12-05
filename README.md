@@ -445,7 +445,7 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`).
 
 - **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`).
-- **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`).
+- **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`) and `dashboard.shiva.co`'s read-only, log-stripped Beszel dashboard view (gated by Cloudflare Access at the edge).
 
 | Site | Upstream | Notes |
 |---|---|---|
@@ -502,7 +502,7 @@ Rootless container (`vaultwarden`, UID 902, isolated network namespace publishin
 
 ### Beszel
 
-Host metrics and systemd service monitoring for the server, router, and AP alongside `homelab-health`. The hub runs as rootless container `beszel` (UID 903, `127.0.0.1:8090`, served at `dashboard.shiva.co`); the server runs `beszel-agent.service` (native binary as root for SMART metrics, active/failed systemd unit status, and recent `journalctl` logs; SSH bound to `127.0.0.1:45876`). By default, all active and failed systemd units appear in the UI; optionally set `SERVICE_PATTERNS="homelab-*,..."` in `/var/lib/homelab/config/beszel-agent.env` to filter the list.
+Host metrics and systemd service monitoring for the server, router, and AP alongside `homelab-health`. The hub runs as rootless container `beszel` (UID 903, `127.0.0.1:8090`, served at `dashboard.shiva.co`), using split-horizon exposure: LAN/VPN (`:443`) serves full admin access and logs plus agent WebSockets, while `cloudflared` (`:8081`, gated by Cloudflare Access + TOTP MFA) serves a read-only view with `/api/beszel/systemd/*`, `/api/beszel/containers/*`, agent tokens, system mutations, and `/_/` blocked. The server runs `beszel-agent.service` (native binary as root for SMART metrics, active/failed systemd unit status, and recent `journalctl` logs; SSH bound to `127.0.0.1:45876`). By default, all active and failed systemd units appear in the UI; optionally set `SERVICE_PATTERNS="homelab-*,..."` in `/var/lib/homelab/config/beszel-agent.env` to filter the list.
 
 <details>
 <summary>One-time setup: hub, server agent, and OpenWrt router/AP agents</summary>
@@ -543,11 +543,13 @@ Keeping the same encrypted credentials and tunnel:
 <details>
 <summary>One-time setup</summary>
 
-1. From your workstation (`brew install cloudflared`), log in to Cloudflare, create the tunnel, and point `vault.shiva.co` at it:
+1. From your workstation (`brew install cloudflared`), log in to Cloudflare, create the tunnel, and point `vault.shiva.co` (and optionally `dashboard.shiva.co`, gated behind a Cloudflare Access self-hosted application first) at it:
    ```bash
    cloudflared tunnel login
    cloudflared tunnel create homelab
    cloudflared tunnel route dns homelab vault.shiva.co
+   # Optional (pair with a Cloudflare Access policy on dashboard.shiva.co):
+   cloudflared tunnel route dns homelab dashboard.shiva.co
    ```
 2. Stream `~/.cloudflared/<tunnel-id>.json` over SSH directly into `systemd-creds encrypt` and start the units:
    ```bash
@@ -766,7 +768,7 @@ Real addresses live in the private `network-topology` repository (never commit t
 
 ### Topology
 
-- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (currently `vault.shiva.co` client API sync) connect outbound from the homelab server via its Cloudflare Tunnel.
+- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
 - **WireGuard VPN** terminates on the Oracle VM and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
 
@@ -776,10 +778,11 @@ Real addresses live in the private `network-topology` repository (never commit t
 |---|---|---|
 | `*.shiva.co` | Router (`address='/shiva.co/<server-address>'`) | `<server-address>` (no public wildcard in Cloudflare) |
 | `vault.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: direct LAN/VPN locally, API-only tunnel off-VPN |
+| `dashboard.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: full access + local agent WebSockets on LAN/VPN; Access-gated read-only/no-logs view off-VPN |
 | `vpn.shiva.co` | Router `server=` → Cloudflare CNAME → `oracle.shiva.co` | `<oracle-address>` |
 | Other public names | Router `server=` → Cloudflare | Public record |
 
-Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add a `server=/vault.shiva.co/...` line on the router so LAN and VPN clients hit `<server-address>` directly.
+Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add `server=/vault.shiva.co/...` or `server=/dashboard.shiva.co/...` lines on the router so LAN and VPN clients (and local Beszel agents) hit `<server-address>` directly.
 
 ### Runbooks
 

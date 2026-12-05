@@ -4,8 +4,9 @@
 # wildcard, not the individual service names. The names resolve on the home network through the router.
 #
 # Only paths explicitly forwarded from the local cloudflared tunnel via the loopback
-# tunnel origin (http://127.0.0.1:8081) are reachable from the public internet; the web
-# vault and all other sites stay restricted to allow-listed home and VPN networks.
+# tunnel origin (http://127.0.0.1:8081) are reachable from the public internet (Vaultwarden's
+# client API and a read-only, log-stripped Beszel dashboard view); the Vaultwarden web
+# vault, full Beszel admin/logs, and all other sites stay restricted to allow-listed home and VPN networks.
 #
 # The router and access point addresses come from /var/lib/homelab/config/caddy.env, which
 # the image doesn't contain. Without it, the defaults point at loopback, so those two sites
@@ -50,6 +51,34 @@ http://:8081 {
 		import security_headers
 		request_header @cf_ip X-Real-IP {http.request.header.CF-Connecting-IP}
 		reverse_proxy 127.0.0.1:8000
+	}
+	# Locked-down Beszel view for off-VPN access (pair with Cloudflare Access):
+	# allows SPA assets, auth/SSE, and read-only metric collections while blocking
+	# systemd/container logs and inspect, agent tokens, system mutations, and /_/.
+	@beszel_tunnel host dashboard.shiva.co
+	handle @beszel_tunnel {
+		@beszel_denied {
+			not {
+				method GET HEAD
+				not path /_* /api*
+			}
+			not {
+				method GET HEAD
+				path /api/health /api/realtime /api/oauth2-redirect /api/beszel/first-run /api/beszel/info /api/beszel/user-alerts /api/files/_pb_users_auth_/* /api/files/users/* /api/collections/users/auth-methods /api/collections/users/records/* /api/collections/user_settings/records* /api/collections/systems/records* /api/collections/system_stats/records* /api/collections/system_details/records* /api/collections/systemd_services/records* /api/collections/containers/records* /api/collections/container_stats/records* /api/collections/smart_devices/records* /api/collections/alerts/records* /api/collections/alerts_history/records* /api/collections/quiet_hours/records* /api/collections/zfs_pools/records* /api/collections/network_monitors/records* /api/collections/network_monitor_stats/records*
+			}
+			not {
+				method POST
+				path /api/realtime /api/collections/users/auth-with-password /api/collections/users/auth-with-oauth2 /api/collections/users/request-otp /api/collections/users/auth-with-otp /api/collections/users/auth-refresh
+			}
+			not {
+				method POST PATCH
+				path /api/collections/user_settings/records*
+			}
+		}
+		respond @beszel_denied 403
+		import security_headers
+		request_header @cf_ip X-Real-IP {http.request.header.CF-Connecting-IP}
+		reverse_proxy 127.0.0.1:8090
 	}
 	respond 403
 }

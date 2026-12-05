@@ -6,4 +6,7 @@ ingress:
   - hostname: vault.shiva.co
     path: ^/(api|identity|notifications|icons|attachments|sends|events|\.well-known)/|^/alive$
     service: http://127.0.0.1:8081
+  # Beszel: read-only, log-stripped dashboard view (pair with Cloudflare Access); full admin/logs stay on Caddy :443.
+  - hostname: dashboard.shiva.co
+    service: http://127.0.0.1:8081
   - service: http_status:404

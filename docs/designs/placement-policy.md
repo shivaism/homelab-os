@@ -102,7 +102,7 @@ These hold regardless of placement:
 |---|---|---|
 | DNS, DHCP, `fw4`, NTP, edge CrowdSec/banIP | Router | 1 — must run without everything else |
 | Beszel agent on router and AP | Router / AP | 3 — witness's sensors; the satellite carries nothing else |
-| Caddy, Vaultwarden, Beszel hub, photos pipeline, Samba | Server | 4 — data gravity, LAN-speed UI, and alerting stays with `healthchecks.io` / `vm-health` |
+| Caddy, Vaultwarden, Beszel hub, photos pipeline, Samba | Server | 4 — data gravity, LAN-speed UI (plus split-horizon read-only/no-logs `cloudflared` + Access view for Beszel), and alerting stays with `healthchecks.io` / `vm-health` |
 | `drive-sync`, restic, cold backup, router backup | Server | 4 — backup producers sit where the data is |
 | WireGuard entry point | VM | 2 — access coordination must survive the house |
 | Google account mirrors, `repo-copy` | VM | Transit — both endpoints offsite |

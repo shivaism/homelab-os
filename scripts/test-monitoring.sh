@@ -365,6 +365,8 @@ grep -qx 'metrics: 127.0.0.1:20241' "$work/cf-run/config.yml" \
     || fail "cloudflared-prepare missing metrics endpoint"
 grep -qF 'hostname: vault.shiva.co' "$work/cf-run/config.yml" \
     || fail "cloudflared-prepare missing ingress rules"
+grep -qF 'hostname: dashboard.shiva.co' "$work/cf-run/config.yml" \
+    || fail "cloudflared-prepare missing dashboard.shiva.co ingress rule"
 
 cp "$repo/rootfs/usr/share/homelab/health/probes" "$work/health-dir/probes"
 : > "$CURL_LOG"
