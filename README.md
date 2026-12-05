@@ -516,21 +516,12 @@ Host metrics and systemd service monitoring for the server, router, and AP along
    sudo systemctl start beszel-agent.service
    ```
 3. **Router and AP agents (OpenWrt 25.12, `aarch64`):**
-   ```sh
-   cd /tmp
-   tag="$(wget -qO- https://api.github.com/repos/henrygd/beszel/releases/latest | jsonfilter -e '@.tag_name')"
-   base="https://github.com/henrygd/beszel/releases/download/${tag}"
-   wget -qO sums.txt "${base}/beszel_${tag#v}_checksums.txt"
-   wget -qO agent.tar.gz "${base}/beszel-agent_linux_arm64.tar.gz"
-   grep 'beszel-agent_linux_arm64.tar.gz$' sums.txt | sed 's#beszel-agent_linux_arm64.tar.gz$#agent.tar.gz#' | sha256sum -c -
-   tar -xzf agent.tar.gz beszel-agent && mv beszel-agent /usr/bin/beszel-agent
-   ```
-   - Create `0600` `/etc/beszel-agent.env` with `KEY`, `TOKEN`, `HUB_URL="https://dashboard.shiva.co"`, and `FILESYSTEM="ubiblock0_2"` (OpenWrt rootfs device; adjust if your board differs).
-   - Create `0755` `/etc/init.d/beszel-agent` (`USE_PROCD=1`, `START=99`, sourcing `/etc/beszel-agent.env`, running `/usr/bin/beszel-agent` with `LISTEN=127.0.0.1:45876`, `respawn`). Binding to loopback is intentional: the agent connects outbound to `HUB_URL` over WebSocket.
-   - Add `/usr/bin/beszel-agent`, `/etc/beszel-agent.env`, `/etc/init.d/beszel-agent`, and `/etc/crontabs/root` to `/etc/sysupgrade.conf`.
-   - Add `[ -x /usr/bin/beszel-agent ] && /etc/init.d/beszel-agent enable && /etc/init.d/beszel-agent start` to `/etc/rc.local`.
-   - Add weekly update cron to `/etc/crontabs/root`: `0 4 * * 0 /usr/bin/beszel-agent update && /etc/init.d/beszel-agent restart` and restart `cron`.
-   - Enable "system down" alerts for both the router and AP in the Beszel UI and verify `wget -qO- https://dashboard.shiva.co` is not 403 (confirming Caddy allows the device's IP).
+   - Create `0700` `/etc/beszel-agent/` and `0600` `/etc/beszel-agent/beszel-agent.env` with `KEY`, `TOKEN`, `HUB_URL="https://dashboard.shiva.co"`, and `FILESYSTEM`:
+     - Router (`128 MB` NAND): `FILESYSTEM="ubiblock0_2"`, `AGENT_BIN="/usr/bin/beszel-agent"`.
+     - AP (`16 MB` SPI-NOR / `256 MB` RAM): `FILESYSTEM="/overlay"`, `AGENT_BIN="/tmp/beszel-agent"`, `GOMEMLIMIT="40MiB"`, `GOGC="50"`, `OOM_SCORE_ADJ="500"`.
+   - Install `0755` `/etc/init.d/beszel-agent` (`USE_PROCD=1`, `START=99`, `EXTRA_COMMANDS="run"`): sets `DATA_DIR=/etc/beszel-agent` (since OpenWrt symlinks `/var` → `/tmp`, so the 48-byte `fingerprint` must live on flash), sleeps `30 s` on cold boot (`uptime < 60`) for WAN + NTP sync, downloads `beszel-agent_linux_arm64.tar.gz` verified against `beszel_<ver>_checksums.txt` from GitHub `releases/latest` whenever `$AGENT_BIN` is missing (with `procd` `respawn 3600 30 0`), applies `GOMEMLIMIT`/`GOGC`/`/proc/$$/oom_score_adj`, and binds `LISTEN=127.0.0.1:45876` (outbound WebSocket to `HUB_URL`).
+   - Add `/etc/beszel-agent`, `/etc/init.d/beszel-agent`, `/etc/rc.local`, and `/etc/crontabs/root` to `/etc/sysupgrade.conf` — **omit** `/usr/bin/beszel-agent` so nightly `router-backup` archives stay ~20 KB.
+   - Re-enable `/etc/init.d/beszel-agent` from `/etc/rc.local` (binaries refresh naturally across `owut` sysupgrades or AP reboots — no update cron needed), and leave Beszel UI alert rules unconfigured (`router-backup`, `homelab-health`, and `vm-health` handle alerts; the AP may be powered off intentionally).
 
 </details>
 
