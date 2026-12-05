@@ -1,6 +1,6 @@
 # Service Placement Policy
 
-A standing policy for choosing which platform hosts each service — the OpenWrt router, the `homelab-os` server, and the Oracle VM — so placement is decided once from principles instead of re-litigated per service. Future design docs should cite it and answer it explicitly, the way they already answer the backup doctrine. The Oracle VM's backup and Beszel-migration designs (written 2026-11 while the VM moved to the public [`oracle-os`](https://github.com/shivaism/oracle-os) image; the design docs retired with the private `oracle-vps` repository after the migration) are the cases that made the pattern worth writing down.
+A standing policy for choosing which platform hosts each service — the OpenWrt router, the `homelab-os` server, and the Oracle VM — so placement is decided once from principles instead of re-litigated per service. Future design docs should cite it and answer it explicitly, the way they already answer the backup doctrine. The Oracle VM's backup and Beszel-agent designs (written 2026-11/2026-12 while the VM moved to the public [`oracle-os`](https://github.com/shivaism/oracle-os) image; the design docs retired with the private `oracle-vps` repository after the migration) are the cases that made the pattern worth writing down.
 
 ## Contents
 
@@ -23,7 +23,7 @@ The estate has converged on a shape worth naming: a **floor** that is true befor
 
 > Content can be briefly unavailable without a disaster; coordination cannot.
 
-Monitoring, remote access, sync, mirrors, and keys are coordination. If coordination dies *during* an outage, the outage becomes a disaster — so coordination lives offsite and content stays on-site. The standing test for any proposed service is the Thursday `04:00` upgrade window: *while the server reboots, what still works?* DNS and DHCP, the WireGuard entry point, the Google account mirrors, and (once the offsite design lands) the Beszel dashboard. Every service that grows that list belongs offsite; everything else is a candidate for the server.
+Monitoring, remote access, sync, mirrors, and keys are coordination. If coordination dies *during* an outage, the outage becomes a disaster — so coordination lives offsite and content stays on-site. The standing test for any proposed service is the Thursday `04:00` upgrade window: *while the server reboots, what still works?* DNS and DHCP, the WireGuard entry point, the Google account mirrors, and external `healthchecks.io` + `vm-health` alerting. Every service that grows that list belongs offsite; everything else is a candidate for the server.
 
 ## Roles
 
@@ -31,7 +31,7 @@ Monitoring, remote access, sync, mirrors, and keys are coordination. If coordina
 |---|---|---|---|
 | **Floor** | Router | Must hold before and without everything else | `dnsmasq` (split-horizon DNS, DoH upstream), DHCP, `fw4`, chrony NTP, CrowdSec and banIP at the edge, the `wg-home` peer |
 | **Workhorse** | Server | Holds the data, serves the household at LAN speed | Caddy, Vaultwarden, the photos pipeline, Samba, `drive-sync`, every backup producer, `homelab-health` |
-| **Witness** | VM | Independent of the house; sees the truth when the house cannot | WireGuard entry point, Google account mirrors, `repo-copy`, `vm-health`, and per the offsite design: the Beszel hub, `cloudflared` for `dashboard.shiva.co`, and the OpenWrt agent feed |
+| **Witness** | VM | Independent of the house; sees the truth when the house cannot | WireGuard entry point, Google account mirrors, `repo-copy`, `vm-health`, and `beszel-agent` (SSH-mode sensor polled over `wg-home`) |
 
 The AP is a satellite: it bridges into the router, runs a Beszel agent, and carries nothing else — permanently.
 
@@ -102,11 +102,11 @@ These hold regardless of placement:
 |---|---|---|
 | DNS, DHCP, `fw4`, NTP, edge CrowdSec/banIP | Router | 1 — must run without everything else |
 | Beszel agent on router and AP | Router / AP | 3 — witness's sensors; the satellite carries nothing else |
-| Caddy, Vaultwarden, photos pipeline, Samba | Server | 4 — data gravity and LAN-speed audiences |
+| Caddy, Vaultwarden, Beszel hub, photos pipeline, Samba | Server | 4 — data gravity, LAN-speed UI, and alerting stays with `healthchecks.io` / `vm-health` |
 | `drive-sync`, restic, cold backup, router backup | Server | 4 — backup producers sit where the data is |
 | WireGuard entry point | VM | 2 — access coordination must survive the house |
 | Google account mirrors, `repo-copy` | VM | Transit — both endpoints offsite |
-| Beszel hub, `cloudflared` for `dashboard.shiva.co` | VM (planned) | 2 and 3 — the hub must survive the server's worst day |
+| `beszel-agent` on VM | VM | Sensor on a witness host (SSH mode polled over `wg-home`; zero secrets or LAN reachability) |
 | `vm-health` | VM | 3 — the VM's own witness |
 
 ### Candidates (2026–2027)
