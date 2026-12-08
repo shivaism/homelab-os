@@ -9,4 +9,8 @@ ingress:
   # Beszel: read-only, log-stripped dashboard view (pair with Cloudflare Access); full admin/logs stay on Caddy :443.
   - hostname: dashboard.shiva.co
     service: http://127.0.0.1:8081
+  # Karakeep: API-key client sync and assets only; web UI and password login stay LAN/VPN-only on Caddy :443.
+  - hostname: keep.shiva.co
+    path: ^/(api|assets)(/|$)
+    service: http://127.0.0.1:8081
   - service: http_status:404

@@ -1,0 +1,30 @@
+#!/bin/bash
+# Allows signups only while Karakeep has no accounts. Writes DISABLE_SIGNUPS for the
+# container to read before each start; once the first account exists, the next restart
+# locks signups automatically.
+set -u
+
+out="${1:?usage: karakeep-signups <output-file>}"
+data_mount="${KARAKEEP_DATA_MOUNT:-/var/srv/data}"
+db="${KARAKEEP_DB:-$data_mount/Apps/karakeep/data/db.db}"
+# Refuse to start if the data disk is not mounted; otherwise [ -s "$db" ] would
+# evaluate false and fail open with DISABLE_SIGNUPS=false.
+mountpoint -q "$data_mount" || exit 1
+users=0
+if [ -s "$db" ]; then
+    # Check both "user" (Better Auth / Auth.js Drizzle default) and "users"; fail closed
+    # to 1 if neither table exists yet in a non-empty DB or if sqlite3 errors.
+    # Query table name first so sqlite3 doesn't fail preparing a missing branch.
+    tbl="$(sqlite3 -readonly "$db" "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('user', 'users') ORDER BY name LIMIT 1;" 2>/dev/null)" || tbl=""
+    if [ -n "$tbl" ]; then
+        users="$(sqlite3 -readonly "$db" "SELECT count(*) FROM \"$tbl\";" 2>/dev/null)" || users=1
+    else
+        users=1
+    fi
+fi
+if [ "$users" = 0 ]; then
+    disabled=false
+else
+    disabled=true
+fi
+printf 'DISABLE_SIGNUPS=%s\n' "$disabled" > "$out"

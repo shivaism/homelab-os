@@ -5,8 +5,9 @@
 #
 # Only paths explicitly forwarded from the local cloudflared tunnel via the loopback
 # tunnel origin (http://127.0.0.1:8081) are reachable from the public internet (Vaultwarden's
-# client API and a read-only, log-stripped Beszel dashboard view); the Vaultwarden web
-# vault, full Beszel admin/logs, and all other sites stay restricted to allow-listed home and VPN networks.
+# client API, Karakeep's API-key client endpoints, and a read-only, log-stripped Beszel
+# dashboard view); the Vaultwarden web vault, Karakeep web UI/login, full Beszel
+# admin/logs, and all other sites stay restricted to allow-listed home and VPN networks.
 #
 # The router and access point addresses come from /var/lib/homelab/config/caddy.env, which
 # the image doesn't contain. Without it, the defaults point at loopback, so those two sites
@@ -51,6 +52,22 @@ http://:8081 {
 		import security_headers
 		request_header @cf_ip X-Real-IP {http.request.header.CF-Connecting-IP}
 		reverse_proxy 127.0.0.1:8000
+	}
+	# Karakeep off-VPN sync: API-key endpoints and assets only; block session/OAuth login,
+	# password-to-key exchange, signups, key management, and strip cookies so only Bearer keys authenticate.
+	@karakeep_api {
+		host keep.shiva.co
+		path /api/* /assets /assets/*
+	}
+	handle @karakeep_api {
+		@karakeep_denied {
+			path /api/auth/* /api/oauth/* /api/trpc/*apiKeys.exchange* /api/trpc/*users.create* /api/trpc/*apiKeys.create* /api/trpc/*apiKeys.revoke* /api/trpc/*admin*
+		}
+		respond @karakeep_denied 403
+		import security_headers
+		request_header -Cookie
+		request_header @cf_ip X-Real-IP {http.request.header.CF-Connecting-IP}
+		reverse_proxy 127.0.0.1:3000
 	}
 	# Locked-down Beszel view for off-VPN access (pair with Cloudflare Access):
 	# allows SPA assets, auth/SSE, and read-only metric collections while blocking
@@ -100,6 +117,7 @@ import /etc/caddy/allowed.caddyfile
 	@wifi host wifi.shiva.co
 	@photos host photos.shiva.co
 	@beszel host dashboard.shiva.co
+	@karakeep host keep.shiva.co
 
 	handle @vault {
 		handle @home {
@@ -148,6 +166,15 @@ import /etc/caddy/allowed.caddyfile
 	handle @beszel {
 		handle @home {
 			reverse_proxy 127.0.0.1:8090
+		}
+		respond 403
+	}
+
+	handle @karakeep {
+		handle @home {
+			reverse_proxy 127.0.0.1:3000 {
+				header_up X-Real-IP {remote_host}
+			}
 		}
 		respond 403
 	}

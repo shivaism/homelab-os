@@ -1,0 +1,17 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Karakeep bookmark manager pod
+ConditionPathExists=/run/homelab-creds/karakeep/karakeep.env
+ConditionPathIsMountPoint=/var/srv/data
+
+[Pod]
+# Publish only Karakeep's web/API port on host loopback; Chrome (:9222) and
+# Meilisearch (:7700) stay internal to the pod's shared loopback namespace.
+PublishPort=127.0.0.1:3000:3000
+
+[Service]
+Restart=always
+RestartSec=30s
+
+[Install]
+WantedBy=default.target

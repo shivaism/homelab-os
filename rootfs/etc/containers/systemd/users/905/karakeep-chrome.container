@@ -1,0 +1,19 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Karakeep headless Chromium crawler
+ConditionPathExists=/run/homelab-creds/karakeep/karakeep.env
+ConditionPathIsMountPoint=/var/srv/data
+
+[Container]
+Image=ghcr.io/karakeep-app/karakeep-chrome:release
+AutoUpdate=registry
+Pod=karakeep.pod
+RunInit=true
+# karakeep-chrome's entrypoint manages --no-sandbox and port 9222 forwarding internally.
+Exec=--disable-gpu --disable-dev-shm-usage --hide-scrollbars --disable-blink-features=AutomationControlled --window-size=1440,900
+PidsLimit=512
+
+[Service]
+Restart=always
+RestartSec=30s
+MemoryMax=1G

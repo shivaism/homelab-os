@@ -22,3 +22,8 @@
 # its only database exclusion.
 /beszel/data.db*
 /beszel/auxiliary.db*
+
+# Live Karakeep SQLite database (use karakeep/dumps/db.db; karakeep/data/assets/ stays included)
+# and rebuildable Meilisearch index (mutates live and rebuilds from db.db).
+/karakeep/data/db.db*
+/karakeep/meili

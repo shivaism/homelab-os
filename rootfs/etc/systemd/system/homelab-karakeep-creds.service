@@ -1,0 +1,20 @@
+[Unit]
+Description=Decrypt Karakeep secrets for the rootless karakeep user
+After=local-fs.target systemd-sysusers.service homelab-creds-sync.service
+Before=user@905.service
+ConditionPathExists=/var/lib/homelab/secrets/karakeep.env.cred
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+LoadCredentialEncrypted=karakeep.env:/var/lib/homelab/secrets/karakeep.env.cred
+ExecStart=/usr/libexec/homelab/karakeep-prepare
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -38,6 +38,21 @@
                 {
                     "type": "insecureAcceptAnything"
                 }
+            ],
+            "ghcr.io/karakeep-app/karakeep": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
+            ],
+            "ghcr.io/karakeep-app/karakeep-chrome": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
+            ],
+            "docker.io/getmeili/meilisearch": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
             ]
         }
     }

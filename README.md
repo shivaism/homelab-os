@@ -9,7 +9,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 - [Storage](#storage) — [Data Disk](#data-disk) · [Host State](#host-state) · [Network Shares](#network-shares)
 - [Backups](#backups) — [Google Accounts](#google-accounts) · [GitHub Export](#github-export) · [Drive Sync](#drive-sync) · [Nightly Backups](#nightly-backups) · [Offsite Mirror](#offsite-mirror) · [Cold Backup](#cold-backup) · [Recovery](#recovery)
 - [Photos](#photos) — [Review and Ingest](#review-and-ingest) · [Google Photos Upload](#google-photos-upload)
-- [Services](#services) — [Caddy](#caddy) · [Vaultwarden](#vaultwarden) · [Beszel](#beszel) · [Cloudflare Tunnel](#cloudflare-tunnel)
+- [Services](#services) — [Caddy](#caddy) · [Vaultwarden](#vaultwarden) · [Karakeep](#karakeep) · [Beszel](#beszel) · [Cloudflare Tunnel](#cloudflare-tunnel)
 - [SSH Access](#ssh-access) — [Admin Keys](#admin-keys) · [Router Key](#router-key) · [Automation Account](#automation-account)
 - [Monitoring](#monitoring) — [Alerts](#alerts) · [Drive Health](#drive-health) · [Scheduled Tasks](#scheduled-tasks)
 - [Maintenance](#maintenance) — [Upgrades](#upgrades) · [Image Builds](#image-builds)
@@ -19,7 +19,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 
 ## Overview
 
-`homelab-os` defines the entire operating system for my home server in git: base packages, systemd services and timers, rootless Podman quadlets, SSH and `sudo` policy, and the scripts that run daily operations. On a single box, it hosts core services (Vaultwarden, Beszel, Caddy, and Cloudflare Tunnel), manages the permanent photo archive and Google Photos upload pipeline, serves LAN shares over Samba, monitors host and router health, and runs nightly backups across Google Drive, GitHub, OpenWrt devices, and offline USB media.
+`homelab-os` defines the entire operating system for my home server in git: base packages, systemd services and timers, rootless Podman quadlets, SSH and `sudo` policy, and the scripts that run daily operations. On a single box, it hosts core services (Vaultwarden, Karakeep, Beszel, Caddy, and Cloudflare Tunnel), manages the permanent photo archive and Google Photos upload pipeline, serves LAN shares over Samba, monitors host and router health, and runs nightly backups across Google Drive, GitHub, OpenWrt devices, and offline USB media.
 
 Building the host as an immutable `bootc` container image eliminates configuration drift and makes rebuilds predictable:
 
@@ -45,7 +45,7 @@ On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin
 | `rootfs/usr/lib/sysctl.d/` | Lowers `net.ipv4.ip_unprivileged_port_start` to 80 so rootless services can bind low ports |
 | `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorised_keys/` | `sshd` policy and per-user public keys |
 | `rootfs/etc/sudoers.d/` | Passwordless admin sudo (`shiva`) and read-only automation rules (`agent`) |
-| `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`) |
+| `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`, `karakeep`) |
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
 | `rootfs/etc/samba/smb.conf` | SMB3 shares (`Photos`, `Scratch`, `Outbox`) |
@@ -105,11 +105,12 @@ Enabled units gate cleanly until their credentials or config exist, while `smb.s
 6. [Alerts](#alerts) — set ntfy topic, healthchecks.io URL, and Gmail app password
 7. [Caddy](#caddy) — encrypt Cloudflare token, set allow-list + `caddy.env`, verify router DNS
 8. [Vaultwarden](#vaultwarden) — create account at `vault.shiva.co`, lock signups, and back up `credential.secret` as an attachment
-9. [Photos](#photos) — run `photos-index` and set up FolderSync profiles
-10. [GitHub Export](#github-export) — encrypt fine-grained token and enable `github-export.timer`
-11. [Google Photos Upload](#google-photos-upload) — encrypt `gotohp.config`
-12. [Beszel](#beszel) — create hub admin, configure server + router and AP agents
-13. *(Optional)* **Router NTP:** ensure `confdir /etc/chrony.d` is present in `/etc/chrony.conf`, add `server <router-address> iburst prefer` to `/etc/chrony.d/homelab-router.conf`, and run `sudo systemctl restart chronyd`.
+9. [Karakeep](#karakeep) — route tunnel DNS, encrypt `karakeep.env.cred` (plus optional Gemini key), create account at `keep.shiva.co`, lock signups, and mint device API keys
+10. [Photos](#photos) — run `photos-index` and set up FolderSync profiles
+11. [GitHub Export](#github-export) — encrypt fine-grained token and enable `github-export.timer`
+12. [Google Photos Upload](#google-photos-upload) — encrypt `gotohp.config`
+13. [Beszel](#beszel) — create hub admin, configure server + router and AP agents
+14. *(Optional)* **Router NTP:** ensure `confdir /etc/chrony.d` is present in `/etc/chrony.conf`, add `server <router-address> iburst prefer` to `/etc/chrony.d/homelab-router.conf`, and run `sudo systemctl restart chronyd`.
 
 ---
 
@@ -191,9 +192,9 @@ Data protection and photo backups span three separate Google accounts:
 Nightly jobs run in sequence so external changes are staged locally before backups snapshot them:
 
 ```text
-00:15 github-export ──► 00:30 photos-ingest ──► 01:00 drive-sync ──► 01:30 vaultwarden-dump
-                                                                          │
-   02:00 restic-backup ◄── 01:45 router-backup ◄── 01:35 oracle pull ◄────┘
+00:15 github-export ──► 00:30 photos-ingest ──► 01:00 drive-sync ──► 01:30 vaultwarden-dump ──► 01:32 karakeep-dump
+                                                                                                         │
+   02:00 restic-backup ◄── 01:45 router-backup ◄── 01:35 oracle pull ◄───────────────────────────────────┘
 ```
 
 ### GitHub Export
@@ -245,11 +246,12 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 
 ### Nightly Backups
 
-These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-router-backup.timer`, `homelab-oracle-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic and the oracle pull gate on their encrypted credentials and, for the oracle pull, `/var/lib/homelab/config/oracle-backup.env`).
+These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-karakeep-dump.timer`, `homelab-router-backup.timer`, `homelab-oracle-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic and the oracle pull gate on their encrypted credentials and, for the oracle pull, `/var/lib/homelab/config/oracle-backup.env`).
 
 - **Vaultwarden dump (`homelab-vaultwarden-dump.timer`, 01:30):** Runs `sqlite3 .backup` as `vaultwarden` into `Apps/vaultwarden/dumps/db.sqlite3`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
+- **Karakeep dump (`homelab-karakeep-dump.timer`, 01:32):** Runs `sqlite3 .backup` as `karakeep` into `Apps/karakeep/dumps/db.db`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
 - **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to the router and AP (root's SSH aliases `router` and `wifi`), collects `sysupgrade -b` archives plus release, board, and package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Unreachable devices are skipped; devices without a firewall package (the AP, which bridges into the router) are skipped by design ("does not apply" in the journal). Custom files must be listed in `/etc/sysupgrade.conf`; restore on a reflashed device with `sysupgrade -r`.
-- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` in favour of the dump; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
+- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` and `karakeep/data/db.db*` in favour of their dumps, plus the rebuildable `karakeep/meili/` index while keeping `karakeep/data/assets/`; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
 - **Oracle pull (`homelab-oracle-backup.timer`, 01:35 KST / 16:35 UTC):** Streams the VM's staged backup over `wg-home` (`vm-backup-stream` on the VM, staged nightly at 16:05 UTC), verifies every manifest checksum plus the stage's freshness (<26 h) and its required baseline trees, then swaps it into `/var/lib/homelab/backups/oracle/` under the exclusive stage lock (cold-backup holds it shared). Runs before restic, so the night's pull rides the same night's off-site snapshot. One-time setup: the pull key as `oracle_backup_ed25519.cred` and `oracle-backup.env` with `ORACLE_BACKUP_HOST=<vm-tunnel-address>`.
 
 <details>
@@ -293,7 +295,7 @@ Manual, unencrypted USB copy (`sudo cold-backup`) onto exFAT drives labelled `CO
 
 - **32 GB flash stick:** `sudo cold-backup` (`Apps/`, `Documents/`, `state/` — i.e., `/var/lib/homelab/`).
 - **2 TB SSD:** `sudo cold-backup --photos` (adds `Photos/`; add `--verify` to checksum-verify the archive, ~1h).
-- **Excludes (`/usr/share/homelab/excludes/cold-backup`):** live Vaultwarden and Beszel DBs, plus `state/secrets/credential.secret` (so `.cred` files stay ciphertext until fetched from Vaultwarden).
+- **Excludes (`/usr/share/homelab/excludes/cold-backup`):** live Vaultwarden, Karakeep, and Beszel DBs, Karakeep's rebuildable Meilisearch index (`karakeep/meili/`), plus `state/secrets/credential.secret` (so `.cred` files stay ciphertext until fetched from Vaultwarden).
 - **Safeguards:** Refuses any volume containing unexpected top-level files, checksum-verifies the small set automatically, writes `RECOVER.txt` and `manifest.txt`, and flushes and unmounts on success (leaving the drive mounted and alerting on failure). Rotate the two drives on a roughly monthly calendar reminder.
 
 <details>
@@ -339,6 +341,15 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
        /var/srv/data/Apps/vaultwarden/db.sqlite3
      sudo restorecon -RF /var/srv/data/Apps/vaultwarden
      sudo systemctl --user -M vaultwarden@ start vaultwarden.service
+     ```
+   - For Karakeep, stop the pod, restore `dumps/db.db` with UID `905` ownership and SELinux context, clear any stale Meilisearch index, restart, and click *Admin → Background Jobs → Reindex All Bookmarks* in the web UI:
+     ```bash
+     sudo systemctl --user -M karakeep@ stop karakeep-pod.service
+     sudo install -o 905 -g 905 -m 0644 /var/srv/data/Apps/karakeep/dumps/db.db \
+       /var/srv/data/Apps/karakeep/data/db.db
+     sudo rm -rf /var/srv/data/Apps/karakeep/meili/*
+     sudo restorecon -RF /var/srv/data/Apps/karakeep
+     sudo systemctl --user -M karakeep@ start karakeep-pod.service
      ```
    - After restoring `Documents/` on a fresh NVMe, verify `Documents/` before enabling `homelab-drive-sync.timer` (it pulls one-way from Drive and deletes local files absent on Drive).
 4. **Restore `Photos/` and recreate host-only state outside `/var/lib/homelab/`:**
@@ -446,11 +457,12 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`).
 
 - **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`).
-- **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`) and `dashboard.shiva.co`'s read-only, log-stripped Beszel dashboard view (gated by Cloudflare Access at the edge).
+- **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`), `keep.shiva.co` API-key client endpoints (`/api/*`, `/assets*`, with `/api/auth/*`, `/api/oauth/*`, password-exchange, signup, key management, and `Cookie` headers blocked), and `dashboard.shiva.co`'s read-only, log-stripped Beszel dashboard view (gated by Cloudflare Access at the edge).
 
 | Site | Upstream | Notes |
 |---|---|---|
 | `vault.shiva.co` | `127.0.0.1:8000` | Vaultwarden |
+| `keep.shiva.co` | `127.0.0.1:3000` | Karakeep |
 | `photos.shiva.co` | `127.0.0.1:8765` | `photos-review` |
 | `wifi.shiva.co` | `http://AP_ADDRESS` | Access point admin |
 | `router.shiva.co` | `https://ROUTER_ADDRESS` | Router admin |
@@ -498,6 +510,39 @@ Rootless container (`vaultwarden`, UID 902, isolated network namespace publishin
 
 1. Restart Vaultwarden (`sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`), open `https://vault.shiva.co`, create your account (`<your-email>`), and enable 2FA immediately.
 2. Restart again to lock signups and verify: `sudo cat /run/user/902/vaultwarden-signups.env` → `SIGNUPS_ALLOWED=false`.
+
+</details>
+
+### Karakeep
+
+Rootless Podman pod (`karakeep`, UID 905, `karakeep.pod` publishing `127.0.0.1:3000:3000`) bundling `karakeep`, headless `karakeep-chrome`, and pinned `meilisearch` (no `AutoUpdate=registry` on Meilisearch so index format bumps stay explicit). State lives in `/var/srv/data/Apps/karakeep` (`data/db.db`, `data/assets/`, `meili/`, and nightly `dumps/db.db`). `karakeep-signups` fails closed if `/var/srv/data` is unmounted and automatically sets `DISABLE_SIGNUPS=true` once the first user exists. Mobile apps and browser extensions sync off-VPN using pre-minted **API keys only** (`Authorization: Bearer <token>`) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the web UI, cookie sessions, password logins, signups, and key management stay restricted to LAN or WireGuard.
+
+Optional Google Gemini AI tagging is pre-wired (`OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `INFERENCE_TEXT_MODEL=gemini-2.5-flash-lite`, `INFERENCE_IMAGE_MODEL=gemini-2.5-flash-lite`) and remains inactive until `OPENAI_API_KEY` is included in `karakeep.env.cred` (override models or `OPENAI_BASE_URL` in `karakeep.env.cred` or `/var/lib/homelab/config/karakeep.env`).
+
+<details>
+<summary>One-time setup</summary>
+
+1. From your workstation, point `keep.shiva.co` at the tunnel:
+   ```bash
+   cloudflared tunnel route dns homelab keep.shiva.co
+   ```
+2. On the server, generate `NEXTAUTH_SECRET` and `MEILI_MASTER_KEY` (`openssl rand -base64 36`), optionally add `OPENAI_API_KEY` for Gemini tagging, encrypt into `karakeep.env.cred`, and start the pod:
+   ```bash
+   {
+     printf 'NEXTAUTH_SECRET=%s\n' "$(openssl rand -base64 36)"
+     printf 'MEILI_MASTER_KEY=%s\n' "$(openssl rand -base64 36)"
+     # Optional: enable Gemini AI tagging
+     # read -rs GEMINI_KEY && printf 'OPENAI_API_KEY=%s\n' "$GEMINI_KEY" && unset GEMINI_KEY
+   } | sudo systemd-creds encrypt --with-key=host --name=karakeep.env - /var/lib/homelab/secrets/karakeep.env.cred
+   sudo systemctl start homelab-karakeep-creds.service
+   sudo systemctl --user -M karakeep@ start karakeep-pod.service
+   ```
+3. On LAN/VPN, open `https://keep.shiva.co`, create your admin account, restart `karakeep.service` once to lock signups, and verify:
+   ```bash
+   sudo systemctl --user -M karakeep@ restart karakeep.service
+   sudo cat /run/user/905/karakeep-signups.env   # expect DISABLE_SIGNUPS=true
+   ```
+4. At `https://keep.shiva.co/settings/api-keys`, mint a separate API key for each mobile app and browser extension (save them in Vaultwarden), and sign in on clients using server URL `https://keep.shiva.co` and **Use an API key instead**.
 
 </details>
 
@@ -658,7 +703,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 | Booted image changed, upgrade applied, weekly digest (`Weekly Report (dd-mmm)`) | `default` | `homelab-boot-report`, `homelab-upgrade-verify`, `homelab-digest` |
 | Photo upload finished; `gotohp` updated / update failed; cold backup finished (ntfy only) | `low` | `gotohp-upload`, `gotohp-update`, `cold-backup` |
 
-Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-succeeded <name>`) and HTTP probes to `/usr/share/homelab/health/probes` (includes `caddy-health`, `vaultwarden`, `beszel-hub`, and `internet`).
+Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-succeeded <name>`) and HTTP probes to `/usr/share/homelab/health/probes` (includes `caddy-health`, `vaultwarden`, `karakeep`, `beszel-hub`, and `internet`).
 
 <details>
 <summary>One-time setup: ntfy, healthchecks.io, and email alerts</summary>
@@ -693,12 +738,13 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Time | Unit | Notes |
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
-| Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Beszel, and cloudflared |
+| Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Karakeep, Beszel, and cloudflared |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
 | Daily (~00:30) | `logrotate.timer` | System log rotation (ships with the base image) |
 | Daily 01:00 | `homelab-drive-sync.timer` | One-way Google Drive pull into `Documents/` (ships disabled) |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
+| Daily 01:32 | `homelab-karakeep-dump.timer` | Consistent Karakeep SQLite dump before restic |
 | Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
 | Daily 01:35 | `homelab-oracle-backup.timer` | Pulls the VM's staged backup over `wg-home` before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
@@ -745,7 +791,7 @@ Published tags on `ghcr.io/shivaism/homelab-os`:
 - **Caddy & lint (`build-caddy.yml`, `lint.yml`):** `Caddyfile` is validated in `lint.yml`; `build-caddy.yml` rebuilds `caddy-cloudflare` monthly or on `containers/caddy/**` changes.
 - **Gates & notifications:** `scripts/smoke-test.sh` gates every publish, and `scripts/package-diff.sh` prints package diffs in the job summary. Optional `NTFY_TOPIC` repo secret sends publish notifications.
 - **Scheduled workflow note:** GitHub Actions auto-disables scheduled workflows after 60 days without commits; re-enable from the Actions tab or push a commit.
-- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, and `cloudflare/cloudflared`.
+- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, `cloudflare/cloudflared`, `karakeep-app/karakeep`, `karakeep-app/karakeep-chrome`, and `getmeili/meilisearch`.
   ```bash
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
@@ -784,7 +830,7 @@ flowchart TB
 
         subgraph Server["Homelab Server — Workhorse (homelab-os)"]
             Caddy["Caddy (:443 LAN/VPN, :8081 Tunnel Origin)"]
-            Services["Vaultwarden · Beszel Hub · photos-review · Samba"]
+            Services["Vaultwarden · Karakeep · Beszel Hub · photos-review · Samba"]
             Jobs["Nightly Backups · Sync · gotohp · homelab-health"]
         end
 
@@ -798,7 +844,7 @@ flowchart TB
         USB["Cold-Backup USB Drives (exFAT)"]
     end
 
-    Clients -- "Off-VPN: vault API & Access dashboard" --> CF
+    Clients -- "Off-VPN: vault & keep APIs, Access dashboard" --> CF
     Clients -- "Off-VPN: wg-clients (:47123/udp)" --> VM
     Clients -- "LAN: *.shiva.co (:443), SMB (:445), SSH" --> Router
 
@@ -821,7 +867,7 @@ flowchart TB
     VM -. "One-way Drive, Gmail & Contacts mirrors (Main to Mirror)" .-> MirrorG
 ```
 
-- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
+- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync, `keep.shiva.co` API-key client sync, and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
 - **WireGuard VPN** terminates on the Oracle VM and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
 
@@ -831,11 +877,12 @@ flowchart TB
 |---|---|---|
 | `*.shiva.co` | Router (`address='/shiva.co/<server-address>'`) | `<server-address>` (no public wildcard in Cloudflare) |
 | `vault.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: direct LAN/VPN locally, API-only tunnel off-VPN |
+| `keep.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: direct LAN/VPN locally, API-key-only tunnel off-VPN |
 | `dashboard.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: full access + local agent WebSockets on LAN/VPN; Access-gated read-only/no-logs view off-VPN |
 | `vpn.shiva.co` | Router `server=` → Cloudflare CNAME → `oracle.shiva.co` | `<oracle-address>` |
 | Other public names | Router `server=` → Cloudflare | Public record |
 
-Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add `server=/vault.shiva.co/...` or `server=/dashboard.shiva.co/...` lines on the router so LAN and VPN clients (and local Beszel agents) hit `<server-address>` directly.
+Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add `server=/vault.shiva.co/...`, `server=/keep.shiva.co/...`, or `server=/dashboard.shiva.co/...` lines on the router so LAN and VPN clients (and local Beszel agents) hit `<server-address>` directly.
 
 ### Runbooks
 

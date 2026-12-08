@@ -279,6 +279,8 @@ grep -q " low " "$work/notify.log" || fail "no success notification was sent"
 grep -q '^/vaultwarden/db.sqlite3\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the Vaultwarden pattern"
 grep -q '^/beszel/data.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel pattern"
 grep -q '^/beszel/auxiliary.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the beszel auxiliary.db pattern"
+grep -q '^/karakeep/data/db\.db\*$' "$COLD_EXCLUDES" || fail "the excludes file lost the Karakeep db pattern"
+grep -q '^/karakeep/meili$' "$COLD_EXCLUDES" || fail "the excludes file lost the Karakeep meili pattern"
 grep -q '^/secrets/credential.secret$' "$COLD_EXCLUDES" || fail "the excludes file lost the credential.secret exclusion"
 
 # The tree lock is taken for the Documents transfer, and the stage lock for the state
@@ -486,6 +488,27 @@ else
     fail "a run without a dump failed"
 fi
 grep -q "no Vaultwarden dump found" "$work/out" || fail "a missing dump was not flagged"
+
+mkdir -p "$work/apps/karakeep/data" "$work/apps/karakeep/dumps"
+echo live >"$work/apps/karakeep/data/db.db"
+touch -t 202001010000 "$work/apps/karakeep/dumps/db.db"
+if run_backup; then
+    :
+else
+    cat "$work/out" >&2
+    fail "a run with a stale Karakeep dump failed"
+fi
+grep -q "Karakeep dump is older than 2 days" "$work/out" || fail "a stale Karakeep dump was not flagged"
+
+rm "$work/apps/karakeep/dumps/db.db"
+if run_backup; then
+    :
+else
+    cat "$work/out" >&2
+    fail "a run without a Karakeep dump failed"
+fi
+grep -q "no Karakeep dump found" "$work/out" || fail "a missing Karakeep dump was not flagged"
+rm -rf "$work/apps/karakeep"
 
 # --- unmounted /var/srv/data refuses before mounting or running rsync ---
 reset_drive

@@ -5,3 +5,8 @@
 # torn: a snapshot taken between writes may pair a database state with a WAL that
 # doesn't match it.
 vaultwarden/db.sqlite3*
+
+# Live Karakeep SQLite database (backed up via karakeep/dumps/db.db; karakeep/data/assets/ stays included)
+# and rebuildable Meilisearch index.
+/var/srv/data/Apps/karakeep/data/db.db*
+/var/srv/data/Apps/karakeep/meili

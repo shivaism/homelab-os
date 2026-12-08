@@ -1,0 +1,26 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Karakeep Meilisearch index
+ConditionPathExists=/run/homelab-creds/karakeep/meili.env
+ConditionPathIsMountPoint=/var/srv/data
+
+[Container]
+# Pinned intentionally without AutoUpdate=registry: Meilisearch refuses to open an index
+# across minor versions without an explicit migration or reindex (see the README, "Karakeep").
+Image=docker.io/getmeili/meilisearch:v1.55.0
+Pod=karakeep.pod
+NoNewPrivileges=true
+PidsLimit=256
+HealthCmd=curl -fsS http://127.0.0.1:7700/health
+HealthInterval=30s
+HealthStartPeriod=30s
+Notify=healthy
+Environment=MEILI_HTTP_ADDR=127.0.0.1:7700
+Environment=MEILI_NO_ANALYTICS=true
+EnvironmentFile=/run/homelab-creds/karakeep/meili.env
+Volume=/var/srv/data/Apps/karakeep/meili:/meili_data:Z
+
+[Service]
+Restart=always
+RestartSec=30s
+MemoryMax=768M

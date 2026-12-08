@@ -227,11 +227,56 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" NOTIFY_RC=1 \
 [ "$(cat "$work/boot-state/booted-digest")" = "sha256:aaaaaaaaaaaaaaaaaaaaaaaa" ] \
     || fail "homelab-boot-report overwrote booted-digest despite notify failure"
 
-# --- Test 5: vaultwarden-signups fails closed when data disk is unmounted ---
+# --- Test 5: vaultwarden-signups & karakeep-signups/prepare ---
 if PATH="$work/bin:$PATH" STUB_MOUNTED=0 "$libexec/vaultwarden-signups" "$work/vw.env"; then
     fail "vaultwarden-signups should exit non-zero when /var/srv/data is not mounted"
 fi
 [ ! -e "$work/vw.env" ] || fail "vaultwarden-signups wrote env file despite unmounted disk"
+
+if PATH="$work/bin:$PATH" STUB_MOUNTED=0 KARAKEEP_DATA_MOUNT="$work/data" "$libexec/karakeep-signups" "$work/kk.env"; then
+    fail "karakeep-signups should exit non-zero when /var/srv/data is not mounted"
+fi
+[ ! -e "$work/kk.env" ] || fail "karakeep-signups wrote env file despite unmounted disk"
+
+PATH="$work/bin:$PATH" KARAKEEP_DATA_MOUNT="$work/data" KARAKEEP_DB="$work/missing-karakeep.db" \
+    "$libexec/karakeep-signups" "$work/kk.env"
+grep -qx 'DISABLE_SIGNUPS=false' "$work/kk.env" || fail "karakeep-signups should allow signups when db.db is absent"
+
+if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$work/kk-empty.db" 'CREATE TABLE "user" (id TEXT PRIMARY KEY);'
+    PATH="$work/bin:$PATH" KARAKEEP_DATA_MOUNT="$work/data" KARAKEEP_DB="$work/kk-empty.db" \
+        "$libexec/karakeep-signups" "$work/kk.env"
+    grep -qx 'DISABLE_SIGNUPS=false' "$work/kk.env" || fail "karakeep-signups should allow signups with 0 users"
+
+    sqlite3 "$work/kk-one.db" 'CREATE TABLE "user" (id TEXT PRIMARY KEY); INSERT INTO "user" (id) VALUES ("u1");'
+    PATH="$work/bin:$PATH" KARAKEEP_DATA_MOUNT="$work/data" KARAKEEP_DB="$work/kk-one.db" \
+        "$libexec/karakeep-signups" "$work/kk.env"
+    grep -qx 'DISABLE_SIGNUPS=true' "$work/kk.env" || fail "karakeep-signups should lock signups once a user exists"
+fi
+
+mkdir -p "$work/kk-creds" "$work/kk-run"
+printf 'NEXTAUTH_SECRET=test-nextauth-secret\nMEILI_MASTER_KEY=test-meili-master-key\nOPENAI_API_KEY=test-gemini-key\n' \
+    > "$work/kk-creds/karakeep.env"
+KARAKEEP_RUN_DIR="$work/kk-run" CREDENTIALS_DIRECTORY="$work/kk-creds" \
+    "$libexec/karakeep-prepare"
+grep -qx 'MEILI_MASTER_KEY=test-meili-master-key' "$work/kk-run/meili.env" \
+    || fail "karakeep-prepare did not write MEILI_MASTER_KEY to meili.env"
+if grep -qE 'NEXTAUTH_SECRET|OPENAI_API_KEY' "$work/kk-run/meili.env"; then
+    fail "karakeep-prepare leaked Karakeep/AI secrets into meili.env"
+fi
+cmp -s "$work/kk-creds/karakeep.env" "$work/kk-run/karakeep.env" \
+    || fail "karakeep-prepare did not copy karakeep.env"
+
+printf 'MEILI_MASTER_KEY=test-meili-master-key\n' > "$work/kk-creds/karakeep.env"
+if KARAKEEP_RUN_DIR="$work/kk-run" CREDENTIALS_DIRECTORY="$work/kk-creds" \
+    "$libexec/karakeep-prepare" 2>/dev/null; then
+    fail "karakeep-prepare accepted missing NEXTAUTH_SECRET"
+fi
+printf 'NEXTAUTH_SECRET=test-nextauth-secret\nMEILI_MASTER_KEY=short\n' > "$work/kk-creds/karakeep.env"
+if KARAKEEP_RUN_DIR="$work/kk-run" CREDENTIALS_DIRECTORY="$work/kk-creds" \
+    "$libexec/karakeep-prepare" 2>/dev/null; then
+    fail "karakeep-prepare accepted short MEILI_MASTER_KEY"
+fi
 
 # --- Test 6: agent-status & agent-journal reject options and bad unit names ---
 if "$libexec/agent-status" --host=evil.example 2>/dev/null; then
@@ -331,9 +376,11 @@ grep -qF 'ℹ️ github export: timer not enabled' "$work/health-state/status.tx
     || fail "github export note missing or wrong label"
 grep -qF 'ℹ️ vaultwarden: setup not done' "$work/health-state/status.txt" \
     || fail "vaultwarden backup was not skipped cleanly"
+grep -qF 'ℹ️ karakeep: setup not done' "$work/health-state/status.txt" \
+    || fail "karakeep backup was not skipped cleanly"
 grep -qF 'ℹ️ routers: setup not done' "$work/health-state/status.txt" \
     || fail "routers was not skipped cleanly"
-awk '/restic:/{r=NR} /drive sync:/{ds=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} END{exit !(r && ds && rt && g && v && r < ds && ds < rt && rt < g && g < v)}' \
+awk '/restic:/{r=NR} /drive sync:/{ds=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} /karakeep:/{k=NR} END{exit !(r && ds && rt && g && v && k && r < ds && ds < rt && rt < g && g < v && v < k)}' \
     "$work/health-state/status.txt" || fail "Backups order wrong: $(cat "$work/health-state/status.txt")"
 grep -q 'by-label/data: passed' "$work/health-state/status.txt" || fail "by-label drive did not resolve to /dev/sdb"
 
@@ -367,6 +414,8 @@ grep -qF 'hostname: vault.shiva.co' "$work/cf-run/config.yml" \
     || fail "cloudflared-prepare missing ingress rules"
 grep -qF 'hostname: dashboard.shiva.co' "$work/cf-run/config.yml" \
     || fail "cloudflared-prepare missing dashboard.shiva.co ingress rule"
+grep -qF 'hostname: keep.shiva.co' "$work/cf-run/config.yml" \
+    || fail "cloudflared-prepare missing keep.shiva.co ingress rule"
 
 cp "$repo/rootfs/usr/share/homelab/health/probes" "$work/health-dir/probes"
 : > "$CURL_LOG"
@@ -380,8 +429,9 @@ if grep -qE 'dns-query|--resolve' "$CURL_LOG"; then
     fail "homelab-health used DoH/--resolve without cloudflared.json.cred: $(cat "$CURL_LOG")"
 fi
 grep -q 'https://vault.shiva.co/alive' "$CURL_LOG" || fail "missing vaultwarden HTTPS probe"
+grep -q 'https://keep.shiva.co/api/health' "$CURL_LOG" || fail "missing karakeep HTTPS probe"
 grep -q 'https://dashboard.shiva.co/' "$CURL_LOG" || fail "missing beszel-hub HTTPS probe"
-awk '/failed units:/{fu=NR} /  ✅ internet$/{in_r=NR} /  ✅ vaultwarden$/{vw=NR} /  ✅ caddy-health$/{ch=NR} /  ✅ beszel-hub$/{bh=NR} /certificate \*\.example\.com: expires 2099-12-31/{ct=NR} END{exit !(fu && in_r && vw && ch && bh && ct && fu < in_r && in_r < vw && vw < ch && ch < bh && bh < ct)}' \
+awk '/failed units:/{fu=NR} /  ✅ internet$/{in_r=NR} /  ✅ vaultwarden$/{vw=NR} /  ✅ karakeep$/{kk=NR} /  ✅ caddy-health$/{ch=NR} /  ✅ beszel-hub$/{bh=NR} /certificate \*\.example\.com: expires 2099-12-31/{ct=NR} END{exit !(fu && in_r && vw && kk && ch && bh && ct && fu < in_r && in_r < vw && vw < kk && kk < ch && ch < bh && bh < ct)}' \
     "$work/health-state/status.txt" || fail "Services order wrong: $(cat "$work/health-state/status.txt")"
 
 touch "$work/secrets/cloudflared.json.cred"
@@ -397,6 +447,10 @@ grep -qF 'https://1.1.1.1/dns-query?name=vault.shiva.co&type=A' "$CURL_LOG" \
     || fail "homelab-health did not resolve vault.shiva.co via DoH: $(cat "$CURL_LOG")"
 grep -qF -- '--resolve vault.shiva.co:443:203.0.113.10 https://vault.shiva.co/alive' "$CURL_LOG" \
     || fail "homelab-health did not probe Cloudflare edge IP via --resolve: $(cat "$CURL_LOG")"
+grep -qF 'https://1.1.1.1/dns-query?name=keep.shiva.co&type=A' "$CURL_LOG" \
+    || fail "homelab-health did not resolve keep.shiva.co via DoH: $(cat "$CURL_LOG")"
+grep -qF -- '--resolve keep.shiva.co:443:203.0.113.10 https://keep.shiva.co/api/health' "$CURL_LOG" \
+    || fail "homelab-health did not probe Karakeep Cloudflare edge IP via --resolve: $(cat "$CURL_LOG")"
 grep -qF '  ✅ vaultwarden' "$work/health-state/status.txt" \
     || fail "expected vaultwarden pass in status.txt: $(cat "$work/health-state/status.txt")"
 

@@ -95,9 +95,9 @@ check_units() {
         count=$((count + 1))
         raise "unit-$unit" urgent "systemd unit failed: $unit"
     done <<< "$out"
-    # Also inspect the rootless container user managers (caddy, vaultwarden, beszel, cloudflared).
+    # Also inspect the rootless container user managers (caddy, vaultwarden, beszel, cloudflared, karakeep).
     local entry uid uname uout
-    for entry in 901:caddy 902:vaultwarden 903:beszel 904:cloudflared; do
+    for entry in 901:caddy 902:vaultwarden 903:beszel 904:cloudflared 905:karakeep; do
         uid="${entry%%:*}"
         uname="${entry#*:}"
         [ -S "$USER_RUN_DIR/$uid/bus" ] || continue
@@ -227,6 +227,13 @@ check_backups() {
                 label="vaultwarden"
                 if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/vaultwarden/db.sqlite3" ]; then
                     note "ℹ️ vaultwarden: setup not done"
+                    continue
+                fi
+                ;;
+            karakeep-dump)
+                label="karakeep"
+                if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/karakeep/data/db.db" ]; then
+                    note "ℹ️ karakeep: setup not done"
                     continue
                 fi
                 ;;

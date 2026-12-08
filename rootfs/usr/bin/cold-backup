@@ -416,6 +416,16 @@ check_dump_age() {
     else
         warn "no Vaultwarden dump found at $dump"
     fi
+    local kdump="$apps/karakeep/dumps/db.db"
+    if [ -e "$apps/karakeep/data/db.db" ]; then
+        if [ -e "$kdump" ]; then
+            if [ -n "$(find "$kdump" -mmin +2880)" ]; then
+                warn "the Karakeep dump is older than 2 days — the dump job may have stopped"
+            fi
+        else
+            warn "no Karakeep dump found at $kdump"
+        fi
+    fi
     # The oracle stage is only expected once the pull side is set up (the .cred exists);
     # after that, a stale stage means the nightly pull has stopped.
     local oracle="$state/backups/oracle/STAGE_MANIFEST"
@@ -448,6 +458,10 @@ write_recover_and_manifest() {
         echo "Excluded on purpose:"
         echo "  - the live Vaultwarden database: only the nightly dump in Apps/vaultwarden/dumps/"
         echo "    is consistent, and that dump is what a restore uses"
+        echo "  - the live Karakeep database (karakeep/data/db.db*) and Meilisearch index"
+        echo "    (karakeep/meili/): only the nightly dump in Apps/karakeep/dumps/db.db and"
+        echo "    Apps/karakeep/data/assets/ are copied; restore dumps/db.db to data/db.db and"
+        echo "    reindex Meilisearch"
         echo "  - state/secrets/credential.secret: the systemd-creds host key stays in the"
         echo "    Vaultwarden vault, so the .cred files here are ciphertext until it is fetched"
         echo "  - state/backups/oracle/ holds the Oracle VM's backup stage: plaintext WireGuard"

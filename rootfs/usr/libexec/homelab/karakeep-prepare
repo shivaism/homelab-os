@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Prepare /run/homelab-creds/karakeep/{karakeep.env,meili.env} from the encrypted
+# karakeep.env credential before user@905.service starts.
+set -euo pipefail
+umask 077
+
+RUN_DIR="${KARAKEEP_RUN_DIR:-/run/homelab-creds/karakeep}"
+CRED_SRC="${CREDENTIALS_DIRECTORY:-/run/credentials/homelab-karakeep-creds.service}/karakeep.env"
+
+[ -s "$CRED_SRC" ] || {
+    echo "missing decrypted karakeep credentials at $CRED_SRC" >&2
+    exit 1
+}
+
+nextauth_secret="$(awk -F= '/^[[:space:]]*NEXTAUTH_SECRET=/ { sub(/^[^=]*=/, ""); print; exit }' "$CRED_SRC")"
+meili_key="$(awk -F= '/^[[:space:]]*MEILI_MASTER_KEY=/ { sub(/^[^=]*=/, ""); print; exit }' "$CRED_SRC")"
+[ -n "$nextauth_secret" ] || {
+    echo "NEXTAUTH_SECRET is missing or empty in $CRED_SRC" >&2
+    exit 1
+}
+[ "${#meili_key}" -ge 16 ] || {
+    echo "MEILI_MASTER_KEY must be at least 16 characters in $CRED_SRC" >&2
+    exit 1
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+    # Keep parent /run/homelab-creds 0755 so sibling service users (caddy, karakeep) can traverse it under umask 077.
+    install -d -m 0755 -o root -g root "$(dirname "$RUN_DIR")"
+    install -d -m 0700 -o karakeep -g karakeep "$RUN_DIR"
+else
+    mkdir -p "$RUN_DIR"
+    chmod 0700 "$RUN_DIR"
+fi
+
+tmp_app="$RUN_DIR/karakeep.env.tmp"
+tmp_meili="$RUN_DIR/meili.env.tmp"
+install -m 0400 "$CRED_SRC" "$tmp_app"
+printf 'MEILI_MASTER_KEY=%s\n' "$meili_key" > "$tmp_meili"
+chmod 0400 "$tmp_meili"
+if [ "$(id -u)" -eq 0 ]; then
+    chown karakeep:karakeep "$tmp_app" "$tmp_meili"
+fi
+mv -f "$tmp_meili" "$RUN_DIR/meili.env"
+mv -f "$tmp_app" "$RUN_DIR/karakeep.env"

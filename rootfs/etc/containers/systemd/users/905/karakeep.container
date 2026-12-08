@@ -1,0 +1,37 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Karakeep bookmark manager
+After=karakeep-meilisearch.service karakeep-chrome.service
+ConditionPathExists=/run/homelab-creds/karakeep/karakeep.env
+ConditionPathIsMountPoint=/var/srv/data
+
+[Container]
+Image=ghcr.io/karakeep-app/karakeep:release
+AutoUpdate=registry
+Pod=karakeep.pod
+NoNewPrivileges=true
+PidsLimit=512
+HealthCmd=["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+HealthInterval=30s
+HealthStartPeriod=60s
+Notify=healthy
+Environment=DATA_DIR=/data
+Environment=NEXTAUTH_URL=https://keep.shiva.co
+Environment=MEILI_ADDR=http://127.0.0.1:7700
+Environment=BROWSER_WEB_URL=http://127.0.0.1:9222
+Environment=CRAWLER_NUM_WORKERS=1
+# Optional Gemini AI tagging defaults (inactive until OPENAI_API_KEY is set in karakeep.env.cred;
+# override models or base URL in karakeep.env.cred or /var/lib/homelab/config/karakeep.env).
+Environment=OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+Environment=INFERENCE_TEXT_MODEL=gemini-2.5-flash-lite
+Environment=INFERENCE_IMAGE_MODEL=gemini-2.5-flash-lite
+EnvironmentFile=%t/karakeep-signups.env
+EnvironmentFile=/run/homelab-creds/karakeep/karakeep.env
+EnvironmentFile=-/var/lib/homelab/config/karakeep.env
+Volume=/var/srv/data/Apps/karakeep/data:/data:Z
+
+[Service]
+ExecStartPre=/usr/libexec/homelab/karakeep-signups %t/karakeep-signups.env
+Restart=always
+RestartSec=30s
+MemoryMax=1G
