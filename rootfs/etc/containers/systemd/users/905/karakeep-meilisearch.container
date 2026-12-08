@@ -21,6 +21,7 @@ EnvironmentFile=/run/homelab-creds/karakeep/meili.env
 Volume=/var/srv/data/Apps/karakeep/meili:/meili_data:Z
 
 [Service]
+TimeoutStartSec=180s
 Restart=always
 RestartSec=30s
 MemoryMax=768M

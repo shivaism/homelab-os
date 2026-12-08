@@ -279,6 +279,8 @@ check_karakeep() {
     test -s /etc/containers/systemd/users/905/karakeep.pod
     test -s /etc/containers/systemd/users/905/karakeep-chrome.container
     test -s /etc/containers/systemd/users/905/karakeep-meilisearch.container
+    test -s /usr/share/homelab/karakeep/defaults.env
+    ! grep -q '^EnvironmentFile=-' /etc/containers/systemd/users/905/*.container
     check_quadlet_for 905 karakeep.container
 }
 check "karakeep units" check_karakeep

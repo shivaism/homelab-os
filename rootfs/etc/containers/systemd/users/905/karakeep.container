@@ -11,27 +11,27 @@ AutoUpdate=registry
 Pod=karakeep.pod
 NoNewPrivileges=true
 PidsLimit=512
-HealthCmd=["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-HealthInterval=30s
-HealthStartPeriod=60s
+# s6-overlay sets HOSTNAME=systemd-karakeep from the pod UTS name, so Next.js binds that address rather than 127.0.0.1.
+HealthCmd=curl -fsS http://systemd-karakeep:3000/api/health
+HealthInterval=10s
+HealthStartPeriod=30s
 Notify=healthy
 Environment=DATA_DIR=/data
 Environment=NEXTAUTH_URL=https://keep.shiva.co
 Environment=MEILI_ADDR=http://127.0.0.1:7700
 Environment=BROWSER_WEB_URL=http://127.0.0.1:9222
 Environment=CRAWLER_NUM_WORKERS=1
+Environment=BROWSER_CONNECT_ONDEMAND=true
 # Optional Gemini AI tagging defaults (inactive until OPENAI_API_KEY is set in karakeep.env.cred;
-# override models or base URL in karakeep.env.cred or /var/lib/homelab/config/karakeep.env).
-Environment=OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
-Environment=INFERENCE_TEXT_MODEL=gemini-2.5-flash-lite
-Environment=INFERENCE_IMAGE_MODEL=gemini-2.5-flash-lite
+# override models or OPENAI_BASE_URL directly in karakeep.env.cred).
+EnvironmentFile=/usr/share/homelab/karakeep/defaults.env
 EnvironmentFile=%t/karakeep-signups.env
 EnvironmentFile=/run/homelab-creds/karakeep/karakeep.env
-EnvironmentFile=-/var/lib/homelab/config/karakeep.env
 Volume=/var/srv/data/Apps/karakeep/data:/data:Z
 
 [Service]
 ExecStartPre=/usr/libexec/homelab/karakeep-signups %t/karakeep-signups.env
+TimeoutStartSec=180s
 Restart=always
 RestartSec=30s
 MemoryMax=1G

@@ -10,10 +10,11 @@ AutoUpdate=registry
 Pod=karakeep.pod
 RunInit=true
 # karakeep-chrome's entrypoint manages --no-sandbox and port 9222 forwarding internally.
-Exec=--disable-gpu --disable-dev-shm-usage --hide-scrollbars --disable-blink-features=AutomationControlled --window-size=1440,900
+Exec=--disable-gpu --disable-dev-shm-usage --hide-scrollbars --disable-blink-features=AutomationControlled --disable-features=OptimizationGuideModelDownloading,OptimizationHintsFetching,Translate,MediaRouter --window-size=1440,900
 PidsLimit=512
 
 [Service]
+TimeoutStartSec=180s
 Restart=always
 RestartSec=30s
-MemoryMax=1G
+MemoryMax=1536M

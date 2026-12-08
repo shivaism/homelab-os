@@ -517,7 +517,7 @@ Rootless container (`vaultwarden`, UID 902, isolated network namespace publishin
 
 Rootless Podman pod (`karakeep`, UID 905, `karakeep.pod` publishing `127.0.0.1:3000:3000`) bundling `karakeep`, headless `karakeep-chrome`, and pinned `meilisearch` (no `AutoUpdate=registry` on Meilisearch so index format bumps stay explicit). State lives in `/var/srv/data/Apps/karakeep` (`data/db.db`, `data/assets/`, `meili/`, and nightly `dumps/db.db`). `karakeep-signups` fails closed if `/var/srv/data` is unmounted and automatically sets `DISABLE_SIGNUPS=true` once the first user exists. Mobile apps and browser extensions sync off-VPN using pre-minted **API keys only** (`Authorization: Bearer <token>`) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the web UI, cookie sessions, password logins, signups, and key management stay restricted to LAN or WireGuard.
 
-Optional Google Gemini AI tagging is pre-wired (`OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `INFERENCE_TEXT_MODEL=gemini-2.5-flash-lite`, `INFERENCE_IMAGE_MODEL=gemini-2.5-flash-lite`) and remains inactive until `OPENAI_API_KEY` is included in `karakeep.env.cred` (override models or `OPENAI_BASE_URL` in `karakeep.env.cred` or `/var/lib/homelab/config/karakeep.env`).
+Optional Google Gemini AI tagging is pre-wired (`OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `INFERENCE_TEXT_MODEL=gemini-2.5-flash-lite`, `INFERENCE_IMAGE_MODEL=gemini-2.5-flash-lite`) and remains inactive until `OPENAI_API_KEY` is included in `karakeep.env.cred` (override models or `OPENAI_BASE_URL` in `karakeep.env.cred`).
 
 <details>
 <summary>One-time setup</summary>
@@ -528,12 +528,15 @@ Optional Google Gemini AI tagging is pre-wired (`OPENAI_BASE_URL=https://generat
    ```
 2. On the server, generate `NEXTAUTH_SECRET` and `MEILI_MASTER_KEY` (`openssl rand -base64 36`), optionally add `OPENAI_API_KEY` for Gemini tagging, encrypt into `karakeep.env.cred`, and start the pod:
    ```bash
-   {
-     printf 'NEXTAUTH_SECRET=%s\n' "$(openssl rand -base64 36)"
-     printf 'MEILI_MASTER_KEY=%s\n' "$(openssl rand -base64 36)"
-     # Optional: enable Gemini AI tagging
-     # read -rs GEMINI_KEY && printf 'OPENAI_API_KEY=%s\n' "$GEMINI_KEY" && unset GEMINI_KEY
-   } | sudo systemd-creds encrypt --with-key=host --name=karakeep.env - /var/lib/homelab/secrets/karakeep.env.cred
+   bash -c '
+     printf "Paste Gemini API key (optional, hidden) and press Enter: " >&2
+     IFS= read -rs GEMINI_KEY && echo >&2
+     {
+       printf "NEXTAUTH_SECRET=%s\n" "$(openssl rand -base64 36)"
+       printf "MEILI_MASTER_KEY=%s\n" "$(openssl rand -base64 36)"
+       [ -n "$GEMINI_KEY" ] && printf "OPENAI_API_KEY=%s\n" "$GEMINI_KEY"
+     } | sudo systemd-creds encrypt --with-key=host --name=karakeep.env - /var/lib/homelab/secrets/karakeep.env.cred
+   '
    sudo systemctl start homelab-karakeep-creds.service
    sudo systemctl --user -M karakeep@ start karakeep-pod.service
    ```
