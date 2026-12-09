@@ -1,0 +1,10 @@
+[Unit]
+Description=Organise Karakeep bookmarks nightly
+
+[Timer]
+# Daily 00:40, ahead of Sunday 00:45 karakeep-prune, 01:32 karakeep-dump, and 02:00 restic-backup.
+OnCalendar=*-*-* 00:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

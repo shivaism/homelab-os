@@ -1,0 +1,767 @@
+#!/usr/bin/env python3
+"""Organise Karakeep bookmarks via built-in rules and Gemini classification.
+
+1. Seeds Karakeep's Rule Engine (addedToList -> addTag) for each manual nested
+   list under parent "Bookmarks" that has a matching tag name.
+2. Backfills missing tags on items already in those nested lists.
+3. Removes parent "Bookmarks" membership from items already in a child list.
+4. Moves settled items saved with zero manual lists into "Read Later" (no tag).
+5. Classifies settled, crawled items in parent "Bookmarks" using Gemini (strict
+   1-of-N enum), attaches the matching tag, adds them to the corresponding
+   nested list, and removes them from parent "Bookmarks". Items in "Read Later"
+   or untagged nested lists are left alone.
+
+Usage: karakeep-organise [--dry-run]
+"""
+
+import html
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+VALID_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+TAG_STRIP_RE = re.compile(r"<[^>]+>")
+WS_RE = re.compile(r"\s+")
+
+RULE_PREFIX = "hl_lt_"
+ACTION_PREFIX = "hl_lta_"
+
+
+@dataclass(frozen=True)
+class Category:
+    list_id: str
+    name: str
+    tag_id: str
+
+
+def parse_nonneg_int(name: str, raw: str) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"karakeep-organise: invalid {name}: {raw}") from exc
+    if val < 0:
+        raise SystemExit(f"karakeep-organise: invalid {name}: {raw}")
+    return val
+
+
+def read_token(path: Path) -> str:
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise SystemExit(
+            f"karakeep-organise: missing token file at {path}: {exc}"
+        ) from exc
+    if not token:
+        raise SystemExit(f"karakeep-organise: empty token in {path}")
+    if any(ch in token for ch in ('"', "\\", "\n", "\r")):
+        raise SystemExit("karakeep-organise: invalid characters in token")
+    return token
+
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        values[key] = val
+    return values
+
+
+def validate_id(kind: str, val: str) -> str:
+    if not VALID_ID_RE.match(val):
+        raise SystemExit(f"karakeep-organise: unexpected {kind} id: {val}")
+    return val
+
+
+def api_request(
+    method: str,
+    url: str,
+    token: str | None = None,
+    headers: dict[str, str] | None = None,
+    payload: dict | None = None,
+    timeout: int = 30,
+    ok_statuses: tuple[int, ...] = (200, 204),
+) -> tuple[int, str]:
+    req_headers: dict[str, str] = {}
+    if token is not None:
+        req_headers["Authorization"] = f"Bearer {token}"
+    if headers:
+        req_headers.update(headers)
+    data: bytes | None = None
+    if payload is not None:
+        req_headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    parsed_host = urllib.parse.urlsplit(url).hostname
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if parsed_host in ("127.0.0.1", "localhost", "::1")
+        else urllib.request.build_opener()
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = resp.status
+            body = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        if exc.code in ok_statuses:
+            return exc.code, ""
+        err_body = exc.read().decode("utf-8", errors="replace").strip()
+        detail = f": {err_body[:200]}" if err_body else ""
+        raise RuntimeError(f"{method} {url} failed with HTTP {exc.code}{detail}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"{method} {url} failed: {exc}") from exc
+    if status not in ok_statuses:
+        raise RuntimeError(f"{method} {url} returned unexpected HTTP {status}")
+    return status, body
+
+
+def fetch_user_id(api_url: str, token: str) -> str:
+    _, body = api_request("GET", f"{api_url}/users/me", token=token, timeout=15)
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(
+            f"karakeep-organise: invalid /users/me JSON response: {exc}"
+        ) from exc
+    uid = data.get("id")
+    if not isinstance(uid, str):
+        raise SystemExit("karakeep-organise: missing user id in /users/me response")
+    return validate_id("user", uid)
+
+
+def open_db_ro(db_path: Path) -> sqlite3.Connection:
+    uri = db_path.resolve().as_uri() + "?mode=ro"
+    return sqlite3.connect(uri, uri=True, timeout=10)
+
+
+def load_manual_list_id(
+    conn: sqlite3.Connection, user_id: str, list_name: str
+) -> str | None:
+    rows = conn.execute(
+        "SELECT id FROM bookmarkLists WHERE userId = ? AND name = ? AND type = 'manual'",
+        (user_id, list_name),
+    ).fetchall()
+    if not rows:
+        return None
+    if len(rows) > 1:
+        raise SystemExit(
+            f"karakeep-organise: multiple manual lists named '{list_name}'; refusing"
+        )
+    return validate_id("list", rows[0][0])
+
+
+def load_categories(
+    conn: sqlite3.Connection, user_id: str, parent_name: str
+) -> tuple[str | None, list[Category]]:
+    parent_rows = conn.execute(
+        """
+        SELECT id FROM bookmarkLists
+        WHERE userId = ? AND name = ? AND parentId IS NULL AND type = 'manual'
+        """,
+        (user_id, parent_name),
+    ).fetchall()
+    if not parent_rows:
+        return None, []
+    if len(parent_rows) > 1:
+        raise SystemExit(
+            f"karakeep-organise: multiple manual root lists named '{parent_name}'; refusing"
+        )
+    parent_id = validate_id("list", parent_rows[0][0])
+
+    rows = conn.execute(
+        """
+        SELECT bl.id, bl.name, bt.id
+        FROM bookmarkLists bl
+        JOIN bookmarkTags bt ON bt.userId = bl.userId AND bt.name = bl.name
+        WHERE bl.userId = ? AND bl.parentId = ? AND bl.type = 'manual'
+        ORDER BY bl.name ASC
+        """,
+        (user_id, parent_id),
+    ).fetchall()
+    seen_names: set[str] = set()
+    categories: list[Category] = []
+    for list_id, name, tag_id in rows:
+        if name in seen_names:
+            raise SystemExit(
+                f"karakeep-organise: duplicate nested list or tag named '{name}'; refusing"
+            )
+        seen_names.add(name)
+        categories.append(
+            Category(
+                list_id=validate_id("list", list_id),
+                name=name,
+                tag_id=validate_id("tag", tag_id),
+            )
+        )
+    return parent_id, categories
+
+
+def rule_matches_category(
+    event_json: str, actions_json: list[str], cat: Category
+) -> bool:
+    try:
+        ev = json.loads(event_json)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(ev, dict) or ev.get("type") != "addedToList":
+        return False
+    list_ids = ev.get("listIds")
+    if not isinstance(list_ids, list) or cat.list_id not in list_ids:
+        return False
+    for act_raw in actions_json:
+        try:
+            act = json.loads(act_raw)
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(act, dict)
+            and act.get("type") == "addTag"
+            and act.get("tagId") == cat.tag_id
+        ):
+            return True
+    return False
+
+
+def find_missing_rules(
+    conn: sqlite3.Connection, user_id: str, categories: list[Category]
+) -> list[Category]:
+    rules = conn.execute(
+        "SELECT id, event FROM ruleEngineRules WHERE userId = ? AND enabled != 0",
+        (user_id,),
+    ).fetchall()
+    actions_by_rule: dict[str, list[str]] = {}
+    for rule_id, act_json in conn.execute(
+        "SELECT ruleId, action FROM ruleEngineActions WHERE userId = ?",
+        (user_id,),
+    ).fetchall():
+        actions_by_rule.setdefault(rule_id, []).append(act_json)
+
+    missing: list[Category] = []
+    for cat in categories:
+        covered = any(
+            rule_matches_category(ev_json, actions_by_rule.get(rule_id, []), cat)
+            for rule_id, ev_json in rules
+        )
+        if not covered:
+            missing.append(cat)
+    return missing
+
+
+def seed_rules(db_path: Path, user_id: str, missing: list[Category]) -> int:
+    if not missing:
+        return 0
+    with sqlite3.connect(db_path, timeout=10) as rw_conn:
+        rw_conn.execute("PRAGMA foreign_keys = ON;")
+        for cat in missing:
+            rule_id = f"{RULE_PREFIX}{cat.list_id}"
+            action_id = f"{ACTION_PREFIX}{cat.list_id}"
+            rw_conn.execute(
+                "DELETE FROM ruleEngineRules WHERE id = ? AND userId = ?",
+                (rule_id, user_id),
+            )
+            rw_conn.execute(
+                """
+                INSERT INTO ruleEngineRules
+                  (id, enabled, name, description, event, condition, userId, tagId)
+                VALUES (?, 1, ?, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    rule_id,
+                    f"Tag {cat.name}",
+                    "Managed by karakeep-organise",
+                    json.dumps({"type": "addedToList", "listIds": [cat.list_id]}),
+                    json.dumps({"type": "alwaysTrue"}),
+                    user_id,
+                ),
+            )
+            rw_conn.execute(
+                """
+                INSERT INTO ruleEngineActions
+                  (id, userId, ruleId, action, listId, tagId)
+                VALUES (?, ?, ?, ?, NULL, ?)
+                """,
+                (
+                    action_id,
+                    user_id,
+                    rule_id,
+                    json.dumps({"type": "addTag", "tagId": cat.tag_id}),
+                    cat.tag_id,
+                ),
+            )
+    return len(missing)
+
+
+def fetch_nested_backfill(
+    conn: sqlite3.Connection, user_id: str, parent_id: str
+) -> list[tuple[str, str, str]]:
+    rows = conn.execute(
+        """
+        SELECT bil.bookmarkId, bl.name, bt.id
+        FROM bookmarksInLists bil
+        JOIN bookmarkLists bl ON bl.id = bil.listId
+        JOIN bookmarkTags bt ON bt.userId = bl.userId AND bt.name = bl.name
+        JOIN bookmarks b ON b.id = bil.bookmarkId
+        WHERE b.userId = ?
+          AND bl.userId = ?
+          AND bl.parentId = ?
+          AND bl.type = 'manual'
+          AND NOT EXISTS (
+            SELECT 1 FROM tagsOnBookmarks tob
+            WHERE tob.bookmarkId = bil.bookmarkId AND tob.tagId = bt.id
+          )
+        ORDER BY b.createdAt ASC, bil.bookmarkId ASC, bl.name ASC
+        """,
+        (user_id, user_id, parent_id),
+    ).fetchall()
+    return [(validate_id("bookmark", b_id), name, validate_id("tag", t_id)) for b_id, name, t_id in rows]
+
+
+def fetch_parent_dups(
+    conn: sqlite3.Connection, user_id: str, parent_id: str
+) -> list[str]:
+    rows = conn.execute(
+        """
+        SELECT b.id
+        FROM bookmarks b
+        JOIN bookmarksInLists bil ON bil.bookmarkId = b.id AND bil.listId = ?
+        WHERE b.userId = ?
+          AND EXISTS (
+            SELECT 1 FROM bookmarksInLists cb
+            JOIN bookmarkLists cl ON cl.id = cb.listId
+            WHERE cb.bookmarkId = b.id
+              AND cl.userId = ?
+              AND cl.parentId = ?
+              AND cl.type = 'manual'
+          )
+        ORDER BY b.createdAt ASC, b.id ASC
+        """,
+        (parent_id, user_id, user_id, parent_id),
+    ).fetchall()
+    return [validate_id("bookmark", row[0]) for row in rows]
+
+
+def fetch_unlisted_bookmarks(
+    conn: sqlite3.Connection, user_id: str, settle_cutoff: int
+) -> list[str]:
+    rows = conn.execute(
+        """
+        SELECT b.id
+        FROM bookmarks b
+        WHERE b.userId = ?
+          AND b.createdAt <= ?
+          AND NOT EXISTS (
+            SELECT 1 FROM bookmarksInLists bil
+            JOIN bookmarkLists bl ON bl.id = bil.listId
+            WHERE bil.bookmarkId = b.id AND bl.type = 'manual'
+          )
+        ORDER BY b.createdAt ASC, b.id ASC
+        """,
+        (user_id, settle_cutoff),
+    ).fetchall()
+    return [validate_id("bookmark", row[0]) for row in rows]
+
+
+def fetch_classify_candidates(
+    conn: sqlite3.Connection,
+    user_id: str,
+    parent_id: str,
+    settle_cutoff: int,
+    stuck_cutoff: int,
+) -> list[dict]:
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        """
+        SELECT
+          b.id,
+          b.type,
+          b.title,
+          b.note,
+          b.summary,
+          lnk.url,
+          lnk.title AS link_title,
+          lnk.description AS link_description,
+          lnk.publisher,
+          lnk.author,
+          lnk.htmlContent AS html_content,
+          txt.text AS text_body,
+          txt.sourceUrl AS text_source_url,
+          ast.fileName AS asset_file_name,
+          ast.content AS asset_content,
+          ast.sourceUrl AS asset_source_url
+        FROM bookmarks b
+        JOIN bookmarksInLists pb ON pb.bookmarkId = b.id AND pb.listId = ?
+        LEFT JOIN bookmarkLinks lnk ON lnk.id = b.id
+        LEFT JOIN bookmarkTexts txt ON txt.id = b.id
+        LEFT JOIN bookmarkAssets ast ON ast.id = b.id
+        WHERE b.userId = ?
+          AND b.createdAt <= ?
+          AND NOT EXISTS (
+            SELECT 1 FROM bookmarksInLists cb
+            JOIN bookmarkLists cl ON cl.id = cb.listId
+            WHERE cb.bookmarkId = b.id
+              AND cl.userId = ?
+              AND cl.parentId = ?
+              AND cl.type = 'manual'
+          )
+          AND (
+            b.type != 'link'
+            OR COALESCE(lnk.crawlStatus, '') != 'pending'
+            OR b.createdAt <= ?
+          )
+        ORDER BY b.createdAt ASC, b.id ASC
+        """,
+        (parent_id, user_id, settle_cutoff, user_id, parent_id, stuck_cutoff),
+    ).fetchall()
+    conn.row_factory = None
+    result: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        item["id"] = validate_id("bookmark", item["id"])
+        result.append(item)
+    return result
+
+
+def clean_snippet(raw: str | None, limit: int = 2500) -> str:
+    if not raw:
+        return ""
+    stripped = html.unescape(TAG_STRIP_RE.sub(" ", raw))
+    return WS_RE.sub(" ", stripped).strip()[:limit]
+
+
+def fetch_link_content(api_url: str, token: str, bookmark_id: str) -> str:
+    url = f"{api_url}/bookmarks/{bookmark_id}/content?maxChars=2500"
+    try:
+        _, body = api_request("GET", url, token=token, timeout=15)
+    except RuntimeError:
+        return ""
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return ""
+    if isinstance(data, dict):
+        for key in ("content", "markdown", "text"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return WS_RE.sub(" ", val).strip()[:2500]
+    return ""
+
+
+def build_prompt(item: dict, tag_names: list[str], api_url: str, token: str) -> str:
+    # shortcut: image assets use Karakeep's OCR text/metadata rather than raw
+    # pixels, send inlineData if uncaptioned photos misclassify
+    parts: list[str] = [f"Type: {item['type']}"]
+    url = item.get("url") or item.get("text_source_url") or item.get("asset_source_url")
+    title = item.get("title") or item.get("link_title") or item.get("asset_file_name")
+    if url:
+        parts.append(f"URL: {url}")
+    if title:
+        parts.append(f"Title: {title}")
+    if item.get("publisher"):
+        parts.append(f"Publisher: {item['publisher']}")
+    if item.get("author"):
+        parts.append(f"Author: {item['author']}")
+    if item.get("link_description"):
+        parts.append(f"Description: {item['link_description']}")
+    if item.get("note"):
+        parts.append(f"Note: {item['note']}")
+    if item.get("summary"):
+        parts.append(f"Summary: {item['summary']}")
+
+    content = ""
+    if item["type"] == "link":
+        content = fetch_link_content(api_url, token, item["id"])
+        if not content:
+            content = clean_snippet(item.get("html_content"))
+    elif item["type"] == "text":
+        content = WS_RE.sub(" ", item.get("text_body") or "").strip()
+    elif item["type"] == "asset":
+        content = WS_RE.sub(" ", item.get("asset_content") or "").strip()
+    if content:
+        parts.append(f"Content: {content}")
+
+    bookmark_text = "\n".join(parts)[:3500]
+    joined_tags = ", ".join(tag_names)
+    return (
+        "Choose the single best category tag for this bookmark from the allowed list: "
+        f"[{joined_tags}].\nReturn JSON matching the schema.\n\n{bookmark_text}"
+    )
+
+
+def classify_bookmark(
+    gemini_url: str,
+    gemini_model: str,
+    gemini_key: str,
+    prompt: str,
+    allowed_tags: list[str],
+) -> str:
+    model_path = urllib.parse.quote(gemini_model, safe="")
+    url = f"{gemini_url}/models/{model_path}:generateContent"
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+            "responseSchema": {
+                "type": "OBJECT",
+                "properties": {"tag": {"type": "STRING", "enum": allowed_tags}},
+                "required": ["tag"],
+            },
+        },
+    }
+    _, body = api_request(
+        "POST",
+        url,
+        headers={"x-goog-api-key": gemini_key},
+        payload=payload,
+        timeout=30,
+        ok_statuses=(200,),
+    )
+    data = json.loads(body)
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise RuntimeError(f"Gemini returned no candidates: {body[:200]}")
+    text = candidates[0]["content"]["parts"][0]["text"]
+    parsed = json.loads(text)
+    tag_name = parsed.get("tag")
+    if tag_name not in allowed_tags:
+        raise RuntimeError(f"Gemini returned unexpected tag: {tag_name!r}")
+    return tag_name
+
+
+def attach_tag(api_url: str, token: str, bookmark_id: str, tag_id: str) -> None:
+    api_request(
+        "POST",
+        f"{api_url}/bookmarks/{bookmark_id}/tags",
+        token=token,
+        payload={"tags": [{"tagId": tag_id}]},
+        ok_statuses=(200, 204),
+    )
+
+
+def add_to_list(api_url: str, token: str, list_id: str, bookmark_id: str) -> None:
+    api_request(
+        "PUT",
+        f"{api_url}/lists/{list_id}/bookmarks/{bookmark_id}",
+        token=token,
+        ok_statuses=(200, 204),
+    )
+
+
+def remove_from_list(api_url: str, token: str, list_id: str, bookmark_id: str) -> None:
+    api_request(
+        "DELETE",
+        f"{api_url}/lists/{list_id}/bookmarks/{bookmark_id}",
+        token=token,
+        ok_statuses=(200, 204, 404),
+    )
+
+
+def main(argv: list[str]) -> int:
+    dry_run = False
+    for arg in argv:
+        if arg == "--dry-run":
+            dry_run = True
+        else:
+            print("usage: karakeep-organise [--dry-run]", file=sys.stderr)
+            return 2
+
+    api_url = os.environ.get("KARAKEEP_API_URL", "http://127.0.0.1:3000/api/v1").rstrip("/")
+    db_path = Path(os.environ.get("KARAKEEP_DB", "/var/srv/data/Apps/karakeep/data/db.db"))
+    parent_name = os.environ.get("KARAKEEP_PARENT_LIST", "Bookmarks")
+    read_later_name = os.environ.get("KARAKEEP_READ_LATER_LIST", "Read Later")
+    settle_secs = parse_nonneg_int(
+        "KARAKEEP_SETTLE_SECS", os.environ.get("KARAKEEP_SETTLE_SECS", "60")
+    )
+    stuck_secs = parse_nonneg_int(
+        "KARAKEEP_STUCK_CRAWL_SECS", os.environ.get("KARAKEEP_STUCK_CRAWL_SECS", "3600")
+    )
+    max_classify = parse_nonneg_int("MAX_CLASSIFY", os.environ.get("MAX_CLASSIFY", "100"))
+    now = parse_nonneg_int("KARAKEEP_NOW", os.environ.get("KARAKEEP_NOW", str(int(time.time()))))
+
+    creds_dir = os.environ.get("CREDENTIALS_DIRECTORY", "")
+    token_file_raw = os.environ.get("KARAKEEP_TOKEN_FILE")
+    if not token_file_raw:
+        if not creds_dir:
+            print(
+                "karakeep-organise: run through systemd with CREDENTIALS_DIRECTORY set",
+                file=sys.stderr,
+            )
+            return 1
+        token_file_raw = str(Path(creds_dir) / "karakeep_prune_token")
+    token = read_token(Path(token_file_raw))
+
+    env_file_raw = os.environ.get("KARAKEEP_ENV_FILE")
+    if not env_file_raw and creds_dir:
+        env_file_raw = str(Path(creds_dir) / "karakeep.env")
+    env_file_vals = parse_env_file(Path(env_file_raw)) if env_file_raw else {}
+
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or env_file_vals.get("OPENAI_API_KEY") or "").strip()
+    gemini_url = os.environ.get(
+        "GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta"
+    ).rstrip("/")
+    gemini_model = (
+        os.environ.get("GEMINI_MODEL")
+        or env_file_vals.get("INFERENCE_TEXT_MODEL")
+        or "gemini-3.5-flash-lite"
+    ).strip()
+
+    if not db_path.is_file() or db_path.stat().st_size == 0:
+        print(f"karakeep-organise: database not found at {db_path}; skipping")
+        return 0
+
+    user_id = fetch_user_id(api_url, token)
+
+    ro_conn = open_db_ro(db_path)
+    try:
+        read_later_id = load_manual_list_id(ro_conn, user_id, read_later_name)
+        unlisted_ids = fetch_unlisted_bookmarks(ro_conn, user_id, now - settle_secs)
+        parent_id, categories = load_categories(ro_conn, user_id, parent_name)
+        missing_rules: list[Category] = []
+        nested_backfill: list[tuple[str, str, str]] = []
+        parent_dups: list[str] = []
+        candidates: list[dict] = []
+        if parent_id is None:
+            print(f"karakeep-organise: manual list '{parent_name}' not found; skipping")
+        elif not categories:
+            print(
+                f"karakeep-organise: no nested lists matching tags under '{parent_name}'; skipping"
+            )
+        else:
+            missing_rules = find_missing_rules(ro_conn, user_id, categories)
+            nested_backfill = fetch_nested_backfill(ro_conn, user_id, parent_id)
+            parent_dups = fetch_parent_dups(ro_conn, user_id, parent_id)
+            candidates = fetch_classify_candidates(
+                ro_conn, user_id, parent_id, now - settle_secs, now - stuck_secs
+            )
+    finally:
+        ro_conn.close()
+
+    errors = 0
+    seeded_rules = 0
+    tagged_nested = 0
+    moved_read_later = 0
+    filed = 0
+    unparented = 0
+
+    if dry_run:
+        for cat in missing_rules:
+            print(f"dry-run: seed-rule addedToList({cat.name}) -> addTag({cat.name})")
+        seeded_rules = len(missing_rules)
+    else:
+        seeded_rules = seed_rules(db_path, user_id, missing_rules)
+
+    for b_id, list_name, tag_id in nested_backfill:
+        if dry_run:
+            print(f"dry-run: tag {b_id} -> {list_name} (nested list)")
+            tagged_nested += 1
+        else:
+            try:
+                attach_tag(api_url, token, b_id, tag_id)
+                tagged_nested += 1
+            except RuntimeError as exc:
+                print(f"karakeep-organise: failed to tag {b_id}: {exc}", file=sys.stderr)
+                errors += 1
+
+    if parent_id is not None:
+        for b_id in parent_dups:
+            if dry_run:
+                print(f"dry-run: remove-parent {b_id} (already in nested list)")
+                unparented += 1
+            else:
+                try:
+                    remove_from_list(api_url, token, parent_id, b_id)
+                    unparented += 1
+                except RuntimeError as exc:
+                    print(
+                        f"karakeep-organise: failed to remove parent on {b_id}: {exc}",
+                        file=sys.stderr,
+                    )
+                    errors += 1
+
+    if unlisted_ids:
+        if read_later_id is None:
+            print(
+                f"karakeep-organise: manual list '{read_later_name}' not found; "
+                f"skipping {len(unlisted_ids)} unlisted items"
+            )
+        else:
+            for b_id in unlisted_ids:
+                if dry_run:
+                    print(f"dry-run: read-later {b_id} (unlisted)")
+                    moved_read_later += 1
+                else:
+                    try:
+                        add_to_list(api_url, token, read_later_id, b_id)
+                        moved_read_later += 1
+                    except RuntimeError as exc:
+                        print(
+                            f"karakeep-organise: failed to move {b_id} to '{read_later_name}': "
+                            f"{exc}",
+                            file=sys.stderr,
+                        )
+                        errors += 1
+
+    if candidates and parent_id is not None:
+        if not gemini_key:
+            print(
+                "karakeep-organise: Gemini API key is missing for classification",
+                file=sys.stderr,
+            )
+            return 1
+        by_name = {cat.name: cat for cat in categories}
+        allowed_names = [cat.name for cat in categories]
+        batch = candidates[:max_classify]
+        if len(candidates) > len(batch):
+            deferred = len(candidates) - len(batch)
+            print(f"karakeep-organise: deferring {deferred} items beyond MAX_CLASSIFY={max_classify}")
+
+        for item in batch:
+            b_id = item["id"]
+            try:
+                prompt = build_prompt(item, allowed_names, api_url, token)
+                chosen = classify_bookmark(
+                    gemini_url, gemini_model, gemini_key, prompt, allowed_names
+                )
+                cat = by_name[chosen]
+                if dry_run:
+                    print(f"dry-run: file {b_id} -> {cat.name}")
+                else:
+                    attach_tag(api_url, token, b_id, cat.tag_id)
+                    add_to_list(api_url, token, cat.list_id, b_id)
+                    remove_from_list(api_url, token, parent_id, b_id)
+                filed += 1
+                unparented += 1
+            except (RuntimeError, ValueError, KeyError, json.JSONDecodeError, TimeoutError) as exc:
+                print(f"karakeep-organise: failed to classify {b_id}: {exc}", file=sys.stderr)
+                errors += 1
+
+    prefix = "karakeep-organise (dry-run)" if dry_run else "karakeep-organise"
+    print(
+        f"{prefix}: seeded_rules={seeded_rules} tagged_nested={tagged_nested} "
+        f"moved_read_later={moved_read_later} filed={filed} unparented={unparented}"
+    )
+    return 1 if errors > 0 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

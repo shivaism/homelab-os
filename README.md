@@ -517,7 +517,11 @@ Rootless container (`vaultwarden`, UID 902, isolated network namespace publishin
 
 Rootless Podman pod (`karakeep`, UID 905, `karakeep.pod` publishing `127.0.0.1:3000:3000`) bundling `karakeep`, headless `karakeep-chrome`, and pinned `meilisearch` (no `AutoUpdate=registry` on Meilisearch so index format bumps stay explicit). State lives in `/var/srv/data/Apps/karakeep` (`data/db.db`, `data/assets/`, `meili/`, and nightly `dumps/db.db`). `karakeep-signups` fails closed if `/var/srv/data` is unmounted and automatically sets `DISABLE_SIGNUPS=true` once the first user exists. Mobile apps and browser extensions sync off-VPN using pre-minted **API keys only** (`Authorization: Bearer <token>`) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the web UI, cookie sessions, password logins, signups, and key management stay restricted to LAN or WireGuard.
 
-Optional Google Gemini AI tagging is pre-wired (`OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `INFERENCE_TEXT_MODEL=gemini-2.5-flash-lite`, `INFERENCE_IMAGE_MODEL=gemini-2.5-flash-lite`) and remains inactive until `OPENAI_API_KEY` is included in `karakeep.env.cred` (override models or `OPENAI_BASE_URL` in `karakeep.env.cred`).
+Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, `INFERENCE_TEXT_MODEL=gemini-3.5-flash-lite`, `INFERENCE_IMAGE_MODEL=gemini-3.5-flash-lite`, `INFERENCE_ENABLE_AUTO_TAGGING=false`) and remains inactive until `OPENAI_API_KEY` is included in `karakeep.env.cred` (override models or `OPENAI_BASE_URL` in `karakeep.env.cred`). Built-in global auto-tagging is disabled so `Read Later` stays untagged and `homelab-karakeep-organise.timer` controls filing; manual AI summarisation remains available when `OPENAI_API_KEY` is set.
+
+`homelab-karakeep-organise.timer` (daily `00:40`, gated on `karakeep.env.cred` and `karakeep_prune_token.cred`) manages list-to-tag sync and inbox filing: it seeds Karakeep's built-in Rule Engine (`addedToList → addTag`) for every nested manual list under `Bookmarks` that has a tag of the same name (giving instant tagging when saving directly to a nested list), backfills missing tags on existing nested-list items, moves settled items saved with no list into `Read Later` untagged, and classifies settled items saved to parent `Bookmarks` via Gemini (`gemini-3.5-flash-lite` strict 1-of-N enum) — attaching the chosen tag, filing into the matching nested list, and removing the item from parent `Bookmarks`. Untagged nested lists such as `Other Bookmarks` are left untouched.
+
+`homelab-karakeep-prune.timer` (Sundays `00:45`, gated on `karakeep_prune_token.cred`) prunes non-favourited items added to the manual `Read Later` list more than 60 days ago: items also in another manual list are removed from `Read Later` only, while items in `Read Later` alone are deleted through Karakeep's loopback API (cleaning up cached assets and Meilisearch).
 
 <details>
 <summary>One-time setup</summary>
@@ -546,6 +550,23 @@ Optional Google Gemini AI tagging is pre-wired (`OPENAI_BASE_URL=https://generat
    sudo cat /run/user/905/karakeep-signups.env   # expect DISABLE_SIGNUPS=true
    ```
 4. At `https://keep.shiva.co/settings/api-keys`, mint a separate API key for each mobile app and browser extension (save them in Vaultwarden), and sign in on clients using server URL `https://keep.shiva.co` and **Use an API key instead**.
+5. *(Optional)* **Bookmark organisation & `Read Later` auto-prune (`homelab-karakeep-organise.timer` and `homelab-karakeep-prune.timer`):** Both share one dedicated API key stored in `karakeep_prune_token.cred`. Create an API key at `https://keep.shiva.co/settings/api-keys` (grant *User account → Read*, *Bookmarks → Read/write*, and *Lists → Read/write*), encrypt it on the server, and — once committed, pushed, and applied via `sudo homelab-upgrade` — test both scripts with `--dry-run`:
+   ```bash
+   bash -c '
+     printf "Paste Karakeep automation API key (hidden) and press Enter: " >&2
+     IFS= read -rs PRUNE_KEY && echo >&2
+     [ -n "$PRUNE_KEY" ] || { echo "Empty key, aborting" >&2; exit 1; }
+     printf "%s" "$PRUNE_KEY" | sudo systemd-creds encrypt --with-key=host \
+       --name=karakeep_prune_token - /var/lib/homelab/secrets/karakeep_prune_token.cred
+   '
+   sudo systemd-run --wait --pipe -p User=karakeep \
+     -p LoadCredentialEncrypted=karakeep.env:/var/lib/homelab/secrets/karakeep.env.cred \
+     -p LoadCredentialEncrypted=karakeep_prune_token:/var/lib/homelab/secrets/karakeep_prune_token.cred \
+     /usr/libexec/homelab/karakeep-organise --dry-run
+   sudo systemd-run --wait --pipe -p User=karakeep \
+     -p LoadCredentialEncrypted=karakeep_prune_token:/var/lib/homelab/secrets/karakeep_prune_token.cred \
+     /usr/libexec/homelab/karakeep-prune --dry-run
+   ```
 
 </details>
 
@@ -745,6 +766,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
 | Daily (~00:30) | `logrotate.timer` | System log rotation (ships with the base image) |
+| Daily 00:40 | `homelab-karakeep-organise.timer` | Seeds list→tag rules, moves unlisted items to `Read Later`, and files `Bookmarks` items via Gemini |
 | Daily 01:00 | `homelab-drive-sync.timer` | One-way Google Drive pull into `Documents/` (ships disabled) |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
 | Daily 01:32 | `homelab-karakeep-dump.timer` | Consistent Karakeep SQLite dump before restic |
@@ -752,6 +774,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily 01:35 | `homelab-oracle-backup.timer` | Pulls the VM's staged backup over `wg-home` before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
 | Daily 04:00 | `smartd.service` | SMART self-tests (short Mon–Sat, long Sun) |
+| Sun 00:45 | `homelab-karakeep-prune.timer` | Prunes `Read Later` items >60d old (removes if in another list, deletes otherwise) |
 | Sun 05:00 | `homelab-restic-check.timer` | Weekly restic repository integrity verify |
 | Mon ~01:00 | `fstrim.timer` | Weekly SSD trim |
 | Tue 05:00 | `homelab-gotohp-update.timer` | Weekly `gotohp-cli` update check |

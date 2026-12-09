@@ -147,6 +147,8 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-upgrade-verify.service \
         homelab-vaultwarden-dump.timer \
         homelab-karakeep-dump.timer \
+        homelab-karakeep-organise.timer \
+        homelab-karakeep-prune.timer \
         homelab-restic-backup.timer \
         homelab-restic-check.timer \
         homelab-router-backup.timer \

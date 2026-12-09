@@ -50,7 +50,7 @@ jobs:
         run: |
           {
             git ls-files '*.sh'
-            git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review'
+            git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review' ':!rootfs/usr/libexec/homelab/karakeep-organise'
             git ls-files 'rootfs/usr/bin/**' ':!rootfs/usr/bin/photos-index' ':!rootfs/usr/bin/photos-ingest'
             git ls-files 'rootfs/etc/greenboot/**'
           } | xargs -r shellcheck
@@ -103,6 +103,12 @@ jobs:
       - name: Monitoring and service helper tests
         run: scripts/test-monitoring.sh
 
+      - name: Karakeep bookmark organisation decisions
+        run: scripts/test-karakeep-organise.sh
+
+      - name: Karakeep Read Later prune decisions
+        run: scripts/test-karakeep-prune.sh
+
       - name: Upgrade and credential sync tests
         run: scripts/test-upgrade.sh
 
@@ -141,6 +147,7 @@ jobs:
           pip install -r .github/lint/requirements.txt
           ruff check --line-length 110 --select E,F,W,B \
             rootfs/usr/lib/homelab/photos_common.py \
+            rootfs/usr/libexec/homelab/karakeep-organise \
             rootfs/usr/libexec/homelab/photos-review \
             rootfs/usr/bin/photos-index \
             rootfs/usr/bin/photos-ingest

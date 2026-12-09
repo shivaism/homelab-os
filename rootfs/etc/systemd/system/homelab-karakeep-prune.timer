@@ -1,0 +1,10 @@
+[Unit]
+Description=Prune expired Karakeep Read Later items weekly
+
+[Timer]
+# Sunday 00:45, before 01:32 karakeep-dump and 02:00 restic-backup.
+OnCalendar=Sun *-*-* 00:45:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
