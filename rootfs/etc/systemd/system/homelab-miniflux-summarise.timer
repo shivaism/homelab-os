@@ -2,7 +2,7 @@
 Description=Summarise recent unread Miniflux articles every hour
 
 [Timer]
-OnCalendar=hourly
+OnCalendar=*-*-* *:05:00
 Persistent=true
 
 [Install]

@@ -585,7 +585,7 @@ Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generati
 
 ### Miniflux
 
-Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3010:8080`) bundling `miniflux` (hardened read-only Go binary) and `postgres:16-alpine` (pinned to PostgreSQL 16). State lives in `/var/srv/data/Apps/miniflux` (`postgres/` and nightly `dumps/miniflux.dump`). Web and Android clients sync off-VPN using **`X-Auth-Token` API keys only** (`/v1/*`, `/proxy/*`, `/healthcheck`, with `Cookie` and HTTP Basic `Authorization` stripped) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the Miniflux web UI, password login, and user/API-key management stay restricted to LAN or WireGuard at `https://read.shiva.co`. Includes built-in full-text scraping (`Fetch original content`), native Karakeep integration (`INTEGRATION_ALLOW_PRIVATE_NETWORKS=1`), and optional Gemini AI summaries (`homelab-miniflux-summarise.timer`, hourly) prepended directly into unread entries so mobile and web clients cache them offline.
+Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3010:8080`) bundling `miniflux` (hardened read-only Go binary) and `postgres:16-alpine` (pinned to PostgreSQL 16). State lives in `/var/srv/data/Apps/miniflux` (`postgres/` and nightly `dumps/miniflux.dump`). Web and Android clients sync off-VPN using **`X-Auth-Token` API keys only** (`/v1/*`, `/proxy/*`, `/healthcheck`, with `Cookie` and HTTP Basic `Authorization` stripped) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the Miniflux web UI, password login, and user/API-key management stay restricted to LAN or WireGuard at `https://read.shiva.co`. Includes built-in full-text scraping (`Fetch original content`), native Karakeep integration (`INTEGRATION_ALLOW_PRIVATE_NETWORKS=1`), and optional Gemini AI summaries (`homelab-miniflux-summarise.timer`, hourly at `:05`) prepended directly into unread entries so mobile and web clients cache them offline.
 
 <details>
 <summary>One-time setup</summary>
@@ -819,7 +819,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
 | Twice daily (06:00, 18:00) | `homelab-karakeep-organise.timer` | Seeds list→tag rules, moves unlisted items to `Read Later`, and files `Bookmarks` items via Gemini |
-| Hourly | `homelab-miniflux-summarise.timer` | Prepends Gemini AI summaries to recent unread Miniflux articles |
+| Hourly (:05) | `homelab-miniflux-summarise.timer` | Prepends Gemini AI summaries to recent unread Miniflux articles |
 | Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
