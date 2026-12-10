@@ -161,9 +161,31 @@ assert "&lt;b&gt;one&lt;/b&gt;" in content, content
 assert "Detailed technical analysis of systems and kernels." in content, content
 PY
 
-# --- 3. Missing GEMINI_API_KEY fails cleanly ---
+# --- 3. Reuses Karakeep OPENAI_API_KEY + defaults when GEMINI_API_KEY is omitted ---
+cat > "$work/ai-reuse.env" <<EOF
+MINIFLUX_API_KEY=test-mf-key
+MINIFLUX_URL=http://127.0.0.1:${port}
+EOF
+cat > "$work/karakeep-defaults.env" <<EOF
+OPENAI_BASE_URL=http://127.0.0.1:${port}/v1beta/openai
+INFERENCE_TEXT_MODEL=gemini-3.5-flash-lite
+EOF
+cat > "$work/karakeep.env" <<'EOF'
+OPENAI_API_KEY=test-gemini-key
+EOF
+out="$(
+    MINIFLUX_AI_ENV="$work/ai-reuse.env" \
+    KARAKEEP_DEFAULTS_ENV="$work/karakeep-defaults.env" \
+    KARAKEEP_ENV="$work/karakeep.env" \
+    "$script" --dry-run
+)"
+grep -qx 'miniflux-summarise: summarised=1 skipped=3 failed=0' <<< "$out" \
+    || fail "unexpected karakeep-key reuse summary: $out"
+
+# --- 4. Missing GEMINI_API_KEY fails cleanly ---
 printf 'MINIFLUX_API_KEY=test-mf-key\n' > "$work/bad.env"
-if MINIFLUX_AI_ENV="$work/bad.env" "$script" 2>/dev/null; then
+if MINIFLUX_AI_ENV="$work/bad.env" KARAKEEP_ENV="$work/missing-karakeep.env" \
+    KARAKEEP_DEFAULTS_ENV="$work/missing-defaults.env" "$script" 2>/dev/null; then
     fail "accepted missing GEMINI_API_KEY"
 fi
 

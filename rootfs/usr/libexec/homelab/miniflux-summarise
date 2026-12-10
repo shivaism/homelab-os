@@ -189,24 +189,50 @@ def summarise_with_gemini(
 
 def load_config() -> dict[str, str]:
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "/run/credentials/homelab-miniflux-summarise.service")
+    defaults_path = Path(
+        os.environ.get("KARAKEEP_DEFAULTS_ENV") or "/usr/share/homelab/karakeep/defaults.env"
+    )
+    karakeep_path = Path(os.environ.get("KARAKEEP_ENV") or Path(cred_dir) / "karakeep.env")
     env_path = Path(os.environ.get("MINIFLUX_AI_ENV") or Path(cred_dir) / "miniflux_ai.env")
-    cfg = parse_env_file(env_path)
+
+    cfg: dict[str, str] = {}
+    for path in (defaults_path, karakeep_path, env_path):
+        cfg.update(parse_env_file(path))
+
     for key in (
         "MINIFLUX_API_KEY",
         "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
         "MINIFLUX_URL",
         "GEMINI_BASE_URL",
+        "OPENAI_BASE_URL",
         "GEMINI_MODEL",
+        "INFERENCE_TEXT_MODEL",
         "MINIFLUX_SUMMARY_MAX_ENTRIES",
         "MINIFLUX_SUMMARY_MIN_CHARS",
         "MINIFLUX_SUMMARY_MAX_AGE_HOURS",
     ):
         if key in os.environ and os.environ[key].strip():
             cfg[key] = os.environ[key].strip()
+
+    cfg["GEMINI_API_KEY"] = cfg.get("GEMINI_API_KEY") or cfg.get("OPENAI_API_KEY", "")
+    cfg["GEMINI_BASE_URL"] = (
+        cfg.get("GEMINI_BASE_URL")
+        or cfg.get("OPENAI_BASE_URL")
+        or "https://generativelanguage.googleapis.com/v1beta/openai"
+    )
+    cfg["GEMINI_MODEL"] = (
+        cfg.get("GEMINI_MODEL")
+        or cfg.get("INFERENCE_TEXT_MODEL")
+        or "gemini-3.5-flash-lite"
+    )
+
     if not cfg.get("MINIFLUX_API_KEY"):
         raise SystemExit("miniflux-summarise: missing MINIFLUX_API_KEY")
     if not cfg.get("GEMINI_API_KEY"):
-        raise SystemExit("miniflux-summarise: missing GEMINI_API_KEY")
+        raise SystemExit(
+            "miniflux-summarise: missing GEMINI_API_KEY (or OPENAI_API_KEY in karakeep.env)"
+        )
     return cfg
 
 

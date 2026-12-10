@@ -606,20 +606,16 @@ Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3
    ```
 2. On LAN/VPN, open `https://read.shiva.co`, sign in, import your OPML export from The Old Reader, and enable **Fetch original content** on snippet-only feeds.
 3. Under **Settings → Integrations → Karakeep**, set endpoint `https://keep.shiva.co/api/v1/bookmarks` and a Karakeep API key for one-click (`s`) saving.
-4. *(Optional)* **Offline Gemini summaries (`homelab-miniflux-summarise.timer`):** Under **Settings → API Keys**, create a Miniflux API key, encrypt it alongside your Gemini key into `miniflux_ai.env.cred`, and test with `--dry-run`:
+4. *(Optional)* **Offline Gemini summaries (`homelab-miniflux-summarise.timer`):** Under **Settings → API Keys**, create a Miniflux API key, encrypt it into `miniflux_ai.env.cred` (the timer automatically reuses Karakeep's `OPENAI_API_KEY` and Gemini defaults from `karakeep.env.cred`), and test with `--dry-run`:
    ```bash
    bash -c '
      printf "Paste Miniflux API key (hidden): " >&2
      IFS= read -rs MF_KEY && echo >&2
-     printf "Paste Gemini API key (hidden): " >&2
-     IFS= read -rs GEMINI_KEY && echo >&2
-     {
-       printf "MINIFLUX_API_KEY=%s\n" "$MF_KEY"
-       printf "GEMINI_API_KEY=%s\n" "$GEMINI_KEY"
-     } | sudo systemd-creds encrypt --with-key=host --name=miniflux_ai.env - /var/lib/homelab/secrets/miniflux_ai.env.cred
+     printf "MINIFLUX_API_KEY=%s\n" "$MF_KEY" | sudo systemd-creds encrypt --with-key=host --name=miniflux_ai.env - /var/lib/homelab/secrets/miniflux_ai.env.cred
    '
    sudo systemd-run --wait --pipe -p User=miniflux \
      -p LoadCredentialEncrypted=miniflux_ai.env:/var/lib/homelab/secrets/miniflux_ai.env.cred \
+     -p LoadCredentialEncrypted=karakeep.env:/var/lib/homelab/secrets/karakeep.env.cred \
      /usr/libexec/homelab/miniflux-summarise --dry-run
    ```
 5. Connect an Android client (**Capy Reader**, **ReadYou**, or **FeedMe**) to `https://read.shiva.co` with a Miniflux API key over LAN or WireGuard.
