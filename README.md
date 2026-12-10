@@ -881,8 +881,8 @@ Published tags on `ghcr.io/shivaism/homelab-os`:
 - **Scheduled workflow note:** GitHub Actions auto-disables scheduled workflows after 60 days without commits; re-enable from the Actions tab or push a commit.
 - **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with legacy cosign `.sig` attachments (`--new-bundle-format=false --use-signing-config=false` for `containers/image` compatibility; `COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, `cloudflare/cloudflared`, `karakeep-app/karakeep`, `karakeep-app/karakeep-chrome`, `getmeili/meilisearch`, `miniflux/miniflux`, and `library/postgres`.
   ```bash
-  cosign verify --new-bundle-format=false --use-signing-config=false --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
-  cosign verify --new-bundle-format=false --use-signing-config=false --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
+  cosign verify --new-bundle-format=false --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
+  cosign verify --new-bundle-format=false --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
   ```
 
 <details>

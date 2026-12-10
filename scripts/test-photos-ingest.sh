@@ -134,24 +134,18 @@ grep -q "could not copy into outbox: outbox-fail.jpg" "$work/log" \
 
 # Reused archive path: deleting photo A and archiving photo B at the same path must not
 # cause a re-upload of photo A to be deleted as a duplicate.
-printf 'photo-A-unique' > "$inbox/reused.jpg"
-exiftool -q -overwrite_original -DateTimeOriginal="2022:01:02 10:00:00" "$inbox/reused.jpg"
-touch -t 202001010000 "$inbox/reused.jpg"
+add_photo reused.jpg "2022:01:02 10:00:00"
 run_ingest
 [ -f "$PHOTOS_ROOT/2022/01/reused.jpg" ] || fail "initial reused.jpg was not archived"
 rm -f "$PHOTOS_ROOT/2022/01/reused.jpg"
 
-printf 'photo-B-unique' > "$inbox/reused.jpg"
-exiftool -q -overwrite_original -DateTimeOriginal="2022:01:03 10:00:00" "$inbox/reused.jpg"
-touch -t 202001010000 "$inbox/reused.jpg"
+add_photo reused.jpg "2022:01:03 10:00:00"
 run_ingest
 [ -f "$PHOTOS_ROOT/2022/01/reused.jpg" ] || fail "second reused.jpg was not archived"
 
-printf 'photo-A-unique' > "$inbox/reused-back.jpg"
-exiftool -q -overwrite_original -DateTimeOriginal="2022:02:02 10:00:00" "$inbox/reused-back.jpg"
-touch -t 202001010000 "$inbox/reused-back.jpg"
+add_photo reused-back.jpg "2022:01:02 10:00:00"
 run_ingest
-[ -f "$PHOTOS_ROOT/2022/02/reused-back.jpg" ] \
+[ -f "$PHOTOS_ROOT/2022/01/reused-back.jpg" ] \
     || fail "re-uploaded photo A was wrongly deleted as a duplicate after path reuse"
 
 # Reviewed WhatsApp file: filed immediately even if mtime is within the last minute,

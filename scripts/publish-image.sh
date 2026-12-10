@@ -30,7 +30,7 @@ fi
 
 cosign sign --yes --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY "$image@$digest"
 pub_key="${COSIGN_PUBLIC_KEY:-$(cd "$(dirname "$0")/.." && pwd)/rootfs/etc/containers/homelab-image-signing.pub}"
-cosign verify --new-bundle-format=false --use-signing-config=false --key "$pub_key" "$image@$digest" >/dev/null
+cosign verify --new-bundle-format=false --key "$pub_key" "$image@$digest" >/dev/null
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "Signed $image@$digest" >> "$GITHUB_STEP_SUMMARY"
 fi
