@@ -9,4 +9,4 @@ vaultwarden https://vault.shiva.co/alive edge
 karakeep https://keep.shiva.co/api/health edge
 caddy-health http://127.0.0.1:2020/health
 beszel-hub https://dashboard.shiva.co/
-miniflux https://read.shiva.co/healthcheck
+miniflux https://read.shiva.co/healthcheck edge

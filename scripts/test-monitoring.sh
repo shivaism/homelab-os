@@ -503,6 +503,8 @@ grep -qF 'hostname: dashboard.shiva.co' "$work/cf-run/config.yml" \
     || fail "cloudflared-prepare missing dashboard.shiva.co ingress rule"
 grep -qF 'hostname: keep.shiva.co' "$work/cf-run/config.yml" \
     || fail "cloudflared-prepare missing keep.shiva.co ingress rule"
+grep -qF 'hostname: read.shiva.co' "$work/cf-run/config.yml" \
+    || fail "cloudflared-prepare missing read.shiva.co ingress rule"
 
 cp "$repo/rootfs/usr/share/homelab/health/probes" "$work/health-dir/probes"
 : > "$CURL_LOG"
@@ -539,6 +541,10 @@ grep -qF 'https://1.1.1.1/dns-query?name=keep.shiva.co&type=A' "$CURL_LOG" \
     || fail "homelab-health did not resolve keep.shiva.co via DoH: $(cat "$CURL_LOG")"
 grep -qF -- '--resolve keep.shiva.co:443:203.0.113.10 https://keep.shiva.co/api/health' "$CURL_LOG" \
     || fail "homelab-health did not probe Karakeep Cloudflare edge IP via --resolve: $(cat "$CURL_LOG")"
+grep -qF 'https://1.1.1.1/dns-query?name=read.shiva.co&type=A' "$CURL_LOG" \
+    || fail "homelab-health did not resolve read.shiva.co via DoH: $(cat "$CURL_LOG")"
+grep -qF -- '--resolve read.shiva.co:443:203.0.113.10 https://read.shiva.co/healthcheck' "$CURL_LOG" \
+    || fail "homelab-health did not probe Miniflux Cloudflare edge IP via --resolve: $(cat "$CURL_LOG")"
 grep -qF '  ✅ vaultwarden' "$work/health-state/status.txt" \
     || fail "expected vaultwarden pass in status.txt: $(cat "$work/health-state/status.txt")"
 

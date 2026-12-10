@@ -13,4 +13,8 @@ ingress:
   - hostname: keep.shiva.co
     path: ^/(api|assets)(/|$)
     service: http://127.0.0.1:8081
+  # Miniflux: API-key client sync, media proxy, and healthcheck only; web UI stays LAN/VPN-only on Caddy :443.
+  - hostname: read.shiva.co
+    path: ^/(v1|proxy)/|^/healthcheck$
+    service: http://127.0.0.1:8081
   - service: http_status:404

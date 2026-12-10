@@ -5,9 +5,10 @@
 #
 # Only paths explicitly forwarded from the local cloudflared tunnel via the loopback
 # tunnel origin (http://127.0.0.1:8081) are reachable from the public internet (Vaultwarden's
-# client API, Karakeep's API-key client endpoints, and a read-only, log-stripped Beszel
-# dashboard view); the Vaultwarden web vault, Karakeep web UI/login, full Beszel
-# admin/logs, and all other sites stay restricted to allow-listed home and VPN networks.
+# client API, Karakeep's API-key client endpoints, Miniflux's API-key client endpoints, and a
+# read-only, log-stripped Beszel dashboard view); the Vaultwarden web vault, Karakeep/Miniflux
+# web UIs and logins, full Beszel admin/logs, and all other sites stay restricted to allow-listed
+# home and VPN networks.
 #
 # The router and access point addresses come from /var/lib/homelab/config/caddy.env, which
 # the image doesn't contain. Without it, the defaults point at loopback, so those two sites
@@ -68,6 +69,28 @@ http://:8081 {
 		request_header -Cookie
 		request_header @cf_ip X-Real-IP {http.request.header.CF-Connecting-IP}
 		reverse_proxy 127.0.0.1:3000
+	}
+	# Miniflux off-VPN sync: API-key endpoints, media proxy, and healthcheck only;
+	# block web UI, user/API-key management (keeping PUT /v1/users/*/mark-all-as-read),
+	# and strip cookies + Basic auth so only X-Auth-Token API keys authenticate.
+	@miniflux_api {
+		host read.shiva.co
+		path /v1/* /proxy/* /healthcheck
+	}
+	handle @miniflux_api {
+		@miniflux_denied {
+			path /v1/api-keys /v1/api-keys/* /v1/users /v1/users/*
+			not {
+				method PUT OPTIONS
+				path /v1/users/*/mark-all-as-read
+			}
+		}
+		respond @miniflux_denied 403
+		import security_headers
+		request_header -Cookie
+		request_header -Authorization
+		request_header @cf_ip X-Real-IP {http.request.header.CF-Connecting-IP}
+		reverse_proxy 127.0.0.1:3010
 	}
 	# Locked-down Beszel view for off-VPN access (pair with Cloudflare Access):
 	# allows SPA assets, auth/SSE, and read-only metric collections while blocking

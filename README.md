@@ -469,7 +469,7 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`).
 
 - **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`).
-- **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`), `keep.shiva.co` API-key client endpoints (`/api/*`, `/assets*`, with `/api/auth/*`, `/api/oauth/*`, password-exchange, signup, key management, and `Cookie` headers blocked), and `dashboard.shiva.co`'s read-only, log-stripped Beszel dashboard view (gated by Cloudflare Access at the edge).
+- **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`), `keep.shiva.co` API-key client endpoints (`/api/*`, `/assets*`, with `/api/auth/*`, `/api/oauth/*`, password-exchange, signup, key management, and `Cookie` headers blocked), `read.shiva.co` Miniflux API-key client endpoints (`/v1/*`, `/proxy/*`, `/healthcheck`, with user/API-key management—except `mark-all-as-read`—plus `Cookie` and `Authorization` headers blocked), and `dashboard.shiva.co`'s read-only, log-stripped Beszel dashboard view (gated by Cloudflare Access at the edge).
 
 | Site | Upstream | Notes |
 |---|---|---|
@@ -585,12 +585,16 @@ Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generati
 
 ### Miniflux
 
-Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3010:8080`) bundling `miniflux` (hardened read-only Go binary) and `postgres:16-alpine` (pinned to PostgreSQL 16). State lives in `/var/srv/data/Apps/miniflux` (`postgres/` and nightly `dumps/miniflux.dump`). Accessible on LAN and WireGuard at `https://read.shiva.co`, with built-in full-text scraping (`Fetch original content`), native Karakeep integration (`INTEGRATION_ALLOW_PRIVATE_NETWORKS=1`), and optional Gemini AI summaries (`homelab-miniflux-summarise.timer`, every 15 minutes) prepended directly into unread entries so mobile and web clients cache them offline.
+Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3010:8080`) bundling `miniflux` (hardened read-only Go binary) and `postgres:16-alpine` (pinned to PostgreSQL 16). State lives in `/var/srv/data/Apps/miniflux` (`postgres/` and nightly `dumps/miniflux.dump`). Web and Android clients sync off-VPN using **`X-Auth-Token` API keys only** (`/v1/*`, `/proxy/*`, `/healthcheck`, with `Cookie` and HTTP Basic `Authorization` stripped) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the Miniflux web UI, password login, and user/API-key management stay restricted to LAN or WireGuard at `https://read.shiva.co`. Includes built-in full-text scraping (`Fetch original content`), native Karakeep integration (`INTEGRATION_ALLOW_PRIVATE_NETWORKS=1`), and optional Gemini AI summaries (`homelab-miniflux-summarise.timer`, hourly) prepended directly into unread entries so mobile and web clients cache them offline.
 
 <details>
 <summary>One-time setup</summary>
 
-1. On the server, generate a URI-safe `POSTGRES_PASSWORD` (`openssl rand -hex 32`) and admin password, encrypt into `miniflux.env.cred`, decrypt, and start the pod:
+1. From your workstation, point `read.shiva.co` at the tunnel:
+   ```bash
+   cloudflared tunnel route dns homelab read.shiva.co
+   ```
+2. On the server, generate a URI-safe `POSTGRES_PASSWORD` (`openssl rand -hex 32`) and admin password, encrypt into `miniflux.env.cred`, decrypt, and start the pod:
    ```bash
    bash -c '
      printf "Choose Miniflux admin password (min 12 chars, hidden): " >&2
@@ -604,9 +608,9 @@ Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3
    sudo systemctl start homelab-miniflux-creds.service
    sudo systemctl --user -M miniflux@ start miniflux-pod.service
    ```
-2. On LAN/VPN, open `https://read.shiva.co`, sign in, import your OPML export from The Old Reader, and enable **Fetch original content** on snippet-only feeds.
-3. Under **Settings → Integrations → Karakeep**, set endpoint `https://keep.shiva.co/api/v1/bookmarks` and a Karakeep API key for one-click (`s`) saving.
-4. *(Optional)* **Offline Gemini summaries (`homelab-miniflux-summarise.timer`):** Under **Settings → API Keys**, create a Miniflux API key, encrypt it into `miniflux_ai.env.cred` (the timer automatically reuses Karakeep's `OPENAI_API_KEY` and Gemini defaults from `karakeep.env.cred`), and test with `--dry-run`:
+3. On LAN/VPN, open `https://read.shiva.co`, sign in, import your OPML export from The Old Reader, and enable **Fetch original content** on snippet-only feeds.
+4. Under **Settings → Integrations → Karakeep**, set endpoint `https://keep.shiva.co/api/v1/bookmarks` and a Karakeep API key for one-click (`s`) saving.
+5. *(Optional)* **Offline Gemini summaries (`homelab-miniflux-summarise.timer`):** Under **Settings → API Keys**, create a Miniflux API key, encrypt it into `miniflux_ai.env.cred` (the timer automatically reuses Karakeep's `OPENAI_API_KEY` and Gemini defaults from `karakeep.env.cred`), and test with `--dry-run`:
    ```bash
    bash -c '
      printf "Paste Miniflux API key (hidden): " >&2
@@ -618,7 +622,7 @@ Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3
      -p LoadCredentialEncrypted=karakeep.env:/var/lib/homelab/secrets/karakeep.env.cred \
      /usr/libexec/homelab/miniflux-summarise --dry-run
    ```
-5. Connect an Android client (**Capy Reader**, **ReadYou**, or **FeedMe**) to `https://read.shiva.co` with a Miniflux API key over LAN or WireGuard.
+6. Connect web/Android clients (**ReactFlux**, **Capy Reader**, **ReadYou**, or **FeedMe**) to `https://read.shiva.co` using an `X-Auth-Token` API key from **Settings → API Keys** (works both on LAN/VPN and off-VPN via the tunnel).
 
 </details>
 
@@ -815,7 +819,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
 | Twice daily (06:00, 18:00) | `homelab-karakeep-organise.timer` | Seeds list→tag rules, moves unlisted items to `Read Later`, and files `Bookmarks` items via Gemini |
-| Every 15m | `homelab-miniflux-summarise.timer` | Prepends Gemini AI summaries to recent unread Miniflux articles |
+| Hourly | `homelab-miniflux-summarise.timer` | Prepends Gemini AI summaries to recent unread Miniflux articles |
 | Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
@@ -924,7 +928,7 @@ flowchart TB
         USB["Cold-Backup USB Drives (exFAT)"]
     end
 
-    Clients -- "Off-VPN: vault & keep APIs, Access dashboard" --> CF
+    Clients -- "Off-VPN: vault, keep & read APIs, Access dashboard" --> CF
     Clients -- "Off-VPN: wg-clients (:47123/udp)" --> VM
     Clients -- "LAN: *.shiva.co (:443), SMB (:445), SSH" --> Router
 
@@ -947,7 +951,7 @@ flowchart TB
     VM -. "One-way Drive, Gmail & Contacts mirrors (Main to Mirror)" .-> MirrorG
 ```
 
-- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync, `keep.shiva.co` API-key client sync, and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
+- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync, `keep.shiva.co` API-key client sync, `read.shiva.co` API-key client sync, and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
 - **WireGuard VPN** terminates on the Oracle VM and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
 
@@ -958,11 +962,12 @@ flowchart TB
 | `*.shiva.co` | Router (`address='/shiva.co/<server-address>'`) | `<server-address>` (no public wildcard in Cloudflare) |
 | `vault.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: direct LAN/VPN locally, API-only tunnel off-VPN |
 | `keep.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: direct LAN/VPN locally, API-key-only tunnel off-VPN |
+| `read.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: direct LAN/VPN locally, API-key-only tunnel off-VPN |
 | `dashboard.shiva.co` | Router locally (`<server-address>`); Cloudflare tunnel CNAME off-VPN | Split-horizon: full access + local agent WebSockets on LAN/VPN; Access-gated read-only/no-logs view off-VPN |
 | `vpn.shiva.co` | Router `server=` → Cloudflare CNAME → `oracle.shiva.co` | `<oracle-address>` |
 | Other public names | Router `server=` → Cloudflare | Public record |
 
-Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add `server=/vault.shiva.co/...`, `server=/keep.shiva.co/...`, or `server=/dashboard.shiva.co/...` lines on the router so LAN and VPN clients (and local Beszel agents) hit `<server-address>` directly.
+Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add `server=/vault.shiva.co/...`, `server=/keep.shiva.co/...`, `server=/read.shiva.co/...`, or `server=/dashboard.shiva.co/...` lines on the router so LAN and VPN clients (and local Beszel agents) hit `<server-address>` directly.
 
 ### Runbooks
 

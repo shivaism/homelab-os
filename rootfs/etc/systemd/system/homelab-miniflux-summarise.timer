@@ -1,8 +1,8 @@
 [Unit]
-Description=Summarise recent unread Miniflux articles every 15 minutes
+Description=Summarise recent unread Miniflux articles every hour
 
 [Timer]
-OnCalendar=*:0/15
+OnCalendar=hourly
 Persistent=true
 
 [Install]
