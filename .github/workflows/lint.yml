@@ -50,7 +50,7 @@ jobs:
         run: |
           {
             git ls-files '*.sh'
-            git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review' ':!rootfs/usr/libexec/homelab/karakeep-organise'
+            git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review' ':!rootfs/usr/libexec/homelab/karakeep-organise' ':!rootfs/usr/libexec/homelab/miniflux-summarise'
             git ls-files 'rootfs/usr/bin/**' ':!rootfs/usr/bin/photos-index' ':!rootfs/usr/bin/photos-ingest'
             git ls-files 'rootfs/etc/greenboot/**'
           } | xargs -r shellcheck
@@ -109,6 +109,9 @@ jobs:
       - name: Karakeep Read Later prune decisions
         run: scripts/test-karakeep-prune.sh
 
+      - name: Miniflux Gemini summary helper
+        run: scripts/test-miniflux-summarise.sh
+
       - name: Upgrade and credential sync tests
         run: scripts/test-upgrade.sh
 
@@ -148,6 +151,7 @@ jobs:
           ruff check --line-length 110 --select E,F,W,B \
             rootfs/usr/lib/homelab/photos_common.py \
             rootfs/usr/libexec/homelab/karakeep-organise \
+            rootfs/usr/libexec/homelab/miniflux-summarise \
             rootfs/usr/libexec/homelab/photos-review \
             rootfs/usr/bin/photos-index \
             rootfs/usr/bin/photos-ingest

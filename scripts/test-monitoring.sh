@@ -282,48 +282,55 @@ if KARAKEEP_RUN_DIR="$work/kk-run" CREDENTIALS_DIRECTORY="$work/kk-creds" \
     fail "karakeep-prepare accepted short MEILI_MASTER_KEY"
 fi
 
-# curioflow-prepare & curioflow-dump
-mkdir -p "$work/cf-app-creds" "$work/cf-app-run"
-printf 'POSTGRES_PASSWORD=pg_pass_uri_safe_1234\nCURIOFLOW_SECRET_KEY=curioflow-secret-key-at-least-32-chars\n' \
-    > "$work/cf-app-creds/curioflow.env"
-CURIOFLOW_RUN_DIR="$work/cf-app-run" CREDENTIALS_DIRECTORY="$work/cf-app-creds" \
-    "$libexec/curioflow-prepare"
-grep -qx 'POSTGRES_DB=curioflow' "$work/cf-app-run/postgres.env" \
-    || fail "curioflow-prepare did not write POSTGRES_DB to postgres.env"
-grep -qx 'POSTGRES_USER=curioflow' "$work/cf-app-run/postgres.env" \
-    || fail "curioflow-prepare did not write POSTGRES_USER to postgres.env"
-grep -qx 'POSTGRES_PASSWORD=pg_pass_uri_safe_1234' "$work/cf-app-run/postgres.env" \
-    || fail "curioflow-prepare did not write POSTGRES_PASSWORD to postgres.env"
-if grep -q 'CURIOFLOW_SECRET_KEY' "$work/cf-app-run/postgres.env"; then
-    fail "curioflow-prepare leaked CURIOFLOW_SECRET_KEY into postgres.env"
+# miniflux-prepare & miniflux-dump
+mkdir -p "$work/mf-app-creds" "$work/mf-app-run"
+printf 'POSTGRES_PASSWORD=pg_pass_uri_safe_1234\nADMIN_USERNAME=shiva\nADMIN_PASSWORD=miniflux_admin_pass\n' \
+    > "$work/mf-app-creds/miniflux.env"
+MINIFLUX_RUN_DIR="$work/mf-app-run" CREDENTIALS_DIRECTORY="$work/mf-app-creds" \
+    "$libexec/miniflux-prepare"
+grep -qx 'POSTGRES_DB=miniflux' "$work/mf-app-run/postgres.env" \
+    || fail "miniflux-prepare did not write POSTGRES_DB to postgres.env"
+grep -qx 'POSTGRES_USER=miniflux' "$work/mf-app-run/postgres.env" \
+    || fail "miniflux-prepare did not write POSTGRES_USER to postgres.env"
+grep -qx 'POSTGRES_PASSWORD=pg_pass_uri_safe_1234' "$work/mf-app-run/postgres.env" \
+    || fail "miniflux-prepare did not write POSTGRES_PASSWORD to postgres.env"
+if grep -qE 'ADMIN_USERNAME|ADMIN_PASSWORD' "$work/mf-app-run/postgres.env"; then
+    fail "miniflux-prepare leaked admin credentials into postgres.env"
 fi
-grep -qx 'DATABASE_URL=postgresql://curioflow:pg_pass_uri_safe_1234@127.0.0.1:5432/curioflow?schema=public' "$work/cf-app-run/curioflow.env" \
-    || fail "curioflow-prepare did not write DATABASE_URL to curioflow.env"
-grep -qx 'CURIOFLOW_SECRET_KEY=curioflow-secret-key-at-least-32-chars' "$work/cf-app-run/curioflow.env" \
-    || fail "curioflow-prepare did not write CURIOFLOW_SECRET_KEY to curioflow.env"
+grep -qx 'DATABASE_URL=postgres://miniflux:pg_pass_uri_safe_1234@127.0.0.1:5432/miniflux?sslmode=disable' "$work/mf-app-run/miniflux.env" \
+    || fail "miniflux-prepare did not write DATABASE_URL to miniflux.env"
+grep -qx 'ADMIN_USERNAME=shiva' "$work/mf-app-run/miniflux.env" \
+    || fail "miniflux-prepare did not write ADMIN_USERNAME to miniflux.env"
+grep -qx 'ADMIN_PASSWORD=miniflux_admin_pass' "$work/mf-app-run/miniflux.env" \
+    || fail "miniflux-prepare did not write ADMIN_PASSWORD to miniflux.env"
 
-printf 'CURIOFLOW_SECRET_KEY=curioflow-secret-key-at-least-32-chars\n' > "$work/cf-app-creds/curioflow.env"
-if CURIOFLOW_RUN_DIR="$work/cf-app-run" CREDENTIALS_DIRECTORY="$work/cf-app-creds" \
-    "$libexec/curioflow-prepare" 2>/dev/null; then
-    fail "curioflow-prepare accepted missing POSTGRES_PASSWORD"
+printf 'ADMIN_USERNAME=shiva\nADMIN_PASSWORD=miniflux_admin_pass\n' > "$work/mf-app-creds/miniflux.env"
+if MINIFLUX_RUN_DIR="$work/mf-app-run" CREDENTIALS_DIRECTORY="$work/mf-app-creds" \
+    "$libexec/miniflux-prepare" 2>/dev/null; then
+    fail "miniflux-prepare accepted missing POSTGRES_PASSWORD"
 fi
-printf 'POSTGRES_PASSWORD=short\nCURIOFLOW_SECRET_KEY=curioflow-secret-key-at-least-32-chars\n' > "$work/cf-app-creds/curioflow.env"
-if CURIOFLOW_RUN_DIR="$work/cf-app-run" CREDENTIALS_DIRECTORY="$work/cf-app-creds" \
-    "$libexec/curioflow-prepare" 2>/dev/null; then
-    fail "curioflow-prepare accepted short POSTGRES_PASSWORD"
+printf 'POSTGRES_PASSWORD=short\nADMIN_USERNAME=shiva\nADMIN_PASSWORD=miniflux_admin_pass\n' > "$work/mf-app-creds/miniflux.env"
+if MINIFLUX_RUN_DIR="$work/mf-app-run" CREDENTIALS_DIRECTORY="$work/mf-app-creds" \
+    "$libexec/miniflux-prepare" 2>/dev/null; then
+    fail "miniflux-prepare accepted short POSTGRES_PASSWORD"
 fi
-printf 'POSTGRES_PASSWORD=has/slash_not_uri_safe_123\nCURIOFLOW_SECRET_KEY=curioflow-secret-key-at-least-32-chars\n' > "$work/cf-app-creds/curioflow.env"
-if CURIOFLOW_RUN_DIR="$work/cf-app-run" CREDENTIALS_DIRECTORY="$work/cf-app-creds" \
-    "$libexec/curioflow-prepare" 2>/dev/null; then
-    fail "curioflow-prepare accepted non-URI-safe POSTGRES_PASSWORD"
+printf 'POSTGRES_PASSWORD=has/slash_not_uri_safe_123\nADMIN_USERNAME=shiva\nADMIN_PASSWORD=miniflux_admin_pass\n' > "$work/mf-app-creds/miniflux.env"
+if MINIFLUX_RUN_DIR="$work/mf-app-run" CREDENTIALS_DIRECTORY="$work/mf-app-creds" \
+    "$libexec/miniflux-prepare" 2>/dev/null; then
+    fail "miniflux-prepare accepted non-URI-safe POSTGRES_PASSWORD"
 fi
-printf 'POSTGRES_PASSWORD=pg_pass_uri_safe_1234\nCURIOFLOW_SECRET_KEY=too-short\n' > "$work/cf-app-creds/curioflow.env"
-if CURIOFLOW_RUN_DIR="$work/cf-app-run" CREDENTIALS_DIRECTORY="$work/cf-app-creds" \
-    "$libexec/curioflow-prepare" 2>/dev/null; then
-    fail "curioflow-prepare accepted short CURIOFLOW_SECRET_KEY"
+printf 'POSTGRES_PASSWORD=pg_pass_uri_safe_1234\nADMIN_USERNAME=\nADMIN_PASSWORD=miniflux_admin_pass\n' > "$work/mf-app-creds/miniflux.env"
+if MINIFLUX_RUN_DIR="$work/mf-app-run" CREDENTIALS_DIRECTORY="$work/mf-app-creds" \
+    "$libexec/miniflux-prepare" 2>/dev/null; then
+    fail "miniflux-prepare accepted empty ADMIN_USERNAME"
+fi
+printf 'POSTGRES_PASSWORD=pg_pass_uri_safe_1234\nADMIN_USERNAME=shiva\nADMIN_PASSWORD=short\n' > "$work/mf-app-creds/miniflux.env"
+if MINIFLUX_RUN_DIR="$work/mf-app-run" CREDENTIALS_DIRECTORY="$work/mf-app-creds" \
+    "$libexec/miniflux-prepare" 2>/dev/null; then
+    fail "miniflux-prepare accepted short ADMIN_PASSWORD"
 fi
 
-mkdir -p "$work/cf-dumps"
+mkdir -p "$work/mf-dumps"
 cat > "$work/bin/pg-exec-stub" <<'EOF'
 #!/bin/bash
 case "$1" in
@@ -345,16 +352,16 @@ case "$1" in
 esac
 EOF
 chmod +x "$work/bin/pg-exec-stub"
-PATH="$work/bin:$PATH" CURIOFLOW_DUMP_DIR="$work/cf-dumps" CURIOFLOW_PG_EXEC="$work/bin/pg-exec-stub" \
-    "$libexec/curioflow-dump" >/dev/null
-grep -qx 'PGDMP_DUMMY_DATA' "$work/cf-dumps/curioflow.dump" \
-    || fail "curioflow-dump did not write verified dump"
-if PATH="$work/bin:$PATH" STUB_PG_TOC_BAD=1 CURIOFLOW_DUMP_DIR="$work/cf-dumps" CURIOFLOW_PG_EXEC="$work/bin/pg-exec-stub" \
-    "$libexec/curioflow-dump" 2>/dev/null; then
-    fail "curioflow-dump succeeded despite corrupt TOC"
+PATH="$work/bin:$PATH" MINIFLUX_DUMP_DIR="$work/mf-dumps" MINIFLUX_PG_EXEC="$work/bin/pg-exec-stub" \
+    "$libexec/miniflux-dump" >/dev/null
+grep -qx 'PGDMP_DUMMY_DATA' "$work/mf-dumps/miniflux.dump" \
+    || fail "miniflux-dump did not write verified dump"
+if PATH="$work/bin:$PATH" STUB_PG_TOC_BAD=1 MINIFLUX_DUMP_DIR="$work/mf-dumps" MINIFLUX_PG_EXEC="$work/bin/pg-exec-stub" \
+    "$libexec/miniflux-dump" 2>/dev/null; then
+    fail "miniflux-dump succeeded despite corrupt TOC"
 fi
-grep -qx 'PGDMP_DUMMY_DATA' "$work/cf-dumps/curioflow.dump" \
-    || fail "curioflow-dump did not preserve previous dump after verification failure"
+grep -qx 'PGDMP_DUMMY_DATA' "$work/mf-dumps/miniflux.dump" \
+    || fail "miniflux-dump did not preserve previous dump after verification failure"
 
 # --- Test 6: agent-status & agent-journal reject options and bad unit names ---
 if "$libexec/agent-status" --host=evil.example 2>/dev/null; then
@@ -456,11 +463,11 @@ grep -qF 'ℹ️ vaultwarden: setup not done' "$work/health-state/status.txt" \
     || fail "vaultwarden backup was not skipped cleanly"
 grep -qF 'ℹ️ karakeep: setup not done' "$work/health-state/status.txt" \
     || fail "karakeep backup was not skipped cleanly"
-grep -qF 'ℹ️ curioflow: setup not done' "$work/health-state/status.txt" \
-    || fail "curioflow backup was not skipped cleanly"
+grep -qF 'ℹ️ miniflux: setup not done' "$work/health-state/status.txt" \
+    || fail "miniflux backup was not skipped cleanly"
 grep -qF 'ℹ️ routers: setup not done' "$work/health-state/status.txt" \
     || fail "routers was not skipped cleanly"
-awk '/restic:/{r=NR} /drive sync:/{ds=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} /karakeep:/{k=NR} /curioflow:/{cf=NR} END{exit !(r && ds && rt && g && v && k && cf && r < ds && ds < rt && rt < g && g < v && v < k && k < cf)}' \
+awk '/restic:/{r=NR} /drive sync:/{ds=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} /karakeep:/{k=NR} /miniflux:/{mf=NR} END{exit !(r && ds && rt && g && v && k && mf && r < ds && ds < rt && rt < g && g < v && v < k && k < mf)}' \
     "$work/health-state/status.txt" || fail "Backups order wrong: $(cat "$work/health-state/status.txt")"
 grep -q 'by-label/data: passed' "$work/health-state/status.txt" || fail "by-label drive did not resolve to /dev/sdb"
 
@@ -511,8 +518,8 @@ fi
 grep -q 'https://vault.shiva.co/alive' "$CURL_LOG" || fail "missing vaultwarden HTTPS probe"
 grep -q 'https://keep.shiva.co/api/health' "$CURL_LOG" || fail "missing karakeep HTTPS probe"
 grep -q 'https://dashboard.shiva.co/' "$CURL_LOG" || fail "missing beszel-hub HTTPS probe"
-grep -q 'https://read.shiva.co/api/health/ready' "$CURL_LOG" || fail "missing curioflow HTTPS probe"
-awk '/failed units:/{fu=NR} /  ✅ internet$/{in_r=NR} /  ✅ vaultwarden$/{vw=NR} /  ✅ karakeep$/{kk=NR} /  ✅ caddy-health$/{ch=NR} /  ✅ beszel-hub$/{bh=NR} /  ✅ curioflow$/{cf=NR} /certificate \*\.example\.com: expires 2099-12-31/{ct=NR} END{exit !(fu && in_r && vw && kk && ch && bh && cf && ct && fu < in_r && in_r < vw && vw < kk && kk < ch && ch < bh && bh < cf && cf < ct)}' \
+grep -q 'https://read.shiva.co/healthcheck' "$CURL_LOG" || fail "missing miniflux HTTPS probe"
+awk '/failed units:/{fu=NR} /  ✅ internet$/{in_r=NR} /  ✅ vaultwarden$/{vw=NR} /  ✅ karakeep$/{kk=NR} /  ✅ caddy-health$/{ch=NR} /  ✅ beszel-hub$/{bh=NR} /  ✅ miniflux$/{mf=NR} /certificate \*\.example\.com: expires 2099-12-31/{ct=NR} END{exit !(fu && in_r && vw && kk && ch && bh && mf && ct && fu < in_r && in_r < vw && vw < kk && kk < ch && ch < bh && bh < mf && mf < ct)}' \
     "$work/health-state/status.txt" || fail "Services order wrong: $(cat "$work/health-state/status.txt")"
 
 touch "$work/secrets/cloudflared.json.cred"

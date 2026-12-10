@@ -1,5 +1,5 @@
 [Unit]
-Description=Dump the Curioflow database each night
+Description=Dump the Miniflux database each night
 
 [Timer]
 OnCalendar=*-*-* 01:33:00

@@ -1,0 +1,36 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Miniflux RSS reader
+Requires=miniflux-postgres.service
+After=miniflux-postgres.service
+ConditionPathExists=/run/homelab-creds/miniflux/miniflux.env
+ConditionPathIsMountPoint=/var/srv/data
+
+[Container]
+Image=ghcr.io/miniflux/miniflux:latest
+AutoUpdate=registry
+ContainerName=miniflux
+Pod=miniflux.pod
+NoNewPrivileges=true
+DropCapability=ALL
+ReadOnly=true
+ReadOnlyTmpfs=true
+PidsLimit=256
+HealthCmd=/usr/bin/miniflux -healthcheck auto
+HealthInterval=15s
+HealthStartPeriod=30s
+Notify=healthy
+Environment=LISTEN_ADDR=0.0.0.0:8080
+Environment=BASE_URL=https://read.shiva.co
+Environment=RUN_MIGRATIONS=1
+Environment=CREATE_ADMIN=1
+Environment=INTEGRATION_ALLOW_PRIVATE_NETWORKS=1
+Environment=FETCHER_ALLOW_PRIVATE_NETWORKS=1
+Environment=MEDIA_PROXY_MODE=http-only
+EnvironmentFile=/run/homelab-creds/miniflux/miniflux.env
+
+[Service]
+TimeoutStartSec=180s
+Restart=always
+RestartSec=30s
+MemoryMax=256M

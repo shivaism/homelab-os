@@ -510,26 +510,26 @@ fi
 grep -q "no Karakeep dump found" "$work/out" || fail "a missing Karakeep dump was not flagged"
 rm -rf "$work/apps/karakeep"
 
-mkdir -p "$work/apps/curioflow/postgres/pgdata" "$work/apps/curioflow/dumps"
-echo 16 >"$work/apps/curioflow/postgres/pgdata/PG_VERSION"
-touch -t 202001010000 "$work/apps/curioflow/dumps/curioflow.dump"
+mkdir -p "$work/apps/miniflux/postgres/pgdata" "$work/apps/miniflux/dumps"
+echo 16 >"$work/apps/miniflux/postgres/pgdata/PG_VERSION"
+touch -t 202001010000 "$work/apps/miniflux/dumps/miniflux.dump"
 if run_backup; then
     :
 else
     cat "$work/out" >&2
-    fail "a run with a stale Curioflow dump failed"
+    fail "a run with a stale Miniflux dump failed"
 fi
-grep -q "Curioflow dump is older than 2 days" "$work/out" || fail "a stale Curioflow dump was not flagged"
+grep -q "Miniflux dump is older than 2 days" "$work/out" || fail "a stale Miniflux dump was not flagged"
 
-rm "$work/apps/curioflow/dumps/curioflow.dump"
+rm "$work/apps/miniflux/dumps/miniflux.dump"
 if run_backup; then
     :
 else
     cat "$work/out" >&2
-    fail "a run without a Curioflow dump failed"
+    fail "a run without a Miniflux dump failed"
 fi
-grep -q "no Curioflow dump found" "$work/out" || fail "a missing Curioflow dump was not flagged"
-rm -rf "$work/apps/curioflow"
+grep -q "no Miniflux dump found" "$work/out" || fail "a missing Miniflux dump was not flagged"
+rm -rf "$work/apps/miniflux"
 
 # --- unmounted /var/srv/data refuses before mounting or running rsync ---
 reset_drive

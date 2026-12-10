@@ -54,7 +54,7 @@
                     "type": "insecureAcceptAnything"
                 }
             ],
-            "ghcr.io/zellux/curioflow-web": [
+            "ghcr.io/miniflux/miniflux": [
                 {
                     "type": "insecureAcceptAnything"
                 }

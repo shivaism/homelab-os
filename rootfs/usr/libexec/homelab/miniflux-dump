@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Writes a consistent custom-format PostgreSQL dump of Miniflux for restic and cold backups.
+# Runs pg_dump inside miniflux-postgres so the client matches PostgreSQL 16 cleanly.
+set -euo pipefail
+umask 077
+
+dir="${MINIFLUX_DUMP_DIR:-/var/srv/data/Apps/miniflux/dumps}"
+tmp="$dir/miniflux.dump.tmp"
+machine="${MINIFLUX_MACHINE:-miniflux@}"
+
+run_in_pg() {
+    if [ -n "${MINIFLUX_PG_EXEC:-}" ]; then
+        "$MINIFLUX_PG_EXEC" "$@"
+    else
+        systemd-run --user -M "$machine" --wait --pipe --quiet \
+            /usr/bin/podman exec -i miniflux-postgres "$@"
+    fi
+}
+
+mkdir -p "$dir"
+rm -f "$tmp"
+trap 'rm -f "$tmp"' EXIT
+
+run_in_pg pg_dump -U miniflux -d miniflux -Fc < /dev/null > "$tmp"
+
+if [ ! -s "$tmp" ] || ! toc="$(run_in_pg pg_restore --list < "$tmp")" || ! printf '%s\n' "$toc" | grep -q 'Format: CUSTOM'; then
+    rm -f "$tmp"
+    echo "dump verification failed; keeping the previous dump" >&2
+    exit 1
+fi
+
+chmod 0600 "$tmp"
+if [ "$(id -u)" -eq 0 ]; then
+    chown miniflux:miniflux "$tmp"
+fi
+mv -f "$tmp" "$dir/miniflux.dump"
+bytes="$(stat -c %s "$dir/miniflux.dump")"
+echo "dumped $bytes bytes to $dir/miniflux.dump"

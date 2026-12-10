@@ -118,7 +118,7 @@ import /etc/caddy/allowed.caddyfile
 	@photos host photos.shiva.co
 	@beszel host dashboard.shiva.co
 	@karakeep host keep.shiva.co
-	@curioflow host read.shiva.co
+	@miniflux host read.shiva.co
 
 	handle @vault {
 		handle @home {
@@ -180,7 +180,7 @@ import /etc/caddy/allowed.caddyfile
 		respond 403
 	}
 
-	handle @curioflow {
+	handle @miniflux {
 		handle @home {
 			reverse_proxy 127.0.0.1:3010 {
 				header_up X-Real-IP {remote_host}

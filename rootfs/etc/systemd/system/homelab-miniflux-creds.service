@@ -1,0 +1,20 @@
+[Unit]
+Description=Decrypt Miniflux secrets for the rootless miniflux user
+After=local-fs.target systemd-sysusers.service homelab-creds-sync.service
+Before=user@907.service
+ConditionPathExists=/var/lib/homelab/secrets/miniflux.env.cred
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+LoadCredentialEncrypted=miniflux.env:/var/lib/homelab/secrets/miniflux.env.cred
+ExecStart=/usr/libexec/homelab/miniflux-prepare
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

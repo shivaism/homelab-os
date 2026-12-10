@@ -426,14 +426,14 @@ check_dump_age() {
             warn "no Karakeep dump found at $kdump"
         fi
     fi
-    local cdump="$apps/curioflow/dumps/curioflow.dump"
-    if [ -e "$apps/curioflow/postgres/pgdata/PG_VERSION" ]; then
-        if [ -e "$cdump" ]; then
-            if [ -n "$(find "$cdump" -mmin +2880)" ]; then
-                warn "the Curioflow dump is older than 2 days — the dump job may have stopped"
+    local mdump="$apps/miniflux/dumps/miniflux.dump"
+    if [ -e "$apps/miniflux/postgres/pgdata/PG_VERSION" ]; then
+        if [ -e "$mdump" ]; then
+            if [ -n "$(find "$mdump" -mmin +2880)" ]; then
+                warn "the Miniflux dump is older than 2 days — the dump job may have stopped"
             fi
         else
-            warn "no Curioflow dump found at $cdump"
+            warn "no Miniflux dump found at $mdump"
         fi
     fi
     # The oracle stage is only expected once the pull side is set up (the .cred exists);
@@ -472,8 +472,8 @@ write_recover_and_manifest() {
         echo "    (karakeep/meili/): only the nightly dump in Apps/karakeep/dumps/db.db and"
         echo "    Apps/karakeep/data/assets/ are copied; restore dumps/db.db to data/db.db and"
         echo "    reindex Meilisearch"
-        echo "  - the live Curioflow PostgreSQL cluster (curioflow/postgres/): only the nightly"
-        echo "    dump in Apps/curioflow/dumps/curioflow.dump and Apps/curioflow/storage/ are copied"
+        echo "  - the live Miniflux PostgreSQL cluster (miniflux/postgres/): only the nightly"
+        echo "    dump in Apps/miniflux/dumps/miniflux.dump is copied"
         echo "  - state/secrets/credential.secret: the systemd-creds host key stays in the"
         echo "    Vaultwarden vault, so the .cred files here are ciphertext until it is fetched"
         echo "  - state/backups/oracle/ holds the Oracle VM's backup stage: plaintext WireGuard"

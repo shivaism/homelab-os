@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Prepare /run/homelab-creds/miniflux/{postgres.env,miniflux.env} from the encrypted
+# miniflux.env credential before user@907.service starts.
+set -euo pipefail
+umask 077
+
+RUN_DIR="${MINIFLUX_RUN_DIR:-/run/homelab-creds/miniflux}"
+CRED_SRC="${CREDENTIALS_DIRECTORY:-/run/credentials/homelab-miniflux-creds.service}/miniflux.env"
+
+[ -s "$CRED_SRC" ] || {
+    echo "missing decrypted miniflux credentials at $CRED_SRC" >&2
+    exit 1
+}
+
+pg_pass="$(awk -F= '/^[[:space:]]*POSTGRES_PASSWORD=/ { sub(/^[^=]*=/, ""); print; exit }' "$CRED_SRC")"
+admin_user="$(awk -F= '/^[[:space:]]*ADMIN_USERNAME=/ { sub(/^[^=]*=/, ""); print; exit }' "$CRED_SRC")"
+admin_pass="$(awk -F= '/^[[:space:]]*ADMIN_PASSWORD=/ { sub(/^[^=]*=/, ""); print; exit }' "$CRED_SRC")"
+
+if [ "${#pg_pass}" -lt 16 ] || [[ ! "$pg_pass" =~ ^[A-Za-z0-9._~-]+$ ]]; then
+    echo "POSTGRES_PASSWORD must be at least 16 URI-safe characters ([A-Za-z0-9._~-]+) in $CRED_SRC" >&2
+    exit 1
+fi
+if [ -z "$admin_user" ] || [[ "$admin_user" == *[[:space:]]* ]]; then
+    echo "ADMIN_USERNAME must be non-empty without whitespace in $CRED_SRC" >&2
+    exit 1
+fi
+if [ "${#admin_pass}" -lt 12 ] || [[ "$admin_pass" == *[[:space:]]* ]]; then
+    echo "ADMIN_PASSWORD must be at least 12 non-whitespace characters in $CRED_SRC" >&2
+    exit 1
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+    # Keep parent /run/homelab-creds 0755 so sibling service users (caddy, karakeep, miniflux) can traverse it under umask 077.
+    install -d -m 0755 -o root -g root "$(dirname "$RUN_DIR")"
+    install -d -m 0700 -o miniflux -g miniflux "$RUN_DIR"
+else
+    mkdir -p "$RUN_DIR"
+    chmod 0700 "$RUN_DIR"
+fi
+
+tmp_pg="$RUN_DIR/postgres.env.tmp"
+tmp_app="$RUN_DIR/miniflux.env.tmp"
+printf 'POSTGRES_DB=miniflux\nPOSTGRES_USER=miniflux\nPOSTGRES_PASSWORD=%s\n' "$pg_pass" > "$tmp_pg"
+printf 'DATABASE_URL=postgres://miniflux:%s@127.0.0.1:5432/miniflux?sslmode=disable\nADMIN_USERNAME=%s\nADMIN_PASSWORD=%s\n' \
+    "$pg_pass" "$admin_user" "$admin_pass" > "$tmp_app"
+chmod 0400 "$tmp_pg" "$tmp_app"
+if [ "$(id -u)" -eq 0 ]; then
+    chown miniflux:miniflux "$tmp_pg" "$tmp_app"
+fi
+mv -f "$tmp_pg" "$RUN_DIR/postgres.env"
+mv -f "$tmp_app" "$RUN_DIR/miniflux.env"

@@ -1,13 +1,13 @@
 [Unit]
 StartLimitIntervalSec=0
-Description=Curioflow reader pod
-ConditionPathExists=/run/homelab-creds/curioflow/curioflow.env
+Description=Miniflux RSS reader pod
+ConditionPathExists=/run/homelab-creds/miniflux/miniflux.env
 ConditionPathIsMountPoint=/var/srv/data
 
 [Pod]
-# Publish only Curioflow's web/API port on host loopback (:3010 since Karakeep uses :3000);
+# Publish only Miniflux's HTTP port on host loopback (:3010 since Karakeep uses :3000);
 # PostgreSQL (:5432) stays internal to the pod's shared loopback namespace.
-PublishPort=127.0.0.1:3010:3000
+PublishPort=127.0.0.1:3010:8080
 
 [Service]
 Restart=always

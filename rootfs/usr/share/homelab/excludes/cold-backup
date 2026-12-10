@@ -28,5 +28,5 @@
 /karakeep/data/db.db*
 /karakeep/meili
 
-# Live Curioflow PostgreSQL data dir (use curioflow/dumps/curioflow.dump; curioflow/storage/ stays included).
-/curioflow/postgres
+# Live Miniflux PostgreSQL data dir (use miniflux/dumps/miniflux.dump).
+/miniflux/postgres

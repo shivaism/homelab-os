@@ -135,7 +135,7 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-caddy-creds.service \
         homelab-cloudflared-creds.service \
         homelab-karakeep-creds.service \
-        homelab-curioflow-creds.service \
+        homelab-miniflux-creds.service \
         photos-review.service \
         homelab-photos-ingest.timer \
         homelab-photos-ingest.path \
@@ -148,7 +148,8 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-upgrade-verify.service \
         homelab-vaultwarden-dump.timer \
         homelab-karakeep-dump.timer \
-        homelab-curioflow-dump.timer \
+        homelab-miniflux-dump.timer \
+        homelab-miniflux-summarise.timer \
         homelab-karakeep-organise.timer \
         homelab-karakeep-prune.timer \
         homelab-restic-backup.timer \

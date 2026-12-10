@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Unit tests for miniflux-summarise:
+#   - Eligibility filtering (already summarised, too short, too old)
+#   - Gemini JSON parsing and HTML escaping of special characters
+#   - PUT /v1/entries/{id} handling (201 Created) and --dry-run mode
+#   - Missing GEMINI_API_KEY rejection
+#
+# Usage: scripts/test-miniflux-summarise.sh
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+script="$repo/rootfs/usr/libexec/homelab/miniflux-summarise"
+
+work="$(mktemp -d)"
+server_pid=""
+cleanup() {
+    if [ -n "$server_pid" ]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+python3 - "$work" <<'PY' &
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+work = Path(sys.argv[1])
+now = datetime.now(timezone.utc)
+fresh = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+old = (now - timedelta(hours=72)).isoformat().replace("+00:00", "Z")
+long_body = "<p>" + ("Detailed technical analysis of systems and kernels. " * 20) + "</p>"
+
+ENTRIES = [
+    {"id": 1, "title": "Eligible Entry", "published_at": fresh, "content": long_body},
+    {
+        "id": 2,
+        "title": "Already Summarised",
+        "published_at": fresh,
+        "content": "<blockquote><p><strong>AI Summary</strong> &mdash; Existing</p></blockquote>" + long_body,
+    },
+    {"id": 3, "title": "Too Short", "published_at": fresh, "content": "<p>Short note.</p>"},
+    {"id": 4, "title": "Too Old", "published_at": old, "content": long_body},
+]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):  # noqa: A002
+        return
+
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode("utf-8")
+        return json.loads(raw)
+
+    def do_GET(self):
+        if self.path.startswith("/v1/entries"):
+            if self.headers.get("X-Auth-Token") != "test-mf-key":
+                self.send_response(401)
+                self.end_headers()
+                return
+            body = json.dumps({"total": len(ENTRIES), "entries": ENTRIES}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path == "/v1beta/openai/chat/completions":
+            if self.headers.get("Authorization") != "Bearer test-gemini-key":
+                self.send_response(401)
+                self.end_headers()
+                return
+            _ = self._read_json()
+            reply = json.dumps({
+                "overview": "Overview with <script>alert(1)</script> & details.",
+                "points": ["Point <b>one</b>", "Point two"],
+            })
+            body = json.dumps({"choices": [{"message": {"content": reply}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_PUT(self):
+        if self.path.startswith("/v1/entries/"):
+            if self.headers.get("X-Auth-Token") != "test-mf-key":
+                self.send_response(401)
+                self.end_headers()
+                return
+            entry_id = self.path.rsplit("/", 1)[-1]
+            payload = self._read_json()
+            with (work / "puts.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"id": entry_id, "payload": payload}) + "\n")
+            self.send_response(201)
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+(work / "port").write_text(str(server.server_port), encoding="utf-8")
+server.serve_forever()
+PY
+server_pid="$!"
+
+for _ in $(seq 1 50); do
+    [ -s "$work/port" ] && break
+    sleep 0.1
+done
+[ -s "$work/port" ] || fail "mock server did not start"
+port="$(cat "$work/port")"
+
+cat > "$work/ai.env" <<EOF
+MINIFLUX_API_KEY=test-mf-key
+GEMINI_API_KEY=test-gemini-key
+MINIFLUX_URL=http://127.0.0.1:${port}
+GEMINI_BASE_URL=http://127.0.0.1:${port}/v1beta/openai
+EOF
+
+# --- 1. --dry-run summarises without writing PUTs ---
+: > "$work/puts.jsonl"
+out="$(MINIFLUX_AI_ENV="$work/ai.env" "$script" --dry-run)"
+grep -qx 'miniflux-summarise: summarised=1 skipped=3 failed=0' <<< "$out" \
+    || fail "unexpected dry-run summary: $out"
+[ ! -s "$work/puts.jsonl" ] || fail "--dry-run sent PUT requests"
+
+# --- 2. Live run prepends escaped AI summary on eligible entry ---
+out="$(MINIFLUX_AI_ENV="$work/ai.env" "$script")"
+grep -qx 'miniflux-summarise: summarised=1 skipped=3 failed=0' <<< "$out" \
+    || fail "unexpected live summary: $out"
+[ "$(wc -l < "$work/puts.jsonl" | tr -d ' ')" = "1" ] \
+    || fail "expected exactly 1 PUT request: $(cat "$work/puts.jsonl")"
+python3 - "$work/puts.jsonl" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+rec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()[0])
+assert rec["id"] == "1", rec
+content = rec["payload"]["content"]
+assert content.startswith("<blockquote><p><strong>AI Summary</strong> &mdash; "), content
+assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; details." in content, content
+assert "<script>" not in content, content
+assert "&lt;b&gt;one&lt;/b&gt;" in content, content
+assert "Detailed technical analysis of systems and kernels." in content, content
+PY
+
+# --- 3. Missing GEMINI_API_KEY fails cleanly ---
+printf 'MINIFLUX_API_KEY=test-mf-key\n' > "$work/bad.env"
+if MINIFLUX_AI_ENV="$work/bad.env" "$script" 2>/dev/null; then
+    fail "accepted missing GEMINI_API_KEY"
+fi
+
+echo "PASS: all miniflux-summarise checks passed"

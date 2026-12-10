@@ -11,5 +11,5 @@ vaultwarden/db.sqlite3*
 /var/srv/data/Apps/karakeep/data/db.db*
 /var/srv/data/Apps/karakeep/meili
 
-# Live Curioflow PostgreSQL data dir (backed up via curioflow/dumps/curioflow.dump; curioflow/storage/ stays included).
-/var/srv/data/Apps/curioflow/postgres
+# Live Miniflux PostgreSQL data dir (backed up via miniflux/dumps/miniflux.dump).
+/var/srv/data/Apps/miniflux/postgres
