@@ -48,7 +48,7 @@ from photos_common import (  # noqa: E402
     sha256,
 )
 
-os.umask(0o002)
+os.umask(0o007)
 
 NAME_MAX = 255
 AT_FDCWD = -100
@@ -196,6 +196,7 @@ def main() -> int:
         )
 
         # Snapshot top-level regular non-dot files in inbox.
+        reviewed_names = {entry_name for (_, entry_name) in reviewed.values() if entry_name}
         cutoff = time.time() - 60.0
         files: list[Path] = []
         recent = 0
@@ -207,6 +208,13 @@ def main() -> int:
             except OSError:
                 continue
             if mtime > cutoff:
+                if entry.name in reviewed_names and is_media(entry.name):
+                    try:
+                        if sha256(entry) in reviewed:
+                            files.append(entry)
+                            continue
+                    except OSError:
+                        pass
                 log(f"waiting, changed in the last minute: {entry.name}")
                 recent += 1
             else:

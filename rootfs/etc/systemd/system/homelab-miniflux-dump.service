@@ -1,7 +1,7 @@
 [Unit]
 Description=Dump the Miniflux PostgreSQL database for backup
 Requires=var-srv-data.mount
-After=var-srv-data.mount homelab-data-dirs.service
+After=var-srv-data.mount homelab-data-dirs.service user@907.service
 ConditionPathExists=/var/srv/data/Apps/miniflux/postgres/pgdata/PG_VERSION
 
 [Service]

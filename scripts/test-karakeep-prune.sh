@@ -114,6 +114,9 @@ INSERT INTO bookmarks (id, createdAt, favourited, userId, type) VALUES
   ('bm_fav', 4000000, 1, 'u1', 'link'),
   ('bm_other_user', 4000000, 0, 'u2', 'link');
 
+INSERT INTO bookmarks (id, createdAt, archived, favourited, userId, type) VALUES
+  ('bm_archived_rl', 4000000, 1, 0, 'u1', 'link');
+
 INSERT INTO bookmarksInLists (bookmarkId, listId, addedAt) VALUES
   ('bm_del_link', 'rl1', 4000000),
   ('bm_del_link', 'smart1', 4000000),
@@ -122,6 +125,7 @@ INSERT INTO bookmarksInLists (bookmarkId, listId, addedAt) VALUES
   ('bm_multi', 'arch1', 4000000),
   ('bm_recent_add', 'rl1', 9500000),
   ('bm_fav', 'rl1', 4000000),
+  ('bm_archived_rl', 'rl1', 4000000),
   ('bm_other_user', 'rl2', 4000000);
 SQL
 

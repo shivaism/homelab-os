@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Weekly cleanup for Karakeep's "Read Later" manual list:
-#   - skips favourited items (favourited = 1)
+#   - skips favourited (favourited = 1) and archived (archived = 1) items
 #   - for items added >60 days ago that also belong to another manual list:
 #     removes them from "Read Later" only (DELETE /api/v1/lists/{listId}/bookmarks/{id})
 #   - for items added >60 days ago in "Read Later" only:
@@ -87,6 +87,7 @@ FROM bookmarksInLists bil
 JOIN bookmarks b ON b.id = bil.bookmarkId
 WHERE bil.listId = '$list_id'
   AND b.userId = '$user_id'
+  AND b.archived = 0
   AND b.favourited = 0
   AND COALESCE(bil.addedAt, b.createdAt) <= $cutoff
 ORDER BY COALESCE(bil.addedAt, b.createdAt) ASC, b.id ASC;

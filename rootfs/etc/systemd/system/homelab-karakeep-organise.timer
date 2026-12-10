@@ -3,8 +3,8 @@ Description=Organise Karakeep bookmarks twice daily
 
 [Timer]
 # Twice daily at 06:00 and 18:00 KST, clear of the nightly backup window and Sunday 00:45 karakeep-prune.
+# Not Persistent: skips catch-up right at boot while Karakeep is still starting.
 OnCalendar=*-*-* 06,18:00:00
-Persistent=true
 
 [Install]
 WantedBy=timers.target

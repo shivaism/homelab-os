@@ -6,7 +6,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/homelab-digest
-TimeoutStartSec=60
+TimeoutStartSec=120
 ProtectSystem=strict
 # Hide user homes while keeping /root/.ssh/config reachable for oracle-status.
 InaccessiblePaths=-/home -/var/home

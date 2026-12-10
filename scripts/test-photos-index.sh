@@ -58,4 +58,17 @@ python3 "$index" > "$work/prune.log"
 grep -q "pruned 2 stale manifest line(s)" "$work/prune.log" \
     || fail "the run did not report the pruned lines"
 
+# Reused rel path: an earlier superseded entry for the same rel is pruned rather than
+# having its sha overwritten to match the newer file.
+printf '{"orig": "old_orig", "sha": "old_sha", "rel": "2020/01/a.jpg"}\n' >> "$PHOTOS_STATE/manifest"
+mv "$PHOTOS_STATE/manifest" "$work/m.tmp"
+{ printf '{"orig": "old_orig", "sha": "old_sha", "rel": "2020/01/a.jpg"}\n'; cat "$work/m.tmp"; } \
+    | head -n 4 > "$PHOTOS_STATE/manifest"
+python3 "$index" > "$work/dedup.log"
+grep -q "pruned 1 stale manifest line(s)" "$work/dedup.log" \
+    || fail "photos-index did not prune superseded duplicate rel line: $(cat "$work/dedup.log")"
+if grep -q '"orig": "old_orig"' "$PHOTOS_STATE/manifest"; then
+    fail "photos-index retained superseded entry for reused rel"
+fi
+
 echo "photos-index: PASS"

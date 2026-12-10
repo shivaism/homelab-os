@@ -98,4 +98,121 @@ grep -q "ingest-ran" "$work/State/.ingest-log" || fail "the run's output is miss
 grep -q "ingest-warning" "$work/State/.ingest-log" || fail "the run's error output is missing from .ingest-log"
 grep -q "ingest-ran" "$work/journal-out" || fail "the run's output did not reach stdout/journal"
 
+# index.html keeps #status outside #editor so warnings remain visible after save.
+python3 - "$static/index.html" <<'PY'
+import sys
+html = open(sys.argv[1], encoding="utf-8").read()
+status_pos = html.index('id="status"')
+editor_pos = html.index('id="editor"')
+assert status_pos < editor_pos, "status element must sit outside #editor"
+PY
+
+# Security boundaries: unknown Host, cross-site Origin, path traversal, and symlink on /thumb/.
+bad_host_code="$(curl -s -H "Host: evil.example" -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/")"
+[ "$bad_host_code" = 403 ] || fail "unknown Host was not rejected with 403 ($bad_host_code)"
+
+bad_origin_code="$(curl -s -H "Host: $host" -H "Origin: https://evil.example" -H "Content-Type: application/json" \
+    -d '{}' -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:$port/api/ingest")"
+[ "$bad_origin_code" = 403 ] || fail "cross-site Origin was not rejected with 403 ($bad_origin_code)"
+
+ln -s /etc/passwd "$work/Scratch/Inbox/sym.jpg"
+for bad_thumb in "/thumb/..%2fetc%2fpasswd" "/thumb/sym.jpg"; do
+    tcode="$(curl -s -H "Host: $host" -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port$bad_thumb")"
+    [ "$tcode" = 404 ] || fail "bad thumb path $bad_thumb was not 404 ($tcode)"
+done
+rm -f "$work/Scratch/Inbox/sym.jpg"
+
+# Stale running status (>60s old with unlocked .ingest.lock) reports interrupted.
+printf '{"state":"running","started":"2020-01-01T00:00:00"}\n' > "$work/State/.ingest-status"
+get /api/ingest > /dev/null
+grep -q '"state": "interrupted"' "$work/body" || fail "stale running state did not report interrupted: $(cat "$work/body")"
+
+# POST /api/save validation, GPS tag formatting (video vs image), .review recording, and IngestBusy lock.
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+pid=""
+
+mkdir -p "$work/stub-bin"
+cat > "$work/stub-bin/exiftool" <<'EOF'
+#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if "-j" in args:
+    path = args[-1]
+    if path.endswith(".mp4"):
+        print(json.dumps([{"SourceFile": path, "DateTimeOriginal": "2024/05"}]))
+    else:
+        print(json.dumps([{"SourceFile": path, "DateTimeOriginal": "2024/05"}]))
+elif "-overwrite_original" in args:
+    with open(args[-2] if args[-1].startswith("-") else args[-1], "ab") as fh:
+        fh.write(b"\0")
+    log_path = __import__("os").environ.get("EXIFTOOL_ARG_LOG")
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write("\t".join(args) + "\n")
+EOF
+chmod +x "$work/stub-bin/exiftool"
+
+printf 'video bytes' > "$work/Scratch/Inbox/VID-20240501-WA0001.mp4"
+printf 'img bytes' > "$work/Scratch/Inbox/IMG-20240501-WA0001.jpg"
+export EXIFTOOL_ARG_LOG="$work/exiftool.args"
+: > "$EXIFTOOL_ARG_LOG"
+
+PATH="$work/stub-bin:$PATH" PHOTOS_SCRATCH="$work/Scratch" PHOTOS_STATE="$work/State" \
+    PHOTOS_REVIEW_STATIC="$static" PHOTOS_REVIEW_CACHE="$work/cache" \
+    PHOTOS_REVIEW_PORT="$port" PHOTOS_REVIEW_HOSTS="$host" \
+    python3 "$repo/rootfs/usr/libexec/homelab/photos-review" 2> "$work/log2" &
+pid=$!
+for _ in $(seq 1 50); do
+    curl -s -o /dev/null -H "Host: $host" "http://127.0.0.1:$port/" && break
+    sleep 0.2
+done
+
+# GET /api/pending lists undated/WhatsApp files.
+status="$(get /api/pending)"
+[ "${status%% *}" = 200 ] || fail "/api/pending failed ($status)"
+grep -q 'IMG-20240501-WA0001.jpg' "$work/body" || fail "/api/pending missing WhatsApp image"
+grep -q 'VID-20240501-WA0001.mp4' "$work/body" || fail "/api/pending missing WhatsApp video"
+
+# Invalid date returns 400.
+bad_save="$(curl -s -H "Host: $host" -H "Content-Type: application/json" \
+    -d '{"name":"IMG-20240501-WA0001.jpg","date":"2024-99-99","time":"12:00","offset":"+07:00"}' \
+    -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:$port/api/save")"
+[ "$bad_save" = 400 ] || fail "invalid date did not return 400 ($bad_save)"
+
+# Save Southern/Eastern image coordinates with signed tags + later-date warning.
+ok_img="$(curl -s -H "Host: $host" -H "Content-Type: application/json" \
+    -d '{"name":"IMG-20240501-WA0001.jpg","date":"2024-05-10","time":"12:00","offset":"+07:00","lat":-6.2,"lon":106.8}' \
+    -w "\n%{http_code}" -X POST "http://127.0.0.1:$port/api/save")"
+[ "$(printf '%s\n' "$ok_img" | tail -n 1)" = 200 ] || fail "image save failed: $ok_img"
+printf '%s\n' "$ok_img" | grep -q 'saved or received' || fail "missing WhatsApp date warning: $ok_img"
+grep -qF -- '-GPSLatitude*=-6.2' "$EXIFTOOL_ARG_LOG" || fail "image save missing signed -GPSLatitude*="
+grep -qF '"IMG-20240501-WA0001.jpg"' "$work/State/.review" || fail "image save did not record .review"
+
+# Save Southern/Eastern video coordinates using QuickTime GPSCoordinates.
+ok_vid="$(curl -s -H "Host: $host" -H "Content-Type: application/json" \
+    -d '{"name":"VID-20240501-WA0001.mp4","date":"2024-05-01","time":"12:00","offset":"+07:00","lat":-6.2,"lon":-106.8}' \
+    -w "\n%{http_code}" -X POST "http://127.0.0.1:$port/api/save")"
+[ "$(printf '%s\n' "$ok_vid" | tail -n 1)" = 200 ] || fail "video save failed: $ok_vid"
+grep -qF -- '-Keys:GPSCoordinates=-6.2, -106.8' "$EXIFTOOL_ARG_LOG" || fail "video save missing QuickTime Keys:GPSCoordinates"
+
+# Held .ingest.lock causes POST /api/save to return 503 IngestBusy.
+python3 - "$work/State/.ingest.lock" "$port" "$host" <<'PY'
+import fcntl, sys, urllib.error, urllib.request
+lock_path, port, host = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(lock_path, "a") as fh:
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/save",
+        data=b'{"name":"IMG-20240501-WA0001.jpg","date":"2024-05-01","time":"12:00","offset":"+07:00"}',
+        headers={"Host": host, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=5)
+        raise SystemExit("expected 503 when .ingest.lock is held")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 503, f"expected 503, got {exc.code}"
+PY
+
 echo "photos-review serving: PASS"

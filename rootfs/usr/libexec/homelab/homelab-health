@@ -389,57 +389,12 @@ check_photos() {
     fi
 }
 
-# The photo upload to Google Photos, in two views. While a run is active, the job writes a
-# live status file (see gotohp-upload) and the note carries its progress; a run that
-# completes no file for 3 hours is stuck. Whole-archive uploads take days, so quiet hours
-# are normal and must not alert — but ledgered runs take minutes, so what the weekly digest
-# almost always carries instead is the outcome line: the last finished run's counts, read
-# from the same file once the service is no longer active. homelab-health reads as root;
-# the gotohp user writes.
-check_gotohp_pending() {
-    mountpoint -q "$DATA_ROOT" && [ -d "$DATA_ROOT/Photos" ] || return 0
-    local pending_note
-    pending_note="$(python3 - "$DATA_ROOT/Photos" "$GOTOHP_STATE/upload-ledger" <<'PY' 2>/dev/null || true
-import os, stat, sys
-photos_dir = os.fsencode(sys.argv[1])
-ledger_path = sys.argv[2]
-exts = {
-    b".jpg", b".jpeg", b".png", b".heic", b".heif", b".webp", b".gif", b".dng",
-    b".mp4", b".mov", b".m4v", b".3gp", b".avi", b".wmv", b".mpg",
-}
-ledger = set()
-try:
-    with open(ledger_path, "rb") as f:
-        ledger = {r for r in f.read().split(b"\0") if r}
-except OSError:
-    pass
-total = 0
-pending = 0
-for cur, dirs, files in os.walk(photos_dir):
-    dirs[:] = [d for d in dirs if not d.startswith(b".")]
-    for fn in files:
-        if fn.startswith(b".") or os.path.splitext(fn)[1].lower() not in exts:
-            continue
-        p = os.path.join(cur, fn)
-        try:
-            st = os.lstat(p)
-        except OSError:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        total += 1
-        rec = b"%d\t%d.%09d0\t%s" % (
-            st.st_size, st.st_mtime_ns // 1_000_000_000, st.st_mtime_ns % 1_000_000_000, p
-        )
-        if rec not in ledger:
-            pending += 1
-icon = "✅" if pending == 0 else "⏳"
-print(f"{icon} backup pending: {pending:,} of {total:,}")
-PY
-    )"
-    [ -n "$pending_note" ] && note "$pending_note"
-}
-
+# The photo upload to Google Photos. While a run is active, the job writes a live status
+# file (see gotohp-upload) and the note carries its progress; a run that completes no file
+# for 3 hours is stuck. Whole-archive uploads take days, so quiet hours are normal and must
+# not alert — but ledgered runs take minutes, so what the weekly digest almost always
+# carries instead is the outcome line: the last finished run's counts, read from the same
+# file once the service is no longer active. homelab-health reads as root; the gotohp user writes.
 check_gotohp() {
     local status_file="$GOTOHP_STATE/upload-status.json" row
     # homelab-gotohp-upload.service is Type=oneshot, so its ActiveState is "activating"
@@ -535,6 +490,7 @@ send_alerts() {
     done
 
     # Retry any real-time SMART alert whose immediate delivery failed during a network blip.
+    # Stop on the first failed send so an outage does not queue-stall the whole health run.
     local sf stitle sbody
     for sf in "$SMART_PENDING_DIR"/*.alert; do
         [ -f "$sf" ] || continue
@@ -542,31 +498,25 @@ send_alerts() {
         { IFS= read -r stitle || true; sbody="$(cat)"; } < "$sf"
         if "$NOTIFY" high "${stitle:-SMART warning}" "$sbody" < /dev/null; then
             rm -f "$sf"
+        else
+            break
         fi
     done
 }
 
 check_security() {
     command -v journalctl >/dev/null 2>&1 || return 0
-    local vw_1h=0 ssh_1h=0 smb_1h=0 sudo_1h=0 local_1h=0 n
+    local vw_1h=0 ssh_1h=0 smb_1h=0 sudo_1h=0 local_1h=0
 
-    vw_1h="$({ journalctl SYSLOG_IDENTIFIER=systemd-vaultwarden --since '1 hour ago' --no-pager 2>/dev/null || true; } \
-        | grep -cE '\[vaultwarden::api::(identity|core::accounts)\]\[ERROR\]' || true)"
-    case "$vw_1h" in ''|*[!0-9]*) vw_1h=0 ;; esac
+    vw_1h="$(count_vaultwarden_auth_failures '1 hour ago')"
     if [ "$vw_1h" -ge 5 ]; then
         raise "security-vaultwarden-auth" high "Vaultwarden recorded $vw_1h failed auth attempts in the past hour"
     fi
 
-    ssh_1h="$({ journalctl -u sshd.service --since '1 hour ago' --no-pager 2>/dev/null || true; } \
-        | grep -cE 'Failed (password|publickey)|Invalid user |not allowed because|Connection closed by invalid user|maximum authentication attempts' || true)"
-    smb_1h="$({ journalctl -u smb.service --since '1 hour ago' --no-pager 2>/dev/null || true; } \
-        | grep -cE 'NT_STATUS_(WRONG_PASSWORD|LOGON_FAILURE|NO_SUCH_USER)|authentication for user .* FAILED' || true)"
-    sudo_1h="$({ journalctl SYSLOG_IDENTIFIER=sudo --since '1 hour ago' --no-pager 2>/dev/null || true; } \
-        | grep -cE 'authentication failure|command not allowed|NOT in sudoers' || true)"
-    for n in "$ssh_1h" "$smb_1h" "$sudo_1h"; do
-        case "$n" in ''|*[!0-9]*) n=0 ;; esac
-        local_1h=$((local_1h + n))
-    done
+    ssh_1h="$(count_ssh_auth_failures '1 hour ago')"
+    smb_1h="$(count_smb_auth_failures '1 hour ago')"
+    sudo_1h="$(count_sudo_auth_failures '1 hour ago')"
+    local_1h=$((ssh_1h + smb_1h + sudo_1h))
     if [ "$local_1h" -ge 3 ]; then
         raise "security-local-auth" high "Homelab recorded $local_1h failed SSH/Samba/sudo auth attempts in the past hour"
     fi
@@ -608,14 +558,13 @@ check_backups
 section Photos
 check_photos
 check_gotohp
-check_gotohp_pending
 section Services
 check_units
 check_probes
 check_cert
 check_security
-send_alerts
 write_status
+send_alerts
 
 # The heartbeat means this check ran, not that everything is healthy. If the server
 # goes down, the pings stop, and healthchecks.io alerts.

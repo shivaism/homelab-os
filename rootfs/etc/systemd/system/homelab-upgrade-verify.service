@@ -1,7 +1,8 @@
 [Unit]
 Description=Check that a requested upgrade applied, and report the result
+Requires=boot-complete.target
 Wants=network-online.target
-After=network-online.target
+After=boot-complete.target network-online.target
 
 [Service]
 Type=oneshot
@@ -15,4 +16,4 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=boot-complete.target

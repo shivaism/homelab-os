@@ -121,6 +121,41 @@ if [ "$(deployment_index pending)" != "0" ]; then
 fi
 say "The new deployment is the default (index 0)."
 
+if [ "$unattended" = 1 ]; then
+    wait_budget="${HOMELAB_UPGRADE_WAIT_SECS:-1800}"
+    poll_secs="${HOMELAB_UPGRADE_POLL_SECS:-15}"
+    waited=0
+    while :; do
+        busy_unit=""
+        for u in \
+            homelab-restic-backup.service \
+            homelab-restic-check.service \
+            homelab-drive-sync.service \
+            homelab-oracle-backup.service \
+            homelab-router-backup.service \
+            homelab-vaultwarden-dump.service \
+            homelab-karakeep-dump.service \
+            homelab-miniflux-dump.service \
+            homelab-gotohp-upload.service \
+            github-export.service; do
+            if unit_busy "$u"; then
+                busy_unit="$u"
+                break
+            fi
+        done
+        [ -z "$busy_unit" ] && break
+        if [ "$waited" -ge "$wait_budget" ]; then
+            say "$busy_unit is still running after ${wait_budget}s; leaving the finalised upgrade queued for the next boot."
+            exit 0
+        fi
+        if [ "$waited" -eq 0 ]; then
+            say "Waiting for $busy_unit to finish before rebooting..."
+        fi
+        sleep "$poll_secs"
+        waited=$((waited + poll_secs))
+    done
+fi
+
 # The boot-time check compares this with the running image, and emails the result.
 mkdir -p "$STATE"
 printf '%s\n' "$want" > "$STATE/upgrade-expect"

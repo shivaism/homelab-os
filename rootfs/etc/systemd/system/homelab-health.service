@@ -4,7 +4,7 @@ Description=Homelab health checks and alerts
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/homelab-health
-TimeoutStartSec=180
+TimeoutStartSec=300
 ProtectSystem=strict
 ReadWritePaths=/var/lib/homelab-health
 # Hide user homes while keeping /root/.ssh/config and /run/user/*/bus reachable.

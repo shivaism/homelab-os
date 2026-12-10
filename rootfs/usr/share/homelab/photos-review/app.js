@@ -158,7 +158,9 @@
     // zone rarely changes; a saved date from a previous sitting would silently
     // stamp a new batch with a week-old date.
     if (!$('offset').value) $('offset').value = defaultOffset();
-    setStatus('');
+    if ($('status').className !== 'warn' && $('status').className !== 'error') {
+      setStatus('');
+    }
     // Stays disabled while a batch save is in flight: re-enabling here would let a
     // second save loop run over the files the first one is still working through.
     $('save').disabled = saving;

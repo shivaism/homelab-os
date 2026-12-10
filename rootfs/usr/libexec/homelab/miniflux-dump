@@ -21,6 +21,19 @@ mkdir -p "$dir"
 rm -f "$tmp"
 trap 'rm -f "$tmp"' EXIT
 
+if [ -z "${MINIFLUX_PG_EXEC:-}" ]; then
+    wait_tries="${MINIFLUX_DUMP_WAIT_TRIES:-12}"
+    wait_sleep="${MINIFLUX_DUMP_WAIT_SLEEP:-5}"
+    i=0
+    while [ "$i" -lt "$wait_tries" ]; do
+        if run_in_pg pg_isready -U miniflux -d miniflux </dev/null >/dev/null 2>&1; then
+            break
+        fi
+        i=$((i + 1))
+        [ "$i" -lt "$wait_tries" ] && sleep "$wait_sleep"
+    done
+fi
+
 run_in_pg pg_dump -U miniflux -d miniflux -Fc < /dev/null > "$tmp"
 
 if [ ! -s "$tmp" ] || ! toc="$(run_in_pg pg_restore --list < "$tmp")" || ! printf '%s\n' "$toc" | grep -q 'Format: CUSTOM'; then

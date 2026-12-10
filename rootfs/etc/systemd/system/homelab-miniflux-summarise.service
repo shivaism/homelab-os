@@ -5,7 +5,6 @@ After=var-srv-data.mount homelab-data-dirs.service user@907.service network-onli
 Wants=network-online.target
 ConditionPathIsMountPoint=/var/srv/data
 ConditionPathExists=/var/lib/homelab/secrets/miniflux_ai.env.cred
-ConditionPathExists=/var/lib/homelab/secrets/karakeep.env.cred
 ConditionPathExists=/var/srv/data/Apps/miniflux/postgres/pgdata/PG_VERSION
 
 [Service]
@@ -13,7 +12,6 @@ Type=oneshot
 User=miniflux
 Group=miniflux
 LoadCredentialEncrypted=miniflux_ai.env:/var/lib/homelab/secrets/miniflux_ai.env.cred
-LoadCredentialEncrypted=karakeep.env:/var/lib/homelab/secrets/karakeep.env.cred
 ExecStart=/usr/libexec/homelab/miniflux-summarise
 TimeoutStartSec=5min
 ProtectSystem=strict

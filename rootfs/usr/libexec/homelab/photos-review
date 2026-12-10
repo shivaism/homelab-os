@@ -101,7 +101,9 @@ def read_review():
 
 def read_exif(path):
     """Read the tags we need in one call. Dates come back formatted as YYYY/MM."""
-    return read_exif_one(path, extra_tags=("GPSLatitude", "GPSLongitude"), timeout=60)
+    return read_exif_one(
+        path, extra_tags=("GPSLatitude", "GPSLongitude", "GPSCoordinates"), timeout=60
+    )
 
 
 # Hashing and ExifTool are slow, and the page polls, so results are cached per
@@ -212,7 +214,9 @@ def pending():
             if key not in _exif_cache:
                 uncached.append(path)
     if uncached:
-        fetched = read_exif_batch(uncached, extra_tags=("GPSLatitude", "GPSLongitude"))
+        fetched = read_exif_batch(
+            uncached, extra_tags=("GPSLatitude", "GPSLongitude", "GPSCoordinates")
+        )
         with _info_lock:
             for path, meta in fetched.items():
                 for stale in [k for k in _exif_cache if k[0] == path.name]:
@@ -232,7 +236,10 @@ def pending():
             "kind": "video" if _is_video_name(path.name) else "photo",
             "size": path.stat().st_size,
             "hint": hint,
-            "has_gps": meta.get("GPSLatitude") is not None,
+            "has_gps": (
+                meta.get("GPSLatitude") is not None
+                or meta.get("GPSCoordinates") is not None
+            ),
             "thumb": f"/thumb/{quote(os.fsencode(path.name))}?v={version_tag(path)}",
         })
     # Forget cached results for files that have left the inbox.
@@ -399,8 +406,13 @@ def write_metadata(path, local, offset, lat, lon, is_video):
                 f"-OffsetTimeOriginal={offset}", f"-OffsetTimeDigitized={offset}",
                 f"-OffsetTime={offset}"]
     if lat is not None and lon is not None:
-        args += [f"-GPSLatitude={abs(lat)}", f"-GPSLatitudeRef={'N' if lat >= 0 else 'S'}",
-                 f"-GPSLongitude={abs(lon)}", f"-GPSLongitudeRef={'E' if lon >= 0 else 'W'}"]
+        if is_video:
+            args += [
+                f"-Keys:GPSCoordinates={lat}, {lon}",
+                f"-UserData:GPSCoordinates={lat}, {lon}",
+            ]
+        else:
+            args += [f"-GPSLatitude*={lat}", f"-GPSLongitude*={lon}"]
     # -m lets ExifTool write past minor structural defects (e.g. WeChat's dangling IFD2).
     subprocess.run(["exiftool", "-config", "", "-m", "-overwrite_original", "-q", *args, str(path)],
                    check=True, capture_output=True, timeout=120)

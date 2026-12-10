@@ -9,6 +9,6 @@ case "$name" in
     */*|.*) echo "invalid backup name: $name" >&2; exit 2 ;;
 esac
 
-dir=/var/lib/homelab-health/backups
+dir="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}/backups"
 mkdir -p "$dir"
 touch "$dir/$name"

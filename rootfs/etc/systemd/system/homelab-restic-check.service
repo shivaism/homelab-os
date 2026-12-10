@@ -1,6 +1,6 @@
 [Unit]
 Description=Check the restic repository on Google Drive
-After=network-online.target
+After=network-online.target homelab-restic-backup.service
 Wants=network-online.target
 # Skips, cleanly, until the restic setup has created the credentials (see
 # homelab-restic-backup.service).
@@ -11,10 +11,12 @@ ConditionPathExists=/var/lib/homelab/secrets/rclone.conf.cred
 Type=oneshot
 LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred
 LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred
-# Its own cache directory, so the two restic jobs can't race on the rclone config
-# copy that the script writes into $CACHE_DIRECTORY.
+# Its own cache and runtime directories, so the two restic jobs can't race on the
+# transient rclone config copy that the script places in $RUNTIME_DIRECTORY.
 CacheDirectory=restic-check
 CacheDirectoryMode=0700
+RuntimeDirectory=restic-check
+RuntimeDirectoryMode=0700
 # One restic process at a time: a backup holds the repository lock, and restic
 # fails a locked repo rather than waiting, so a colliding check would just fail.
 # Both timers are Persistent, so after a downtime they can fire together; this

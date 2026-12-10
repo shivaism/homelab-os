@@ -25,9 +25,9 @@ if os.geteuid() == 0:
                           os.path.realpath(__file__), *sys.argv[1:]])
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "homelab"))
-from photos_common import atomic_write_text, is_media, sha256  # noqa: E402
+from photos_common import atomic_write_text, is_media, read_manifest, sha256  # noqa: E402
 
-os.umask(0o002)
+os.umask(0o007)
 
 ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
 STATE = Path(os.environ.get("PHOTOS_STATE", "/var/srv/data/Apps/photos"))
@@ -54,40 +54,36 @@ def main() -> int:
     # Skip re-hashing files already recorded in the manifest unless --verify was requested.
     known_sha: dict[str, str] = {}
     if not verify and MANIFEST.exists():
-        for line in MANIFEST.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if (isinstance(entry, dict) and isinstance(entry.get("rel"), str)
-                    and isinstance(entry.get("sha"), str) and entry["sha"]):
-                known_sha[entry["rel"]] = entry["sha"]
+        _, known_sha = read_manifest(MANIFEST)
 
     # Hash unindexed (or --verify) files without holding .ingest.lock so photos-review saves
     # and scheduled ingests aren't blocked for hours.
     by_hash = defaultdict(list)
     scanned: dict[str, str] = {}
     present: set[str] = set()
-    for path in sorted(ROOT.rglob("*")):
-        if path.is_symlink() or not path.is_file():
-            continue
-        rel_path = path.relative_to(ROOT)
-        if any(part.startswith(".") for part in rel_path.parts):
-            continue
-        rel = str(rel_path)
-        present.add(rel)
-        if not is_media(path.name):
-            continue
-        if rel in known_sha:
-            digest = known_sha[rel]
-        else:
-            try:
-                digest = sha256(path)
-            except OSError as exc:
-                print(f"skipped unreadable file: {rel}: {exc}", file=sys.stderr)
+    for cur, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        cur_path = Path(cur)
+        for fn in sorted(files):
+            if fn.startswith("."):
                 continue
-        by_hash[digest].append(rel)
-        scanned[rel] = digest
+            path = cur_path / fn
+            if path.is_symlink() or not path.is_file():
+                continue
+            rel = str(path.relative_to(ROOT))
+            present.add(rel)
+            if not is_media(fn):
+                continue
+            if rel in known_sha:
+                digest = known_sha[rel]
+            else:
+                try:
+                    digest = sha256(path)
+                except OSError as exc:
+                    print(f"skipped unreadable file: {rel}: {exc}", file=sys.stderr)
+                    continue
+            by_hash[digest].append(rel)
+            scanned[rel] = digest
 
     with open(LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -97,7 +93,8 @@ def main() -> int:
             if MANIFEST.exists()
             else []
         )
-        kept_lines: list[str] = []
+        parsed_entries: list[tuple[str, dict, str]] = []
+        last_idx_for_rel: dict[str, int] = {}
         pruned = 0
         refreshed = 0
         for line in existing:
@@ -112,6 +109,15 @@ def main() -> int:
             # A file added by photos-ingest while we were scanning still exists on disk.
             if rel not in present and not (ROOT / rel).is_file():
                 pruned += 1
+                continue
+            if rel in last_idx_for_rel:
+                pruned += 1
+            last_idx_for_rel[rel] = len(parsed_entries)
+            parsed_entries.append((rel, entry, line))
+
+        kept_lines: list[str] = []
+        for idx, (rel, entry, line) in enumerate(parsed_entries):
+            if last_idx_for_rel.get(rel) != idx:
                 continue
             known.add(rel)
             if rel in scanned and entry.get("sha") != scanned[rel]:

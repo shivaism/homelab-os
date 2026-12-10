@@ -5,15 +5,70 @@
 # already the sender's display name, so the subject does not repeat it.
 set -u
 
+# shellcheck source=/dev/null
+source "${HOMELAB_LIB:-$(dirname "${BASH_SOURCE[0]}")/lib.sh}"
+
 status="${HOMELAB_HEALTH_STATUS:-/var/lib/homelab-health/status.txt}"
 notify="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 ROUTER_SSH_CONFIG="${HOMELAB_ROUTER_SSH_CONFIG:-/root/.ssh/config}"
 ROUTER_BACKUP_ARCHIVE="${HOMELAB_ROUTER_BACKUP_ARCHIVE:-/var/lib/homelab/backups/routers/router/latest/settings.tar.gz}"
+DATA_ROOT="${HOMELAB_DATA_ROOT:-/var/srv/data}"
+GOTOHP_STATE="${HOMELAB_GOTOHP_STATE:-/var/lib/gotohp/state}"
+PYLIB="${HOMELAB_PYLIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../lib/homelab" && pwd)}"
+
+gotohp_pending_line() {
+    [ -d "$DATA_ROOT/Photos" ] || return 0
+    command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$DATA_ROOT" || return 0
+    python3 - "$DATA_ROOT/Photos" "$GOTOHP_STATE/upload-ledger" "$PYLIB" <<'PY' 2>/dev/null || true
+import os, stat, sys
+sys.path.insert(0, sys.argv[3])
+from photos_common import MEDIA_EXTS
+
+photos_dir = os.fsencode(sys.argv[1])
+ledger_path = sys.argv[2]
+exts = {ext.encode("ascii") for ext in MEDIA_EXTS}
+ledger = set()
+try:
+    with open(ledger_path, "rb") as f:
+        ledger = {r for r in f.read().split(b"\0") if r}
+except OSError:
+    pass
+
+total = 0
+pending = 0
+stack = [photos_dir]
+while stack:
+    cur = stack.pop()
+    try:
+        with os.scandir(cur) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith(b"."):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+                elif entry.is_file(follow_symlinks=False) and os.path.splitext(name)[1].lower() in exts:
+                    st = entry.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    total += 1
+                    rec = b"%d\t%d.%09d0\t%s" % (
+                        st.st_size, st.st_mtime_ns // 1_000_000_000, st.st_mtime_ns % 1_000_000_000, entry.path
+                    )
+                    if rec not in ledger:
+                        pending += 1
+    except OSError:
+        continue
+
+icon = "✅" if pending == 0 else "⏳"
+print(f"{icon} backup pending: {pending:,} of {total:,}")
+PY
+}
 
 security_section() {
     if command -v journalctl >/dev/null 2>&1; then
-        { journalctl SYSLOG_IDENTIFIER=systemd-vaultwarden --since '7 days ago' --no-pager 2>/dev/null || true; } | awk '
-            /\[vaultwarden::api::(identity|core::accounts)\]\[ERROR\]/ {
+        { journalctl SYSLOG_IDENTIFIER=systemd-vaultwarden --since '7 days ago' --no-pager 2>/dev/null || true; } | HOMELAB_VW_AUTH_RE="$HOMELAB_VW_AUTH_RE" awk '
+            $0 ~ ENVIRON["HOMELAB_VW_AUTH_RE"] {
                 n++
                 if (match($0, /IP: [^ ]+/)) {
                     ip = substr($0, RSTART + 4, RLENGTH - 4)
@@ -28,15 +83,9 @@ security_section() {
             }'
 
         local ssh_f=0 smb_f=0 sudo_f=0 total_f=0
-        ssh_f="$({ journalctl -u sshd.service --since '7 days ago' --no-pager 2>/dev/null || true; } \
-            | grep -cE 'Failed (password|publickey)|Invalid user |not allowed because|Connection closed by invalid user|maximum authentication attempts' || true)"
-        smb_f="$({ journalctl -u smb.service --since '7 days ago' --no-pager 2>/dev/null || true; } \
-            | grep -cE 'NT_STATUS_(WRONG_PASSWORD|LOGON_FAILURE|NO_SUCH_USER)|authentication for user .* FAILED' || true)"
-        sudo_f="$({ journalctl SYSLOG_IDENTIFIER=sudo --since '7 days ago' --no-pager 2>/dev/null || true; } \
-            | grep -cE 'authentication failure|command not allowed|NOT in sudoers' || true)"
-        case "$ssh_f" in ''|*[!0-9]*) ssh_f=0 ;; esac
-        case "$smb_f" in ''|*[!0-9]*) smb_f=0 ;; esac
-        case "$sudo_f" in ''|*[!0-9]*) sudo_f=0 ;; esac
+        ssh_f="$(count_ssh_auth_failures '7 days ago')"
+        smb_f="$(count_smb_auth_failures '7 days ago')"
+        sudo_f="$(count_sudo_auth_failures '7 days ago')"
         total_f=$((ssh_f + smb_f + sudo_f))
         if [ "$total_f" -eq 0 ]; then
             printf '  ✅ homelab auth failures: 0\n'
@@ -121,6 +170,13 @@ if [ -r "$status" ]; then
     esac
 fi
 [ -n "$body" ] || body="No health data yet. Check that homelab-health.timer is running."
+pending_line="$(gotohp_pending_line)"
+if [ -n "$pending_line" ]; then
+    body="$(printf '%s\n' "$body" | HOMELAB_PENDING="$pending_line" awk '
+        { print }
+        !inserted && /^  [^ ]+ mirror:/ { print "  " ENVIRON["HOMELAB_PENDING"]; inserted = 1 }
+    ')"
+fi
 sec="$(security_section)"
 if [ -n "$sec" ]; then
     body="$(printf '%s\n' "$body" | HOMELAB_SEC="$sec" awk '

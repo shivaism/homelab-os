@@ -1,7 +1,8 @@
 [Unit]
 Description=Report greenboot failures and image changes after boot
+Requires=boot-complete.target
 Wants=network-online.target
-After=network-online.target
+After=boot-complete.target network-online.target
 # After the upgrade check, which records the digest of an expected upgrade. This report then
 # only covers changes nobody expected.
 After=homelab-upgrade-verify.service
@@ -18,4 +19,4 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=boot-complete.target

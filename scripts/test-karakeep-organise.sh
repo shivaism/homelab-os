@@ -176,6 +176,9 @@ INSERT INTO bookmarks (id, createdAt, userId, title, type) VALUES
   ('bm_pending_crawl', 9999000, 'u1', 'Still crawling', 'link'),
   ('bm_other_user', 9990000, 'u2', 'Other user bookmark', 'text');
 
+INSERT INTO bookmarks (id, createdAt, archived, userId, title, type) VALUES
+  ('bm_archived_unlisted', 9990000, 1, 'u1', 'Archived unlisted item', 'link');
+
 INSERT INTO bookmarkLinks (id, url, title, description, htmlContent, crawlStatus) VALUES
   ('bm_unlisted_link', 'https://kubernetes.io/docs/', 'Kubernetes Docs', 'Cluster orchestration', NULL, 'success'),
   ('bm_parent_link', 'https://kubernetes.io/docs/concepts/', 'Kubernetes Guide', 'Cluster orchestration', NULL, 'success'),
@@ -185,7 +188,8 @@ INSERT INTO bookmarkLinks (id, url, title, description, htmlContent, crawlStatus
   ('bm_rl_only', 'https://example.com/read', 'Weekend read', NULL, NULL, 'success'),
   ('bm_other_only', 'https://example.com/other', 'Misc archive', NULL, NULL, 'success'),
   ('bm_fresh', 'https://example.com/fresh', 'Too fresh', NULL, NULL, 'success'),
-  ('bm_pending_crawl', 'https://example.com/pending', 'Still crawling', NULL, NULL, 'pending');
+  ('bm_pending_crawl', 'https://example.com/pending', 'Still crawling', NULL, NULL, 'pending'),
+  ('bm_archived_unlisted', 'https://example.com/archived', 'Archived unlisted item', NULL, NULL, 'success');
 
 INSERT INTO bookmarkTexts (id, text, sourceUrl) VALUES
   ('bm_parent_text', 'Ownership and lifetimes in Rust programming.', NULL),
@@ -269,8 +273,14 @@ class Handler(BaseHTTPRequestHandler):
             enum_vals = req["generationConfig"]["responseSchema"]["properties"]["tag"]["enum"]
             assert enum_vals == ["Infra", "Shopping", "Tech"], f"bad enum: {enum_vals}"
             prompt = req["contents"][0]["parts"][0]["text"]
-            tag = "Infra" if "kubernetes.io" in prompt else "Tech"
-            resp = {"candidates": [{"content": {"parts": [{"text": json.dumps({"tag": tag})}]}}]}
+            if "safety-block.example" in prompt:
+                resp = {"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]}
+            else:
+                tag = "Infra" if "kubernetes.io" in prompt else "Tech"
+                resp = {"candidates": [{"content": {"parts": [
+                    {"thought": True, "text": "thinking..."},
+                    {"text": json.dumps({"tag": tag})},
+                ]}}]}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -417,5 +427,26 @@ printf '%s\n' "$out" | grep -qF 'karakeep-organise: seeded_rules=0 tagged_nested
     || fail "re-run was not idempotent: $out"
 [ "$(sqlite3 "$db" "SELECT count(*) FROM ruleEngineRules;")" -eq 3 ] \
     || fail "re-run changed ruleEngineRules count"
+
+# 4. Safety-blocked Gemini response fails only that bookmark without crashing the batch.
+sqlite3 "$db" <<'SQL'
+INSERT INTO bookmarks (id, createdAt, userId, title, type) VALUES
+  ('bm_safety_block', 9990001, 'u1', 'Blocked item', 'link'),
+  ('bm_after_block', 9990002, 'u1', 'After block', 'link');
+INSERT INTO bookmarkLinks (id, url, title, description, htmlContent, crawlStatus) VALUES
+  ('bm_safety_block', 'https://safety-block.example/post', 'Blocked item', NULL, NULL, 'success'),
+  ('bm_after_block', 'https://kubernetes.io/docs/ok', 'After block', NULL, NULL, 'success');
+INSERT INTO bookmarksInLists (bookmarkId, listId, addedAt) VALUES
+  ('bm_safety_block', 'lst_root', 9990001),
+  ('bm_after_block', 'lst_root', 9990002);
+SQL
+
+: > "$req_log"
+rc=0
+out="$("$script" 2> "$work/org.err")" || rc=$?
+[ "$rc" -eq 1 ] || fail "expected exit 1 when one bookmark failed Gemini safety check, got $rc"
+printf '%s\n' "$out" | grep -qF 'filed=1 unparented=1' \
+    || fail "expected second bookmark to still file after safety-blocked first: $out"
+grep -q 'bm_safety_block' "$work/org.err" || fail "missing error log for bm_safety_block"
 
 echo "PASS: all karakeep-organise checks passed"

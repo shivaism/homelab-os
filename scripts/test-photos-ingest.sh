@@ -132,4 +132,44 @@ chmod 0755 "$PHOTOS_SCRATCH/Outbox"
 grep -q "could not copy into outbox: outbox-fail.jpg" "$work/log" \
     || fail "outbox write failure was not logged"
 
+# Reused archive path: deleting photo A and archiving photo B at the same path must not
+# cause a re-upload of photo A to be deleted as a duplicate.
+printf 'photo-A-unique' > "$inbox/reused.jpg"
+exiftool -q -overwrite_original -DateTimeOriginal="2022:01:02 10:00:00" "$inbox/reused.jpg"
+touch -t 202001010000 "$inbox/reused.jpg"
+run_ingest
+[ -f "$PHOTOS_ROOT/2022/01/reused.jpg" ] || fail "initial reused.jpg was not archived"
+rm -f "$PHOTOS_ROOT/2022/01/reused.jpg"
+
+printf 'photo-B-unique' > "$inbox/reused.jpg"
+exiftool -q -overwrite_original -DateTimeOriginal="2022:01:03 10:00:00" "$inbox/reused.jpg"
+touch -t 202001010000 "$inbox/reused.jpg"
+run_ingest
+[ -f "$PHOTOS_ROOT/2022/01/reused.jpg" ] || fail "second reused.jpg was not archived"
+
+printf 'photo-A-unique' > "$inbox/reused-back.jpg"
+exiftool -q -overwrite_original -DateTimeOriginal="2022:02:02 10:00:00" "$inbox/reused-back.jpg"
+touch -t 202001010000 "$inbox/reused-back.jpg"
+run_ingest
+[ -f "$PHOTOS_ROOT/2022/02/reused-back.jpg" ] \
+    || fail "re-uploaded photo A was wrongly deleted as a duplicate after path reuse"
+
+# Reviewed WhatsApp file: filed immediately even if mtime is within the last minute,
+# records orig != sha in manifest, compacts .review, and handles re-forwarded duplicates.
+cp "$fixture" "$inbox/IMG-20230505-WA0002.jpg"
+wa_orig="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$inbox/IMG-20230505-WA0002.jpg")"
+exiftool -q -overwrite_original -DateTimeOriginal="2023:05:04 09:00:00" "$inbox/IMG-20230505-WA0002.jpg"
+wa_rev="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$inbox/IMG-20230505-WA0002.jpg")"
+printf '{"reviewed":"%s","orig":"%s","name":"IMG-20230505-WA0002.jpg"}\n' "$wa_rev" "$wa_orig" > "$PHOTOS_STATE/.review"
+run_ingest
+[ -f "$PHOTOS_ROOT/2023/05/IMG-20230505-WA0002.jpg" ] \
+    || fail "recently reviewed WhatsApp photo was not ingested immediately"
+[ ! -s "$PHOTOS_STATE/.review" ] || fail ".review was not compacted after filing"
+
+# Re-forwarding the original WhatsApp copy is deduplicated against orig, unless the archived file changed.
+cp "$fixture" "$inbox/IMG-20230505-WA0003.jpg"
+touch -t 202001010000 "$inbox/IMG-20230505-WA0003.jpg"
+run_ingest
+[ ! -e "$inbox/IMG-20230505-WA0003.jpg" ] || fail "re-forwarded WhatsApp duplicate was not removed"
+
 echo "photos-ingest rules: PASS"

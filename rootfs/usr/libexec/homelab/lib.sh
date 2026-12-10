@@ -26,3 +26,37 @@ booted_digest() {
 staged_digest() {
     bootc status --json 2>/dev/null | jq -r '.status.staged.image.imageDigest // empty'
 }
+
+# Shared journal auth-failure patterns and counters used by homelab-health and homelab-digest.
+# shellcheck disable=SC2034
+HOMELAB_VW_AUTH_RE='\[vaultwarden::api::(identity|core::accounts)\]\[ERROR\]'
+HOMELAB_SSH_AUTH_RE='Failed (password|publickey)|Invalid user |not allowed because|Connection closed by invalid user|maximum authentication attempts'
+HOMELAB_SMB_AUTH_RE='NT_STATUS_(WRONG_PASSWORD|LOGON_FAILURE|NO_SUCH_USER)|authentication for user .* FAILED'
+HOMELAB_SUDO_AUTH_RE='authentication failure|command not allowed|NOT in sudoers'
+
+_count_journal_matches() {
+    local since="$1" pattern="$2" count
+    shift 2
+    if ! command -v journalctl >/dev/null 2>&1; then
+        printf '0\n'
+        return 0
+    fi
+    count="$({ journalctl "$@" --since "$since" --no-pager 2>/dev/null || true; } | grep -cE "$pattern" || true)"
+    int_or_zero "$count"
+}
+
+count_vaultwarden_auth_failures() {
+    _count_journal_matches "$1" "$HOMELAB_VW_AUTH_RE" SYSLOG_IDENTIFIER=systemd-vaultwarden
+}
+
+count_ssh_auth_failures() {
+    _count_journal_matches "$1" "$HOMELAB_SSH_AUTH_RE" -u sshd.service
+}
+
+count_smb_auth_failures() {
+    _count_journal_matches "$1" "$HOMELAB_SMB_AUTH_RE" -u smb.service
+}
+
+count_sudo_auth_failures() {
+    _count_journal_matches "$1" "$HOMELAB_SUDO_AUTH_RE" SYSLOG_IDENTIFIER=sudo
+}

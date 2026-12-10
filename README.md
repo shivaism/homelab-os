@@ -610,16 +610,20 @@ Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3
    ```
 3. On LAN/VPN, open `https://read.shiva.co`, sign in, import your OPML export from The Old Reader, and enable **Fetch original content** on snippet-only feeds.
 4. Under **Settings → Integrations → Karakeep**, set endpoint `https://keep.shiva.co/api/v1/bookmarks` and a Karakeep API key for one-click (`s`) saving.
-5. *(Optional)* **Offline Gemini summaries (`homelab-miniflux-summarise.timer`):** Under **Settings → API Keys**, create a Miniflux API key, encrypt it into `miniflux_ai.env.cred` (the timer automatically reuses Karakeep's `OPENAI_API_KEY` and Gemini defaults from `karakeep.env.cred`), and test with `--dry-run`:
+5. *(Optional)* **Offline Gemini summaries (`homelab-miniflux-summarise.timer`):** Under **Settings → API Keys**, create a Miniflux API key, encrypt it alongside `GEMINI_API_KEY` into `miniflux_ai.env.cred` (shared non-secret Gemini defaults come from `/usr/share/homelab/karakeep/defaults.env`), and test with `--dry-run`:
    ```bash
    bash -c '
      printf "Paste Miniflux API key (hidden): " >&2
      IFS= read -rs MF_KEY && echo >&2
-     printf "MINIFLUX_API_KEY=%s\n" "$MF_KEY" | sudo systemd-creds encrypt --with-key=host --name=miniflux_ai.env - /var/lib/homelab/secrets/miniflux_ai.env.cred
+     printf "Paste Gemini API key (hidden): " >&2
+     IFS= read -rs GEMINI_KEY && echo >&2
+     {
+       printf "MINIFLUX_API_KEY=%s\n" "$MF_KEY"
+       printf "GEMINI_API_KEY=%s\n" "$GEMINI_KEY"
+     } | sudo systemd-creds encrypt --with-key=host --name=miniflux_ai.env - /var/lib/homelab/secrets/miniflux_ai.env.cred
    '
    sudo systemd-run --wait --pipe -p User=miniflux \
      -p LoadCredentialEncrypted=miniflux_ai.env:/var/lib/homelab/secrets/miniflux_ai.env.cred \
-     -p LoadCredentialEncrypted=karakeep.env:/var/lib/homelab/secrets/karakeep.env.cred \
      /usr/libexec/homelab/miniflux-summarise --dry-run
    ```
 6. Connect web/Android clients (**ReactFlux**, **Capy Reader**, **ReadYou**, or **FeedMe**) to `https://read.shiva.co` using an `X-Auth-Token` API key from **Settings → API Keys** (works both on LAN/VPN and off-VPN via the tunnel).
@@ -761,7 +765,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 
 ### Automation Account
 
-`agent` (UID 1001) is a read-only inspection account with SSH forwarding disabled (`Match User agent` + key restrictions). `rootfs/etc/sudoers.d/agent` permits only validated wrappers (`/usr/libexec/homelab/agent-status`, `/usr/libexec/homelab/agent-journal`), read-only `bootc status`, and `NOEXEC` `smartctl` commands. Revoke by removing its key and dropping it from `AllowUsers`.
+`agent` (UID 1001) is a read-only inspection account confined by `ForceCommand` (`/usr/libexec/homelab/agent-shell`) with SSH forwarding disabled (`Match User agent` + key restrictions). `rootfs/etc/sudoers.d/agent` permits only validated wrappers (`/usr/libexec/homelab/agent-status`, `/usr/libexec/homelab/agent-journal`), read-only `bootc status`, and `NOEXEC` `smartctl` commands. Revoke by removing its key and dropping it from `AllowUsers`.
 
 ---
 
@@ -875,10 +879,10 @@ Published tags on `ghcr.io/shivaism/homelab-os`:
 - **Caddy & lint (`build-caddy.yml`, `lint.yml`):** `Caddyfile` is validated in `lint.yml`; `build-caddy.yml` rebuilds `caddy-cloudflare` monthly or on `containers/caddy/**` changes.
 - **Gates & notifications:** `scripts/smoke-test.sh` gates every publish, and `scripts/package-diff.sh` prints package diffs in the job summary. Optional `NTFY_TOPIC` repo secret sends publish notifications.
 - **Scheduled workflow note:** GitHub Actions auto-disables scheduled workflows after 60 days without commits; re-enable from the Actions tab or push a commit.
-- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, `cloudflare/cloudflared`, `karakeep-app/karakeep`, `karakeep-app/karakeep-chrome`, `getmeili/meilisearch`, `miniflux/miniflux`, and `library/postgres`.
+- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with legacy cosign `.sig` attachments (`--new-bundle-format=false --use-signing-config=false` for `containers/image` compatibility; `COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, `cloudflare/cloudflared`, `karakeep-app/karakeep`, `karakeep-app/karakeep-chrome`, `getmeili/meilisearch`, `miniflux/miniflux`, and `library/postgres`.
   ```bash
-  cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
-  cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
+  cosign verify --new-bundle-format=false --use-signing-config=false --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
+  cosign verify --new-bundle-format=false --use-signing-config=false --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
   ```
 
 <details>

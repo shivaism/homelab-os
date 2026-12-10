@@ -14,7 +14,7 @@ Type=ext4
 # nofail: if the disk is missing, the server still boots. Services that need the
 # data should declare RequiresMountsFor=/var/srv/data, so they stay down instead
 # of writing to an empty directory on the OS disk.
-Options=defaults,noatime,nofail
+Options=defaults,noatime,nofail,nodev,nosuid
 
 [Install]
 WantedBy=local-fs.target

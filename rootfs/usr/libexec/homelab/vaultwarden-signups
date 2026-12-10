@@ -5,10 +5,11 @@
 set -u
 
 out="${1:?usage: vaultwarden-signups <output-file>}"
+data_mount="${VAULTWARDEN_DATA_MOUNT:-/var/srv/data}"
+db="${VAULTWARDEN_DB:-$data_mount/Apps/vaultwarden/db.sqlite3}"
 # Refuse to start if the data disk is not mounted; otherwise [ -f "$db" ] would
 # evaluate false and fail open with SIGNUPS_ALLOWED=true.
-mountpoint -q /var/srv/data || exit 1
-db=/var/srv/data/Apps/vaultwarden/db.sqlite3
+mountpoint -q "$data_mount" || exit 1
 users=0
 if [ -f "$db" ]; then
     # If the query fails (for example, the database is locked), keep signups off.

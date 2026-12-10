@@ -10,15 +10,26 @@ set -euo pipefail
 creds="${CREDENTIALS_DIRECTORY:?run through systemd, with restic_password and rclone.conf loaded}"
 export RESTIC_PASSWORD_FILE="$creds/restic_password"
 # rclone writes refreshed Google tokens back to its config file. The credentials directory is
-# read-only, so use a private copy in the cache directory, made each run (see drive-sync).
+# read-only, so copy it into tmpfs ($RUNTIME_DIRECTORY) and remove it on exit; never leave
+# plaintext tokens in persistent cache.
 cache="${CACHE_DIRECTORY:-/var/cache/restic}"
 install -d -m 0700 "$cache"
-install -m 600 "$creds/rclone.conf" "$cache/rclone.conf"
-export RCLONE_CONFIG="$cache/rclone.conf"
+rm -f "$cache/rclone.conf"
+tmp_runtime=""
+if [ -n "${RUNTIME_DIRECTORY:-}" ]; then
+    runtime="$RUNTIME_DIRECTORY"
+    install -d -m 0700 "$runtime"
+else
+    tmp_runtime="$(mktemp -d "${TMPDIR:-/dev/shm}/restic.XXXXXX")"
+    runtime="$tmp_runtime"
+fi
+export RCLONE_CONFIG="$runtime/rclone.conf"
+trap 'rm -f "$RCLONE_CONFIG"; [ -n "$tmp_runtime" ] && rm -rf "$tmp_runtime"' EXIT
+install -m 600 "$creds/rclone.conf" "$RCLONE_CONFIG"
 export RESTIC_REPOSITORY="rclone:homelab:Backups"
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit. Without a cache directory,
 # restic stops, because a service has no HOME to fall back on.
-export RESTIC_CACHE_DIR="${CACHE_DIRECTORY:-/var/cache/restic}"
+export RESTIC_CACHE_DIR="$cache"
 
 case "${1:-backup}" in
     backup)
@@ -36,6 +47,6 @@ case "${1:-backup}" in
         restic --retry-lock 10m check
         ;;
     *)
-        exec restic "$@"
+        restic "$@"
         ;;
 esac

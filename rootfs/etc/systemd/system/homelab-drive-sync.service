@@ -9,7 +9,7 @@ Wants=network-online.target homelab-data-dirs.service
 Type=oneshot
 User=docs-sync
 Group=docs-sync
-UMask=0002
+UMask=0007
 # Decrypted by root with the host key. The rclone config holds the Google token for the
 # personal account, and it's separate from the restic one, so each can be revoked alone.
 LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred

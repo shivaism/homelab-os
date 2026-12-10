@@ -187,10 +187,13 @@ def read_manifest(
     """Read manifest JSONL into (copies[orig]=[rel, ...], archived_sha[rel]=sha).
 
     All recorded archive paths per orig hash are kept in chronological order so append-only
-    replacements after Samba deletes/edits take precedence over stale earlier entries.
+    replacements after Samba deletes/edits take precedence over stale earlier entries. When
+    a newer line reuses an existing archive path for a different orig hash, the path is
+    detached from the previous owner so it cannot be treated as a duplicate of the old file.
     """
     copies: dict[str, list[str]] = {}
     archived_sha: dict[str, str] = {}
+    owner: dict[str, str] = {}
     if not manifest_path.exists():
         return copies, archived_sha
     for line in manifest_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -210,6 +213,14 @@ def read_manifest(
         rel = entry.get("rel")
         sha = entry.get("sha") or ""
         if isinstance(orig, str) and isinstance(rel, str) and orig and rel:
+            prev_orig = owner.get(rel)
+            if prev_orig is not None and prev_orig != orig:
+                prev_rels = copies.get(prev_orig)
+                if prev_rels and rel in prev_rels:
+                    prev_rels.remove(rel)
+                    if not prev_rels:
+                        del copies[prev_orig]
+            owner[rel] = orig
             rels = copies.setdefault(orig, [])
             if rel in rels:
                 rels.remove(rel)

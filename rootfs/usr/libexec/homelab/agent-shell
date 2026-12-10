@@ -1,0 +1,124 @@
+#!/bin/bash
+# SSH ForceCommand wrapper for the read-only automation account (agent).
+# Blocks interactive shells, shell metacharacters, and arbitrary loopback/LAN access;
+# only permits explicit read-only status/journal/hardware/health inspection commands.
+set -eu
+export LC_ALL=C
+
+deny() {
+    echo "agent-shell: command not allowed" >&2
+    exit 2
+}
+
+valid_unit() {
+    case "$1" in
+        ""|-*|*[!A-Za-z0-9@_.:-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+valid_smart_dev() {
+    case "$1" in
+        /dev/sd[a-z]|/dev/nvme[0-9]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+[ -n "$cmd" ] || deny
+
+allowed_re='^[A-Za-z0-9_./:@ -]+$'
+[[ "$cmd" =~ $allowed_re ]] || deny
+
+IFS=' ' read -r -a argv <<< "$cmd"
+[ "${#argv[@]}" -ge 1 ] || deny
+
+sudo_bin="${AGENT_SUDO:-/usr/bin/sudo}"
+cat_bin="${AGENT_CAT:-/usr/bin/cat}"
+uptime_bin="${AGENT_UPTIME:-/usr/bin/uptime}"
+df_bin="${AGENT_DF:-/usr/bin/df}"
+free_bin="${AGENT_FREE:-/usr/bin/free}"
+findmnt_bin="${AGENT_FINDMNT:-/usr/bin/findmnt}"
+systemctl_bin="${AGENT_SYSTEMCTL:-/usr/bin/systemctl}"
+health_status="${AGENT_HEALTH_STATUS:-/var/lib/homelab-health/status.txt}"
+
+case "${argv[0]}" in
+    sudo)
+        [ "${#argv[@]}" -ge 2 ] || deny
+        case "${argv[1]}" in
+            /usr/libexec/homelab/agent-status|agent-status)
+                [ "${#argv[@]}" -eq 3 ] || deny
+                valid_unit "${argv[2]}" || deny
+                exec "$sudo_bin" /usr/libexec/homelab/agent-status "${argv[2]}"
+                ;;
+            /usr/libexec/homelab/agent-journal|agent-journal)
+                case "${#argv[@]}:${argv[2]:-}" in
+                    3:-b)
+                        exec "$sudo_bin" /usr/libexec/homelab/agent-journal -b
+                        ;;
+                    4:-u)
+                        valid_unit "${argv[3]}" || deny
+                        exec "$sudo_bin" /usr/libexec/homelab/agent-journal -u "${argv[3]}"
+                        ;;
+                    *) deny ;;
+                esac
+                ;;
+            /usr/bin/bootc|bootc)
+                [ "${#argv[@]}" -eq 3 ] && [ "${argv[2]}" = "status" ] || deny
+                exec "$sudo_bin" /usr/bin/bootc status
+                ;;
+            /usr/sbin/smartctl|smartctl)
+                case "${#argv[@]}:${argv[2]:-}" in
+                    3:--scan)
+                        exec "$sudo_bin" /usr/sbin/smartctl --scan
+                        ;;
+                    4:-a|4:-A|4:-H)
+                        valid_smart_dev "${argv[3]}" || deny
+                        exec "$sudo_bin" /usr/sbin/smartctl "${argv[2]}" "${argv[3]}"
+                        ;;
+                    5:-l)
+                        case "${argv[3]}" in
+                            selftest|error)
+                                valid_smart_dev "${argv[4]}" || deny
+                                exec "$sudo_bin" /usr/sbin/smartctl -l "${argv[3]}" "${argv[4]}"
+                                ;;
+                            *) deny ;;
+                        esac
+                        ;;
+                    *) deny ;;
+                esac
+                ;;
+            *) deny ;;
+        esac
+        ;;
+    cat)
+        [ "${#argv[@]}" -eq 2 ] && [ "${argv[1]}" = "/var/lib/homelab-health/status.txt" ] || deny
+        exec "$cat_bin" "$health_status"
+        ;;
+    uptime)
+        [ "${#argv[@]}" -eq 1 ] || deny
+        exec "$uptime_bin"
+        ;;
+    df)
+        [ "${#argv[@]}" -eq 2 ] && [ "${argv[1]}" = "-h" ] || deny
+        exec "$df_bin" -h
+        ;;
+    free)
+        [ "${#argv[@]}" -eq 2 ] && [ "${argv[1]}" = "-h" ] || deny
+        exec "$free_bin" -h
+        ;;
+    findmnt)
+        [ "${#argv[@]}" -eq 1 ] || deny
+        exec "$findmnt_bin"
+        ;;
+    systemctl)
+        case "$cmd" in
+            "systemctl list-timers --all --no-pager") exec "$systemctl_bin" list-timers --all --no-pager ;;
+            "systemctl --failed --no-pager") exec "$systemctl_bin" --failed --no-pager ;;
+            *) deny ;;
+        esac
+        ;;
+    *)
+        deny
+        ;;
+esac

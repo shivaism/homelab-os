@@ -101,13 +101,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve the latest cosign release
+      - name: Resolve the cosign release at least 7 days old
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         id: cosign-version
         env:
           RELEASE_REPO: sigstore/cosign
           GH_TOKEN: ${{ github.token }}
-          RELEASE_MIN_AGE_DAYS: "0"
+          RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
       - name: Install cosign

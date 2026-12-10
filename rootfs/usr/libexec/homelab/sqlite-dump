@@ -1,0 +1,24 @@
+#!/bin/bash
+# Writes a consistent SQLite .backup copy, verifies PRAGMA integrity_check, and swaps it into place.
+# Usage: sqlite-dump <db-path> <dest-path>
+set -euo pipefail
+umask 077
+
+db="${1:?usage: sqlite-dump <db-path> <dest-path>}"
+dest="${2:?usage: sqlite-dump <db-path> <dest-path>}"
+dir="$(dirname "$dest")"
+tmp="$dest.tmp"
+
+mkdir -p "$dir"
+rm -f "$tmp"
+# A run killed while the copy is being written must not leave a torn dump behind.
+trap 'rm -f "$tmp"' EXIT
+sqlite3 -cmd '.timeout 30000' "$db" ".backup '$tmp'"
+
+if [ "$(sqlite3 "$tmp" 'PRAGMA integrity_check;')" != "ok" ]; then
+    rm -f "$tmp"
+    echo "integrity check failed; keeping the previous dump" >&2
+    exit 1
+fi
+mv -f "$tmp" "$dest"
+echo "dumped $(stat -c %s "$dest") bytes to $dest"

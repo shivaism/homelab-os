@@ -152,7 +152,7 @@ progress_line() {
 
 declare -A ledger_state=() walked=() success_paths=()
 ledger_count=0 matched_in_walk=0 removed=0
-matched_dropped=0 unmatched_dropped=0
+matched_dropped=0
 
 # Loads the ledger into ledger_state[path] = "size<TAB>mtime". A missing or unreadable ledger
 # is an empty one: every file then goes to the CLI's hash check, which is all a run did before
@@ -415,8 +415,6 @@ classify_dropped() {
     while IFS= read -r -d '' p; do
         if [ -n "${walked[$p]+x}" ] && [ "${ledger_state[$p]:-}" = "${walked[$p]}" ]; then
             matched_dropped=$(( matched_dropped + 1 ))
-        else
-            unmatched_dropped=$(( unmatched_dropped + 1 ))
         fi
     done < "$dropped_raw"
 }
@@ -627,7 +625,6 @@ failed="$sum_failed"; [ "$have_failed" -eq 1 ] || failed=unknown
 load_successes
 classify_dropped
 count_removed
-archive_total=$(( fed + confirmed ))
 
 # Files the account has lost, from a completed full walk: a fed file the ledger still
 # confirmed comes back either skipped (the account still has it), uploaded (the account
@@ -653,7 +650,7 @@ fi
 # The counts are quoted so the file stays valid JSON even when a killed run left no summary
 # and the outcome is "unknown".
 printf '{"state":"done","ok":%s,"started":"%s","finished":"%s","files_total":%s,"archive_total":%s,"confirmed":%s,"archive_removed":%s,"uploaded":"%s","skipped":"%s","failed":"%s"}\n' \
-    "$ok" "$started" "$finished" "$fed" "$archive_total" "$confirmed" "$removed" "$uploaded" "$skipped" "$failed" > "$status_file.tmp"
+    "$ok" "$started" "$finished" "$fed" "$total_files" "$confirmed" "$removed" "$uploaded" "$skipped" "$failed" > "$status_file.tmp"
 mv -f "$status_file.tmp" "$status_file"
 
 write_ledger

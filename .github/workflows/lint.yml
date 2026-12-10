@@ -149,7 +149,7 @@ jobs:
         run: |
           pip install -r .github/lint/requirements.txt
           ruff check --line-length 110 --select E,F,W,B \
-            rootfs/usr/lib/homelab/photos_common.py \
+            rootfs/usr/lib/homelab/*.py \
             rootfs/usr/libexec/homelab/karakeep-organise \
             rootfs/usr/libexec/homelab/miniflux-summarise \
             rootfs/usr/libexec/homelab/photos-review \

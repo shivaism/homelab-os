@@ -8,7 +8,7 @@ NOTIFY="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 runtime_dir="${RUNTIME_DIRECTORY:-/run/gotohp}"
 pending="$runtime_dir/pending-notify"
 
-if [ -f "$pending" ]; then
+if [ ! -L "$runtime_dir" ] && [ ! -L "$pending" ] && [ -f "$pending" ]; then
     prio=""
     title=""
     body=""

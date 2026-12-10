@@ -10,7 +10,7 @@ ConditionPathExists=/var/srv/data/Apps/karakeep/data/db.db
 Type=oneshot
 User=karakeep
 Group=karakeep
-ExecStart=/usr/libexec/homelab/karakeep-dump
+ExecStart=/usr/libexec/homelab/sqlite-dump /var/srv/data/Apps/karakeep/data/db.db /var/srv/data/Apps/karakeep/dumps/db.db
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
 ExecStartPost=+/usr/libexec/homelab/backup-succeeded karakeep-dump
 TimeoutStartSec=10min

@@ -12,7 +12,7 @@ Type=oneshot
 ExecStart=/usr/libexec/homelab/photos-ingest-run
 User=photos
 Group=photos
-UMask=0002
+UMask=0007
 # Keep HOME non-writable and separate from photos-review's cache so a compromise of
 # photos-review cannot plant ~/.ExifTool_config for this service to execute.
 Environment=HOME=/nonexistent

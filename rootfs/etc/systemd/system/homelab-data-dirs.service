@@ -14,29 +14,29 @@ Before=user@901.service user@902.service user@903.service user@905.service user@
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# install -d creates missing directories, and resets the owner and mode of
-# existing ones, so this is safe to run on every boot.
-ExecStart=/usr/bin/install -d -m 0755 /var/srv/data/Apps
-# The docs-sync user owns Documents/, where drive-sync pulls Google Drive for backups.
-# The setgid bit (2) keeps new files in the docs-sync group, whoever writes them, so the
-# admin account can manage them too.
-ExecStart=/usr/bin/install -d -m 2775 -o docs-sync -g docs-sync /var/srv/data/Documents
-# Caddy's certificates and config, owned by its rootless user.
-ExecStart=/usr/bin/install -d -m 0750 -o caddy -g caddy /var/srv/data/Apps/caddy /var/srv/data/Apps/caddy/data /var/srv/data/Apps/caddy/config
-ExecStart=/usr/bin/install -d -m 0750 -o vaultwarden -g vaultwarden /var/srv/data/Apps/vaultwarden /var/srv/data/Apps/vaultwarden/dumps
-# Beszel's database and keys, owned by its rootless user.
-ExecStart=/usr/bin/install -d -m 0750 -o beszel -g beszel /var/srv/data/Apps/beszel
-# Karakeep's database/assets, Meilisearch index, and nightly SQLite dumps.
-ExecStart=/usr/bin/install -d -m 0750 -o karakeep -g karakeep /var/srv/data/Apps/karakeep /var/srv/data/Apps/karakeep/data /var/srv/data/Apps/karakeep/meili /var/srv/data/Apps/karakeep/dumps
-# Miniflux's PostgreSQL cluster and nightly pg_dump archive.
-# Keep postgres/ 0755 inside 0750 Apps/miniflux so container UID 70 (postgres) can traverse into pgdata/.
-ExecStart=/usr/bin/install -d -m 0750 -o miniflux -g miniflux /var/srv/data/Apps/miniflux /var/srv/data/Apps/miniflux/dumps
-ExecStart=/usr/bin/install -d -m 0755 -o miniflux -g miniflux /var/srv/data/Apps/miniflux/postgres
-# The photo archive, pipeline state (under Apps/, never shared over Samba), and scratch staging.
-# The setgid bit (2) keeps new files in the photos group, whoever writes them.
-ExecStart=/usr/bin/install -d -m 2775 -o photos -g photos /var/srv/data/Apps/photos /var/srv/data/Photos /var/srv/data/Scratch /var/srv/data/Scratch/Photos /var/srv/data/Scratch/Photos/Inbox /var/srv/data/Scratch/Photos/Outbox
-# One-time migration for hosts upgrading from the older Scratch/Photos state layout.
-ExecStart=/bin/sh -c 'for f in manifest .review; do [ -e "/var/srv/data/Scratch/Photos/$$f" ] && [ ! -e "/var/srv/data/Apps/photos/$$f" ] && mv "/var/srv/data/Scratch/Photos/$$f" "/var/srv/data/Apps/photos/$$f" || true; done'
+# systemd-tmpfiles opens parent directories safely (O_NOFOLLOW) so symlinks inside
+# user-owned or Samba-shared folders cannot redirect root chown/chmod onto OS paths.
+ExecStart=/usr/bin/systemd-tmpfiles --create /usr/share/homelab/data-dirs.conf
+
+ProtectSystem=strict
+ReadWritePaths=/var/srv/data
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=multi-user.target var-srv-data.mount

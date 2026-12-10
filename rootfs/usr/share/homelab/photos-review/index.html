@@ -32,6 +32,7 @@
   button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
   #status { font-size: 14px; min-height: 1.4em; }
+  #status.status-bar { padding: 10px var(--gap) 0; }
   #status.error { color: #dc2626; }
   #status.warn { color: #b45309; }
   #status.ok { color: #15803d; }
@@ -69,6 +70,7 @@
     <div class="meta" id="outbox-more" hidden></div>
   </div>
 </section>
+<div id="status" class="status-bar" role="status" aria-live="polite"></div>
 <main>
   <section>
     <div id="list"></div>
@@ -98,7 +100,6 @@
 
     <div class="buttons">
       <button type="button" class="primary" id="save">Save date</button>
-      <span id="status"></span>
     </div>
   </section>
 </main>

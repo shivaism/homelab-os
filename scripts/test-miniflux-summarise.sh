@@ -65,7 +65,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(401)
                 self.end_headers()
                 return
-            body = json.dumps({"total": len(ENTRIES), "entries": ENTRIES}).encode("utf-8")
+            from urllib.parse import parse_qs, urlsplit
+            qs = parse_qs(urlsplit(self.path).query)
+            limit = int(qs.get("limit", ["50"])[0])
+            offset = int(qs.get("offset", ["0"])[0])
+            source = ENTRIES
+            if (work / "paged.flag").exists():
+                source = [
+                    {"id": 100 + i, "title": f"Filler {i}", "published_at": fresh, "content": "<p>Short</p>"}
+                    for i in range(52)
+                ] + [
+                    {"id": 999, "title": "Page 2 Entry", "published_at": fresh, "content": long_body},
+                    {"id": 998, "title": "Fail Entry", "published_at": fresh, "content": long_body},
+                ]
+            page = source[offset : offset + limit]
+            body = json.dumps({"total": len(source), "entries": page}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -81,7 +95,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(401)
                 self.end_headers()
                 return
-            _ = self._read_json()
+            req_body = self._read_json()
+            if "Fail Entry" in req_body["messages"][1]["content"]:
+                self.send_response(200)
+                self.send_header("Content-Length", "999")
+                self.end_headers()
+                self.wfile.write(b"{")
+                self.wfile.flush()
+                self.close_connection = True
+                return
             reply = json.dumps({
                 "overview": "Overview with <script>alert(1)</script> & details.",
                 "points": ["Point <b>one</b>", "Point two"],
@@ -161,32 +183,37 @@ assert "&lt;b&gt;one&lt;/b&gt;" in content, content
 assert "Detailed technical analysis of systems and kernels." in content, content
 PY
 
-# --- 3. Reuses Karakeep OPENAI_API_KEY + defaults when GEMINI_API_KEY is omitted ---
-cat > "$work/ai-reuse.env" <<EOF
+# --- 3. Reuses defaults.env URL/model with standalone GEMINI_API_KEY (no karakeep.env) ---
+cat > "$work/ai-standalone.env" <<EOF
 MINIFLUX_API_KEY=test-mf-key
+GEMINI_API_KEY=test-gemini-key
 MINIFLUX_URL=http://127.0.0.1:${port}
 EOF
 cat > "$work/karakeep-defaults.env" <<EOF
 OPENAI_BASE_URL=http://127.0.0.1:${port}/v1beta/openai
 INFERENCE_TEXT_MODEL=gemini-3.5-flash-lite
 EOF
-cat > "$work/karakeep.env" <<'EOF'
-OPENAI_API_KEY=test-gemini-key
-EOF
 out="$(
-    MINIFLUX_AI_ENV="$work/ai-reuse.env" \
+    MINIFLUX_AI_ENV="$work/ai-standalone.env" \
     KARAKEEP_DEFAULTS_ENV="$work/karakeep-defaults.env" \
-    KARAKEEP_ENV="$work/karakeep.env" \
     "$script" --dry-run
 )"
 grep -qx 'miniflux-summarise: summarised=1 skipped=3 failed=0' <<< "$out" \
-    || fail "unexpected karakeep-key reuse summary: $out"
+    || fail "unexpected defaults-reuse summary: $out"
 
 # --- 4. Missing GEMINI_API_KEY fails cleanly ---
 printf 'MINIFLUX_API_KEY=test-mf-key\n' > "$work/bad.env"
-if MINIFLUX_AI_ENV="$work/bad.env" KARAKEEP_ENV="$work/missing-karakeep.env" \
-    KARAKEEP_DEFAULTS_ENV="$work/missing-defaults.env" "$script" 2>/dev/null; then
+if MINIFLUX_AI_ENV="$work/bad.env" KARAKEEP_DEFAULTS_ENV="$work/missing-defaults.env" "$script" 2>/dev/null; then
     fail "accepted missing GEMINI_API_KEY"
 fi
+
+# --- 5. Paginates beyond 50 unread entries and survives a connection drop on one entry ---
+touch "$work/paged.flag"
+: > "$work/puts.jsonl"
+out="$(MINIFLUX_AI_ENV="$work/ai.env" "$script" 2> "$work/sum.err")"
+grep -qx 'miniflux-summarise: summarised=1 skipped=52 failed=1' <<< "$out" \
+    || fail "unexpected paginated/error-resilience summary: $out"
+grep -q '"id": "999"' "$work/puts.jsonl" || fail "page 2 entry 999 was not summarised"
+grep -q 'entry 998 failed' "$work/sum.err" || fail "missing failure log for dropped connection on 998"
 
 echo "PASS: all miniflux-summarise checks passed"

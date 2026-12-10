@@ -10,7 +10,7 @@ ConditionPathExists=/var/srv/data/Apps/vaultwarden/db.sqlite3
 Type=oneshot
 User=vaultwarden
 Group=vaultwarden
-ExecStart=/usr/libexec/homelab/vaultwarden-dump
+ExecStart=/usr/libexec/homelab/sqlite-dump /var/srv/data/Apps/vaultwarden/db.sqlite3 /var/srv/data/Apps/vaultwarden/dumps/db.sqlite3
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
 ExecStartPost=+/usr/libexec/homelab/backup-succeeded vaultwarden-dump
 TimeoutStartSec=10min

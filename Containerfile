@@ -64,13 +64,18 @@ RUN dnf install -y \
     && rm -rf /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos /var/log/dnf5.log \
         /var/lib/samba/drivers /var/cache/ldconfig/aux-cache
 
-# The Beszel agent, the host metrics collector for the Beszel hub. Tracks the latest release:
-# the build resolves its tag, validates its format, verifies the archive against the release
-# checksum file, and installs it with clean ownership and mode.
+# The Beszel agent, the host metrics collector for the Beszel hub. CI resolves the newest
+# release at least 7 days old (BESZEL_VERSION); manual builds without the arg fall back to
+# releases/latest. Validates tag format, verifies the archive against the release checksum
+# file, and installs it with clean ownership and mode.
+ARG BESZEL_VERSION=""
 RUN set -eux; \
-    tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
-    tag="${tag##*/}"; \
-    case "$tag" in v[0-9]*) ;; *) echo "unexpected beszel tag: $tag" >&2; exit 1 ;; esac; \
+    tag="${BESZEL_VERSION}"; \
+    if [ -z "$tag" ]; then \
+        tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/henrygd/beszel/releases/latest)"; \
+        tag="${tag##*/}"; \
+    fi; \
+    printf '%s\n' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "unexpected beszel tag: $tag" >&2; exit 1; }; \
     ver="${tag#v}"; \
     base="https://github.com/henrygd/beszel/releases/download/${tag}"; \
     work="$(mktemp -d)"; \

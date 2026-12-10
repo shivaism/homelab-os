@@ -16,7 +16,7 @@ Restart=on-failure
 # Runs as the unprivileged photos user, since it parses files sent by other people.
 User=photos
 Group=photos
-UMask=0002
+UMask=0007
 # Thumbnail cache, rebuilt on demand. systemd creates it, owned by photos.
 CacheDirectory=photos-review
 

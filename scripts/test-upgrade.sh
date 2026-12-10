@@ -152,8 +152,36 @@ grep -q '^ostree admin set-default 1$' "$CALLS" || fail "did not promote pending
 grep -q '^systemctl reboot$' "$CALLS" || fail "did not reboot after staging valid upgrade"
 [ "$(cat "$work/state/upgrade-expect")" = "$new_digest" ] || fail "upgrade-expect was not written"
 
+# 2d. Unattended upgrade defers reboot if a backup/upload unit stays busy past the wait budget.
+cat > "$work/bin/systemctl" <<'EOF'
+#!/bin/bash
+if [ "$1" = "show" ] && [ "$3" = "ActiveState" ] && [ "$5" = "homelab-restic-backup.service" ]; then
+    echo "activating"
+    exit 0
+fi
+if [ "$1" = "show" ]; then
+    echo "inactive"
+    exit 0
+fi
+echo "systemctl $*" >> "$CALLS"
+EOF
+chmod +x "$work/bin/systemctl"
+touch "$STAGED_MARKER"
+echo 1 > "$PENDING_IDX"
+: > "$CALLS"
+rm -f "$work/state/upgrade-expect"
+PATH="$work/bin:$PATH" BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="$new_digest" \
+    HOMELAB_HEALTH_STATE="$work/state" HOMELAB_OSTREE_STAGED="$STAGED_MARKER" \
+    HOMELAB_UPGRADE_WAIT_SECS=0 HOMELAB_UPGRADE_POLL_SECS=0 \
+    bash "$libexec/homelab-upgrade" --unattended > "$work/up.out"
+if grep -q '^systemctl reboot$' "$CALLS"; then
+    fail "unattended upgrade rebooted while restic-backup was busy"
+fi
+[ ! -e "$work/state/upgrade-expect" ] || fail "deferred upgrade wrote upgrade-expect without rebooting"
+
 # --- 3. homelab-upgrade-verify ---
 # 3a. Notify failure preserves upgrade-expect for retry.
+printf '%s\n' "$new_digest" > "$work/state/upgrade-expect"
 : > "$NOTIFY_LOG"
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$old_digest" NOTIFY_RC=1 \
     HOMELAB_HEALTH_STATE="$work/state" HOMELAB_NOTIFY="$work/bin/notify" \

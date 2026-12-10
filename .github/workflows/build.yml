@@ -82,6 +82,14 @@ jobs:
             fi
           } >> "$GITHUB_ENV"
 
+      - name: Resolve Beszel release at least 7 days old
+        id: beszel-version
+        env:
+          RELEASE_REPO: henrygd/beszel
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MIN_AGE_DAYS: "7"
+        run: scripts/resolve-release-version.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -101,6 +109,8 @@ jobs:
           load: true
           push: false
           tags: homelab-os:candidate
+          build-args: |
+            BESZEL_VERSION=${{ steps.beszel-version.outputs.version }}
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
@@ -205,13 +215,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve the latest cosign release
+      - name: Resolve the cosign release at least 7 days old
         if: steps.decide.outputs.publish == 'true'
         id: cosign-version
         env:
           RELEASE_REPO: sigstore/cosign
           GH_TOKEN: ${{ github.token }}
-          RELEASE_MIN_AGE_DAYS: "0"
+          RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
       - name: Install cosign

@@ -237,6 +237,27 @@ if PATH="$work/bin:$PATH" STUB_MOUNTED=0 "$libexec/vaultwarden-signups" "$work/v
 fi
 [ ! -e "$work/vw.env" ] || fail "vaultwarden-signups wrote env file despite unmounted disk"
 
+PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/missing-vw.db" \
+    "$libexec/vaultwarden-signups" "$work/vw.env"
+grep -qx 'SIGNUPS_ALLOWED=true' "$work/vw.env" || fail "vaultwarden-signups should allow signups when db is absent"
+
+if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$work/vw-empty.db" 'CREATE TABLE users (uuid TEXT PRIMARY KEY);'
+    PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/vw-empty.db" \
+        "$libexec/vaultwarden-signups" "$work/vw.env"
+    grep -qx 'SIGNUPS_ALLOWED=true' "$work/vw.env" || fail "vaultwarden-signups should allow signups with 0 users"
+
+    sqlite3 "$work/vw-one.db" 'CREATE TABLE users (uuid TEXT PRIMARY KEY); INSERT INTO users (uuid) VALUES ("u1");'
+    PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/vw-one.db" \
+        "$libexec/vaultwarden-signups" "$work/vw.env"
+    grep -qx 'SIGNUPS_ALLOWED=false' "$work/vw.env" || fail "vaultwarden-signups should lock signups once a user exists"
+
+    printf 'corrupt' > "$work/vw-bad.db"
+    PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/vw-bad.db" \
+        "$libexec/vaultwarden-signups" "$work/vw.env"
+    grep -qx 'SIGNUPS_ALLOWED=false' "$work/vw.env" || fail "vaultwarden-signups did not fail closed on corrupt db"
+fi
+
 if PATH="$work/bin:$PATH" STUB_MOUNTED=0 KARAKEEP_DATA_MOUNT="$work/data" "$libexec/karakeep-signups" "$work/kk.env"; then
     fail "karakeep-signups should exit non-zero when /var/srv/data is not mounted"
 fi
@@ -565,6 +586,7 @@ cat > "$work/bin/journalctl" <<'EOF'
 case "$*" in
     *systemd-vaultwarden*7\ days\ ago*)
         printf '[2026-11-29 01:00:00][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: 203.0.113.9. Username: a@b\n'
+        printf '[2026-11-29 01:00:01][vaultwarden::api::web][INFO] 200 OK IP: 203.0.113.1.\n'
         ;;
     *systemd-vaultwarden*1\ hour\ ago*)
         for _ in 1 2 3 4 5; do
@@ -654,12 +676,25 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     "$libexec/homelab-health"
 grep -qE '✅ mirror: [0-9]+h ago \(0 uploaded\)$' "$work/health-state/status.txt" \
     || fail "expected compact mirror status hiding zero counts: $(cat "$work/health-state/status.txt")"
-grep -qF '⏳ backup pending: 2 of 3' "$work/health-state/status.txt" \
-    || fail "expected ⏳ backup pending: 2 of 3: $(cat "$work/health-state/status.txt")"
-awk '/inbox files over a week:/{i=NR} /✅ mirror:/{m=NR} /backup pending:/{bp=NR} END{exit !(i && m && bp && i < m && m < bp)}' \
-    "$work/health-state/status.txt" || fail "Photos line ordering wrong: $(cat "$work/health-state/status.txt")"
+if grep -q 'backup pending:' "$work/health-state/status.txt"; then
+    fail "homelab-health should not walk Photos hourly for backup pending"
+fi
 awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Backups$/{b=NR} /^Photos$/{p=NR} /^Services$/{sv=NR} END{exit !(a && s && b && p && sv && a < s && s < b && b < p && p < sv)}' \
     "$work/health-state/status.txt" || fail "status.txt section ordering wrong: $(cat "$work/health-state/status.txt")"
+
+: > "$NOTIFY_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATUS="$work/health-state/status.txt" \
+    HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_DATA_ROOT="$work/data" \
+    HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_ROUTER_BACKUP_ARCHIVE="$work/no-router-tar" \
+    "$libexec/homelab-digest"
+grep -qF '⏳ backup pending: 2 of 3' "$NOTIFY_LOG" \
+    || fail "homelab-digest missing ⏳ backup pending: 2 of 3: $(cat "$NOTIFY_LOG")"
+awk '/inbox files over a week:/{i=NR} /✅ mirror:/{m=NR} /backup pending:/{bp=NR} END{exit !(i && m && bp && i < m && m < bp)}' \
+    "$NOTIFY_LOG" || fail "digest Photos line ordering wrong: $(cat "$NOTIFY_LOG")"
 
 printf '{"state":"done","ok":true,"started":"2026-01-01T00:00:00","finished":"2026-01-01T00:05:00","files_total":139,"archive_total":200,"confirmed":61,"archive_removed":2,"uploaded":"139","skipped":"0","failed":"5"}\n' > "$gotohp_json"
 python3 - "$work/gotohp-state/upload-ledger" \
@@ -685,7 +720,210 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     "$libexec/homelab-health"
 grep -qE '⚠️ mirror: [0-9]+h ago \(139 uploaded, 5 failed, 2 deleted\)$' "$work/health-state/status.txt" \
     || fail "expected warning mirror status with non-zero failed/deleted: $(cat "$work/health-state/status.txt")"
-grep -qF '✅ backup pending: 0 of 3' "$work/health-state/status.txt" \
-    || fail "expected ✅ backup pending: 0 of 3: $(cat "$work/health-state/status.txt")"
+: > "$NOTIFY_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATUS="$work/health-state/status.txt" \
+    HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_DATA_ROOT="$work/data" \
+    HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_ROUTER_BACKUP_ARCHIVE="$work/no-router-tar" \
+    "$libexec/homelab-digest"
+grep -qF '✅ backup pending: 0 of 3' "$NOTIFY_LOG" \
+    || fail "homelab-digest missing ✅ backup pending: 0 of 3: $(cat "$NOTIFY_LOG")"
+
+# --- Test 11: Additional security, backup, notify, and health regressions ---
+# 11a. gotohp-upload-notify refuses symlinked pending-notify.
+ln -s /etc/passwd "$work/gotohp-run/pending-notify"
+: > "$NOTIFY_LOG"
+NOTIFY_LOG="$NOTIFY_LOG" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    RUNTIME_DIRECTORY="$work/gotohp-run" SERVICE_RESULT=success \
+    "$libexec/gotohp-upload-notify"
+[ ! -s "$NOTIFY_LOG" ] || fail "gotohp-upload-notify followed symlinked pending-notify"
+rm -f "$work/gotohp-run/pending-notify"
+
+# 11b. agent-shell allows read-only commands and rejects interactive/curl/shell injection.
+mkdir -p "$work/agent-bin"
+cat > "$work/agent-bin/sudo" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" > "$AGENT_EXEC_LOG"
+EOF
+cat > "$work/agent-bin/cat" <<'EOF'
+#!/bin/bash
+printf 'cat %s\n' "$*" > "$AGENT_EXEC_LOG"
+EOF
+chmod +x "$work/agent-bin/sudo" "$work/agent-bin/cat"
+export AGENT_EXEC_LOG="$work/agent-exec.log"
+
+SSH_ORIGINAL_COMMAND="sudo /usr/libexec/homelab/agent-status sshd.service" \
+    AGENT_SUDO="$work/agent-bin/sudo" "$libexec/agent-shell"
+grep -qx '/usr/libexec/homelab/agent-status sshd.service' "$AGENT_EXEC_LOG" \
+    || fail "agent-shell rejected valid agent-status"
+
+SSH_ORIGINAL_COMMAND="cat /var/lib/homelab-health/status.txt" \
+    AGENT_CAT="$work/agent-bin/cat" AGENT_HEALTH_STATUS="$work/health-state/status.txt" \
+    "$libexec/agent-shell"
+grep -qx "cat $work/health-state/status.txt" "$AGENT_EXEC_LOG" \
+    || fail "agent-shell rejected valid status read"
+
+for bad_cmd in "" "curl http://127.0.0.1:8765" "sudo /usr/bin/bash" "uptime; id" "sudo agent-status --host=x"; do
+    if SSH_ORIGINAL_COMMAND="$bad_cmd" AGENT_SUDO="$work/agent-bin/sudo" "$libexec/agent-shell" 2>/dev/null; then
+        fail "agent-shell allowed forbidden command: $bad_cmd"
+    fi
+done
+
+# 11c. restic-backup keeps rclone.conf in RUNTIME_DIRECTORY, removes legacy cache copy, and cleans up.
+mkdir -p "$work/restic-creds" "$work/restic-cache" "$work/restic-run"
+printf 'pw\n' > "$work/restic-creds/restic_password"
+printf '[homelab]\ntype = drive\n' > "$work/restic-creds/rclone.conf"
+printf 'stale' > "$work/restic-cache/rclone.conf"
+cat > "$work/bin/restic" <<'EOF'
+#!/bin/bash
+[ -f "$RCLONE_CONFIG" ] || exit 1
+case "$RCLONE_CONFIG" in
+    "$RUNTIME_DIRECTORY"/*) ;;
+    *) exit 2 ;;
+esac
+echo "restic $*" >> "$RESTIC_LOG"
+EOF
+chmod +x "$work/bin/restic"
+export RESTIC_LOG="$work/restic.log"
+: > "$RESTIC_LOG"
+PATH="$work/bin:$PATH" CREDENTIALS_DIRECTORY="$work/restic-creds" \
+    CACHE_DIRECTORY="$work/restic-cache" RUNTIME_DIRECTORY="$work/restic-run" \
+    "$libexec/restic-backup" snapshots
+[ ! -e "$work/restic-cache/rclone.conf" ] || fail "restic-backup left rclone.conf in cache"
+[ ! -e "$work/restic-run/rclone.conf" ] || fail "restic-backup left rclone.conf after exit"
+grep -qx 'restic snapshots' "$RESTIC_LOG" || fail "restic-backup did not run passthrough command"
+
+# 11d. sqlite-dump & backup-succeeded.
+if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$work/src.sqlite3" 'CREATE TABLE t(x INT); INSERT INTO t VALUES(1);'
+    PATH="$work/bin:$PATH" "$libexec/sqlite-dump" "$work/src.sqlite3" "$work/dumps/out.sqlite3" >/dev/null
+    [ "$(sqlite3 "$work/dumps/out.sqlite3" 'SELECT x FROM t;')" = 1 ] || fail "sqlite-dump did not copy data"
+    printf 'not sqlite' > "$work/bad.sqlite3"
+    if PATH="$work/bin:$PATH" "$libexec/sqlite-dump" "$work/bad.sqlite3" "$work/dumps/out.sqlite3" 2>/dev/null; then
+        fail "sqlite-dump succeeded on invalid database"
+    fi
+    [ "$(sqlite3 "$work/dumps/out.sqlite3" 'SELECT x FROM t;')" = 1 ] || fail "sqlite-dump overwrote good dump"
+    [ ! -e "$work/dumps/out.sqlite3.tmp" ] || fail "sqlite-dump left .tmp behind"
+fi
+
+HOMELAB_HEALTH_STATE="$work/health-state" "$libexec/backup-succeeded" test-job
+[ -f "$work/health-state/backups/test-job" ] || fail "backup-succeeded did not write stamp"
+if HOMELAB_HEALTH_STATE="$work/health-state" "$libexec/backup-succeeded" "../escape" 2>/dev/null; then
+    fail "backup-succeeded accepted path traversal"
+fi
+
+# 11e. homelab-notify email channel + CRLF header stripping.
+cat > "$work/bin/msmtp" <<'EOF'
+#!/bin/bash
+cat > "$MSMTP_OUT"
+EOF
+chmod +x "$work/bin/msmtp"
+export MSMTP_OUT="$work/msmtp.out"
+printf 'alerts@example.com\n' > "$work/alerting/alert-email"
+printf 'from sender@example.com\n' > "$work/alerting/msmtprc"
+: > "$MSMTP_OUT"
+PATH="$work/bin:$PATH" HOMELAB_ALERTING_DIR="$work/alerting" \
+    "$libexec/homelab-notify" low "Low title" "Low body"
+[ ! -s "$MSMTP_OUT" ] || fail "homelab-notify sent email for low priority"
+
+PATH="$work/bin:$PATH" HOMELAB_ALERTING_DIR="$work/alerting" \
+    "$libexec/homelab-notify" urgent $'Bad\r\nBcc: evil@example.com' "Body line"
+grep -q '^Subject: BadBcc: evil@example.com$' "$MSMTP_OUT" \
+    || fail "homelab-notify did not strip header control chars: $(cat "$MSMTP_OUT")"
+rm -f "$work/alerting/alert-email" "$work/alerting/msmtprc"
+
+# 11f. homelab-boot-report preserves upgrade-expect and sends greenboot-failed.
+printf 'failed boot detail\n' > "$work/boot-state/greenboot-failed"
+printf 'sha256:cccccccccccccccccccccccc\n' > "$work/boot-state/upgrade-expect"
+printf 'sha256:aaaaaaaaaaaaaaaaaaaaaaaa\n' > "$work/boot-state/booted-digest"
+: > "$NOTIFY_LOG"
+PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" NOTIFY_RC=0 \
+    HOMELAB_LIB="$libexec/lib.sh" \
+    HOMELAB_HEALTH_STATE="$work/boot-state" \
+    HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    "$libexec/homelab-boot-report"
+grep -q $'^urgent\tBoot failed greenboot checks\t' "$NOTIFY_LOG" \
+    || fail "homelab-boot-report did not send greenboot-failed alert"
+[ ! -e "$work/boot-state/greenboot-failed" ] || fail "greenboot-failed was not cleared after send"
+[ "$(cat "$work/boot-state/booted-digest")" = "sha256:aaaaaaaaaaaaaaaaaaaaaaaa" ] \
+    || fail "homelab-boot-report updated booted-digest while upgrade-expect was pending"
+
+# 11g. homelab-health: disk hysteresis (>80 alerts, <=78 clears), failed unit, 3-probe threshold,
+#      cert <14d expiry, and SMART pending fails fast on notify failure without blocking status.txt.
+cat > "$work/bin/df" <<'EOF'
+#!/bin/bash
+printf 'Use%%\n %s%%\n' "${STUB_DF_PCT:-42}"
+EOF
+cat > "$work/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "$*" in
+    *"--failed"*) [ -n "${STUB_FAILED_UNIT:-}" ] && printf '%s loaded failed failed\n' "$STUB_FAILED_UNIT"; exit 0 ;;
+    *"ActiveState"*"homelab-gotohp-upload.service"*) echo "inactive" ;;
+    *"is-active"*"github-export.timer"*|*"is-active"*"homelab-drive-sync.timer"*) exit 1 ;;
+    *) exit 0 ;;
+esac
+EOF
+cat > "$work/bin/openssl" <<'EOF'
+#!/bin/bash
+case "$1" in
+    s_client) echo "DUMMY CERT" ;;
+    x509)
+        case "$*" in
+            *-enddate*) echo "notAfter=Dec 31 23:59:59 2026 GMT" ;;
+            *-checkend*) exit "${STUB_CERT_EXPIRING:-0}" ;;
+        esac
+        ;;
+esac
+EOF
+cat > "$work/bin/curl" <<'EOF'
+#!/bin/bash
+exit "${STUB_CURL_RC:-0}"
+EOF
+chmod +x "$work/bin/df" "$work/bin/systemctl" "$work/bin/openssl" "$work/bin/curl"
+
+rm -rf "$work/health-state/alerts" "$work/health-state/probes" "$work/health-state/smart-pending"
+mkdir -p "$work/health-state/alerts" "$work/health-state/probes" "$work/health-state/smart-pending"
+printf 'ping http://127.0.0.1:9/nope\n' > "$work/health-dir/probes"
+: > "$work/health-dir/expected-drives"
+: > "$work/health-dir/expected-backups"
+printf 'SMART A\nbody A\n' > "$work/health-state/smart-pending/1.alert"
+printf 'SMART B\nbody B\n' > "$work/health-state/smart-pending/2.alert"
+
+: > "$NOTIFY_LOG"
+PATH="$work/bin:$PATH" STUB_DF_PCT=85 STUB_FAILED_UNIT="bad.service" STUB_CERT_EXPIRING=1 \
+    STUB_CURL_RC=1 NOTIFY_RC=1 NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+[ -f "$work/health-state/status.txt" ] || fail "status.txt was not written"
+grep -q '❌ /var: 85% used' "$work/health-state/status.txt" || fail "disk >80% not flagged"
+grep -q '❌ failed units: 1' "$work/health-state/status.txt" || fail "failed unit not flagged"
+grep -q '❌ certificate' "$work/health-state/status.txt" || fail "expiring cert not flagged"
+# With NOTIFY_RC=1, SMART retry breaks after 1.alert instead of hammering all queued alerts.
+smart_tries="$(grep -c '^high	SMART ' "$NOTIFY_LOG" || true)"
+[ "$smart_tries" -eq 1 ] || fail "expected SMART pending retry to stop on first notify failure, got $smart_tries"
+
+rm -f "$work/health-state/smart-pending/"*.alert
+PATH="$work/bin:$PATH" STUB_DF_PCT=85 STUB_FAILED_UNIT="bad.service" STUB_CERT_EXPIRING=1 \
+    STUB_CURL_RC=1 NOTIFY_RC=0 NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+PATH="$work/bin:$PATH" STUB_DF_PCT=79 STUB_FAILED_UNIT="bad.service" STUB_CERT_EXPIRING=1 \
+    STUB_CURL_RC=1 NOTIFY_RC=0 NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    "$libexec/homelab-health"
+grep -q '❌ /var: 79% used' "$work/health-state/status.txt" || fail "disk hysteresis failed at 79%"
+grep -q 'Service ping has not responded for 3 hours' "$NOTIFY_LOG" || fail "3-hour probe threshold did not alert"
 
 echo "PASS: all monitoring and service helper checks passed"

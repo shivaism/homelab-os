@@ -18,6 +18,12 @@ if [ -f "$pending" ]; then
     fi
 fi
 
+# If an upgrade verification is still pending (e.g. upgrade-verify's notify failed and
+# will retry next boot), do not overwrite booted-digest here.
+if [ -e "$STATE/upgrade-expect" ]; then
+    exit 0
+fi
+
 booted="$(booted_digest)"
 if [ -z "$booted" ]; then
     logger -t homelab-boot-report -p user.warning -- "could not read the booted image digest"

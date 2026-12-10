@@ -21,11 +21,12 @@ import re
 import sqlite3
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "homelab"))
+from ai_common import api_request, parse_env_file  # noqa: E402
 
 VALID_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 TAG_STRIP_RE = re.compile(r"<[^>]+>")
@@ -66,73 +67,10 @@ def read_token(path: Path) -> str:
     return token
 
 
-def parse_env_file(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not path.is_file():
-        return values
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return values
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-            val = val[1:-1]
-        values[key] = val
-    return values
-
-
 def validate_id(kind: str, val: str) -> str:
     if not VALID_ID_RE.match(val):
         raise SystemExit(f"karakeep-organise: unexpected {kind} id: {val}")
     return val
-
-
-def api_request(
-    method: str,
-    url: str,
-    token: str | None = None,
-    headers: dict[str, str] | None = None,
-    payload: dict | None = None,
-    timeout: int = 30,
-    ok_statuses: tuple[int, ...] = (200, 204),
-) -> tuple[int, str]:
-    req_headers: dict[str, str] = {}
-    if token is not None:
-        req_headers["Authorization"] = f"Bearer {token}"
-    if headers:
-        req_headers.update(headers)
-    data: bytes | None = None
-    if payload is not None:
-        req_headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    parsed_host = urllib.parse.urlsplit(url).hostname
-    opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        if parsed_host in ("127.0.0.1", "localhost", "::1")
-        else urllib.request.build_opener()
-    )
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            status = resp.status
-            body = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        if exc.code in ok_statuses:
-            return exc.code, ""
-        err_body = exc.read().decode("utf-8", errors="replace").strip()
-        detail = f": {err_body[:200]}" if err_body else ""
-        raise RuntimeError(f"{method} {url} failed with HTTP {exc.code}{detail}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError(f"{method} {url} failed: {exc}") from exc
-    if status not in ok_statuses:
-        raise RuntimeError(f"{method} {url} returned unexpected HTTP {status}")
-    return status, body
 
 
 def fetch_user_id(api_url: str, token: str) -> str:
@@ -368,6 +306,7 @@ def fetch_unlisted_bookmarks(
         SELECT b.id
         FROM bookmarks b
         WHERE b.userId = ?
+          AND b.archived = 0
           AND b.createdAt <= ?
           AND NOT EXISTS (
             SELECT 1 FROM bookmarksInLists bil
@@ -538,10 +477,28 @@ def classify_bookmark(
     )
     data = json.loads(body)
     candidates = data.get("candidates")
-    if not isinstance(candidates, list) or not candidates:
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
         raise RuntimeError(f"Gemini returned no candidates: {body[:200]}")
-    text = candidates[0]["content"]["parts"][0]["text"]
+    content = candidates[0].get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        raise RuntimeError(f"Gemini candidate missing content parts: {body[:200]}")
+    text = next(
+        (
+            p["text"]
+            for p in parts
+            if isinstance(p, dict)
+            and not p.get("thought")
+            and isinstance(p.get("text"), str)
+            and p["text"].strip()
+        ),
+        None,
+    )
+    if text is None:
+        raise RuntimeError(f"Gemini candidate returned no text part: {body[:200]}")
     parsed = json.loads(text)
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Gemini returned non-object JSON: {text[:200]}")
     tag_name = parsed.get("tag")
     if tag_name not in allowed_tags:
         raise RuntimeError(f"Gemini returned unexpected tag: {tag_name!r}")
