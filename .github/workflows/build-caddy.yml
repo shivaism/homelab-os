@@ -7,10 +7,16 @@ on:
     paths:
       - "containers/caddy/**"
       - ".github/workflows/build-caddy.yml"
+      - "scripts/publish-image.sh"
+      - "scripts/resolve-go-module-version.sh"
+      - "scripts/resolve-release-version.sh"
   pull_request:
     paths:
       - "containers/caddy/**"
       - ".github/workflows/build-caddy.yml"
+      - "scripts/publish-image.sh"
+      - "scripts/resolve-go-module-version.sh"
+      - "scripts/resolve-release-version.sh"
   # Monthly rebuild, so new Caddy or Cloudflare plugin releases reach the server's
   # daily auto-update without compiling Go every week.
   schedule:
