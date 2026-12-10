@@ -3,7 +3,7 @@ Description=Summarise recent unread Miniflux articles every hour
 
 [Timer]
 OnCalendar=*-*-* *:05:00
-Persistent=true
+# Omit Persistent=true so a reboot doesn't fire a missed catch-up run before user@907's miniflux container is listening.
 
 [Install]
 WantedBy=timers.target
