@@ -1,7 +1,7 @@
 [Unit]
 Description=Ensure subordinate UID/GID ranges exist for rootless container users
 After=systemd-sysusers.service
-Before=systemd-logind.service user@901.service user@902.service user@903.service user@904.service
+Before=systemd-logind.service user@901.service user@902.service user@903.service user@904.service user@905.service user@906.service
 
 [Service]
 Type=oneshot

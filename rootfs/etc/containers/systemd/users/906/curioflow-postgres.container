@@ -1,0 +1,28 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Curioflow PostgreSQL database
+ConditionPathExists=/run/homelab-creds/curioflow/postgres.env
+ConditionPathIsMountPoint=/var/srv/data
+
+[Container]
+# Pinned to PostgreSQL 16 (minor updates apply safely; major bumps require pg_upgrade or dump/restore).
+Image=docker.io/library/postgres:16-alpine
+AutoUpdate=registry
+ContainerName=curioflow-postgres
+Pod=curioflow.pod
+NoNewPrivileges=true
+PidsLimit=256
+# Probe TCP 127.0.0.1:5432 so Notify=healthy waits until initdb's temporary socket-only server finishes.
+HealthCmd=pg_isready -h 127.0.0.1 -p 5432 -U curioflow -d curioflow
+HealthInterval=10s
+HealthStartPeriod=30s
+Notify=healthy
+Environment=PGDATA=/var/lib/postgresql/data/pgdata
+EnvironmentFile=/run/homelab-creds/curioflow/postgres.env
+Volume=/var/srv/data/Apps/curioflow/postgres:/var/lib/postgresql/data:Z
+
+[Service]
+TimeoutStartSec=180s
+Restart=always
+RestartSec=30s
+MemoryMax=512M

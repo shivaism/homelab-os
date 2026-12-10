@@ -96,12 +96,13 @@ check_sysusers() {
     grep -q '^beszel:[^:]*:903:' /tmp/smoke_root/etc/passwd
     grep -q '^cloudflared:[^:]*:904:' /tmp/smoke_root/etc/passwd
     grep -q '^karakeep:[^:]*:905:' /tmp/smoke_root/etc/passwd
+    grep -q '^curioflow:[^:]*:906:' /tmp/smoke_root/etc/passwd
 }
 check "service users" check_sysusers
 
 # The rootless container users' subordinate ID ranges.
 check_subuid() {
-    for entry in 'caddy:2000000:65536' 'vaultwarden:2065536:65536' 'beszel:2131072:65536' 'cloudflared:2196608:65536' 'karakeep:2262144:65536'; do
+    for entry in 'caddy:2000000:65536' 'vaultwarden:2065536:65536' 'beszel:2131072:65536' 'cloudflared:2196608:65536' 'karakeep:2262144:65536' 'curioflow:2327680:65536'; do
         grep -q "^${entry}\$" /etc/subuid
         grep -q "^${entry}\$" /etc/subgid
     done
@@ -284,6 +285,17 @@ check_karakeep() {
     check_quadlet_for 905 karakeep.container
 }
 check "karakeep units" check_karakeep
+
+# Curioflow: the user, pod, and its two container quadlets are present and parse.
+check_curioflow() {
+    grep -q '^u curioflow 906 ' /usr/lib/sysusers.d/homelab.conf
+    test -s /etc/containers/systemd/users/906/curioflow.pod
+    test -s /etc/containers/systemd/users/906/curioflow-postgres.container
+    ! grep -q '^EnvironmentFile=-' /etc/containers/systemd/users/906/*.container
+    check_quadlet_for 906 curioflow-postgres.container
+    check_quadlet_for 906 curioflow.container
+}
+check "curioflow units" check_curioflow
 
 check "rsync" command -v rsync
 check "upgrade command link" test "$(readlink /usr/bin/homelab-upgrade)" = /usr/libexec/homelab/homelab-upgrade

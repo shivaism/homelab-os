@@ -53,6 +53,16 @@
                 {
                     "type": "insecureAcceptAnything"
                 }
+            ],
+            "ghcr.io/zellux/curioflow-web": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
+            ],
+            "docker.io/library/postgres": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
             ]
         }
     }

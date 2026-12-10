@@ -1,0 +1,20 @@
+[Unit]
+Description=Decrypt Curioflow secrets for the rootless curioflow user
+After=local-fs.target systemd-sysusers.service homelab-creds-sync.service
+Before=user@906.service
+ConditionPathExists=/var/lib/homelab/secrets/curioflow.env.cred
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+LoadCredentialEncrypted=curioflow.env:/var/lib/homelab/secrets/curioflow.env.cred
+ExecStart=/usr/libexec/homelab/curioflow-prepare
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -9,7 +9,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 - [Storage](#storage) — [Data Disk](#data-disk) · [Host State](#host-state) · [Network Shares](#network-shares)
 - [Backups](#backups) — [Google Accounts](#google-accounts) · [GitHub Export](#github-export) · [Drive Sync](#drive-sync) · [Nightly Backups](#nightly-backups) · [Offsite Mirror](#offsite-mirror) · [Cold Backup](#cold-backup) · [Recovery](#recovery)
 - [Photos](#photos) — [Review and Ingest](#review-and-ingest) · [Google Photos Upload](#google-photos-upload)
-- [Services](#services) — [Caddy](#caddy) · [Vaultwarden](#vaultwarden) · [Karakeep](#karakeep) · [Beszel](#beszel) · [Cloudflare Tunnel](#cloudflare-tunnel)
+- [Services](#services) — [Caddy](#caddy) · [Vaultwarden](#vaultwarden) · [Karakeep](#karakeep) · [Curioflow](#curioflow) · [Beszel](#beszel) · [Cloudflare Tunnel](#cloudflare-tunnel)
 - [SSH Access](#ssh-access) — [Admin Keys](#admin-keys) · [Router Key](#router-key) · [Automation Account](#automation-account)
 - [Monitoring](#monitoring) — [Alerts](#alerts) · [Drive Health](#drive-health) · [Scheduled Tasks](#scheduled-tasks)
 - [Maintenance](#maintenance) — [Upgrades](#upgrades) · [Image Builds](#image-builds)
@@ -19,7 +19,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 
 ## Overview
 
-`homelab-os` defines the entire operating system for my home server in git: base packages, systemd services and timers, rootless Podman quadlets, SSH and `sudo` policy, and the scripts that run daily operations. On a single box, it hosts core services (Vaultwarden, Karakeep, Beszel, Caddy, and Cloudflare Tunnel), manages the permanent photo archive and Google Photos upload pipeline, serves LAN shares over Samba, monitors host and router health, and runs nightly backups across Google Drive, GitHub, OpenWrt devices, and offline USB media.
+`homelab-os` defines the entire operating system for my home server in git: base packages, systemd services and timers, rootless Podman quadlets, SSH and `sudo` policy, and the scripts that run daily operations. On a single box, it hosts core services (Vaultwarden, Karakeep, Curioflow, Beszel, Caddy, and Cloudflare Tunnel), manages the permanent photo archive and Google Photos upload pipeline, serves LAN shares over Samba, monitors host and router health, and runs nightly backups across Google Drive, GitHub, OpenWrt devices, and offline USB media.
 
 Building the host as an immutable `bootc` container image eliminates configuration drift and makes rebuilds predictable:
 
@@ -45,7 +45,7 @@ On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin
 | `rootfs/usr/lib/sysctl.d/` | Lowers `net.ipv4.ip_unprivileged_port_start` to 80 so rootless services can bind low ports |
 | `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorised_keys/` | `sshd` policy and per-user public keys |
 | `rootfs/etc/sudoers.d/` | Passwordless admin sudo (`shiva`) and read-only automation rules (`agent`) |
-| `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`, `karakeep`) |
+| `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`, `karakeep`, `curioflow`) |
 | `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
 | `rootfs/etc/samba/smb.conf` | SMB3 shares (`Photos`, `Scratch`, `Outbox`) |
@@ -106,11 +106,12 @@ Enabled units gate cleanly until their credentials or config exist, while `smb.s
 7. [Caddy](#caddy) — encrypt Cloudflare token, set allow-list + `caddy.env`, verify router DNS
 8. [Vaultwarden](#vaultwarden) — create account at `vault.shiva.co`, lock signups, and back up `credential.secret` as an attachment
 9. [Karakeep](#karakeep) — route tunnel DNS, encrypt `karakeep.env.cred` (plus optional Gemini key), create account at `keep.shiva.co`, lock signups, and mint device API keys
-10. [Photos](#photos) — run `photos-index` and set up FolderSync profiles
-11. [GitHub Export](#github-export) — encrypt fine-grained token and enable `github-export.timer`
-12. [Google Photos Upload](#google-photos-upload) — encrypt `gotohp.config`
-13. [Beszel](#beszel) — create hub admin, configure server + router and AP agents
-14. *(Optional)* **Router NTP:** ensure `confdir /etc/chrony.d` is present in `/etc/chrony.conf`, add `server <router-address> iburst prefer` to `/etc/chrony.d/homelab-router.conf`, and run `sudo systemctl restart chronyd`.
+10. [Curioflow](#curioflow) — encrypt `curioflow.env.cred`, create the owner account at `read.shiva.co`, configure Gemini AI summaries, and import OPML
+11. [Photos](#photos) — run `photos-index` and set up FolderSync profiles
+12. [GitHub Export](#github-export) — encrypt fine-grained token and enable `github-export.timer`
+13. [Google Photos Upload](#google-photos-upload) — encrypt `gotohp.config`
+14. [Beszel](#beszel) — create hub admin, configure server + router and AP agents
+15. *(Optional)* **Router NTP:** ensure `confdir /etc/chrony.d` is present in `/etc/chrony.conf`, add `server <router-address> iburst prefer` to `/etc/chrony.d/homelab-router.conf`, and run `sudo systemctl restart chronyd`.
 
 ---
 
@@ -246,12 +247,13 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 
 ### Nightly Backups
 
-These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-karakeep-dump.timer`, `homelab-router-backup.timer`, `homelab-oracle-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic and the oracle pull gate on their encrypted credentials and, for the oracle pull, `/var/lib/homelab/config/oracle-backup.env`).
+These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-karakeep-dump.timer`, `homelab-curioflow-dump.timer`, `homelab-router-backup.timer`, `homelab-oracle-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic and the oracle pull gate on their encrypted credentials and, for the oracle pull, `/var/lib/homelab/config/oracle-backup.env`).
 
 - **Vaultwarden dump (`homelab-vaultwarden-dump.timer`, 01:30):** Runs `sqlite3 .backup` as `vaultwarden` into `Apps/vaultwarden/dumps/db.sqlite3`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
 - **Karakeep dump (`homelab-karakeep-dump.timer`, 01:32):** Runs `sqlite3 .backup` as `karakeep` into `Apps/karakeep/dumps/db.db`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
+- **Curioflow dump (`homelab-curioflow-dump.timer`, 01:33):** Runs `pg_dump -Fc` inside `curioflow-postgres` into `Apps/curioflow/dumps/curioflow.dump`, verifies the archive TOC with `pg_restore --list`, and stamps `backup-succeeded`.
 - **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to the router and AP (root's SSH aliases `router` and `wifi`), collects `sysupgrade -b` archives plus release, board, and package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Unreachable devices are skipped; devices without a firewall package (the AP, which bridges into the router) are skipped by design ("does not apply" in the journal). Custom files must be listed in `/etc/sysupgrade.conf`; restore on a reflashed device with `sysupgrade -r`.
-- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*` and `karakeep/data/db.db*` in favour of their dumps, plus the rebuildable `karakeep/meili/` index while keeping `karakeep/data/assets/`; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
+- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*`, `karakeep/data/db.db*`, and `curioflow/postgres` in favour of their dumps, plus the rebuildable `karakeep/meili/` index while keeping `karakeep/data/assets/` and `curioflow/storage/`; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
 - **Oracle pull (`homelab-oracle-backup.timer`, 01:35 KST / 16:35 UTC):** Streams the VM's staged backup over `wg-home` (`vm-backup-stream` on the VM, staged nightly at 16:05 UTC), verifies every manifest checksum plus the stage's freshness (<26 h) and its required baseline trees, then swaps it into `/var/lib/homelab/backups/oracle/` under the exclusive stage lock (cold-backup holds it shared). Runs before restic, so the night's pull rides the same night's off-site snapshot. One-time setup: the pull key as `oracle_backup_ed25519.cred` and `oracle-backup.env` with `ORACLE_BACKUP_HOST=<vm-tunnel-address>`.
 
 <details>
@@ -295,7 +297,7 @@ Manual, unencrypted USB copy (`sudo cold-backup`) onto exFAT drives labelled `CO
 
 - **32 GB flash stick:** `sudo cold-backup` (`Apps/`, `Documents/`, `state/` — i.e., `/var/lib/homelab/`).
 - **2 TB SSD:** `sudo cold-backup --photos` (adds `Photos/`; add `--verify` to checksum-verify the archive, ~1h).
-- **Excludes (`/usr/share/homelab/excludes/cold-backup`):** live Vaultwarden, Karakeep, and Beszel DBs, Karakeep's rebuildable Meilisearch index (`karakeep/meili/`), plus `state/secrets/credential.secret` (so `.cred` files stay ciphertext until fetched from Vaultwarden).
+- **Excludes (`/usr/share/homelab/excludes/cold-backup`):** live Vaultwarden, Karakeep, Curioflow (`curioflow/postgres`), and Beszel DBs, Karakeep's rebuildable Meilisearch index (`karakeep/meili/`), plus `state/secrets/credential.secret` (so `.cred` files stay ciphertext until fetched from Vaultwarden).
 - **Safeguards:** Refuses any volume containing unexpected top-level files, checksum-verifies the small set automatically, writes `RECOVER.txt` and `manifest.txt`, and flushes and unmounts on success (leaving the drive mounted and alerting on failure). Rotate the two drives on a roughly monthly calendar reminder.
 
 <details>
@@ -350,6 +352,16 @@ sudo cold-backup                           # or: sudo cold-backup --photos --ver
      sudo rm -rf /var/srv/data/Apps/karakeep/meili/*
      sudo restorecon -RF /var/srv/data/Apps/karakeep
      sudo systemctl --user -M karakeep@ start karakeep-pod.service
+     ```
+   - For Curioflow, stop the app container while leaving `curioflow-postgres` running, restore `dumps/curioflow.dump` with `pg_restore`, then start `curioflow.service`:
+     ```bash
+     sudo systemctl --user -M curioflow@ stop curioflow.service
+     sudo systemctl --user -M curioflow@ start curioflow-postgres.service
+     sudo systemd-run --user -M curioflow@ --wait --pipe --quiet \
+       /usr/bin/podman exec -i curioflow-postgres \
+       pg_restore --clean --if-exists --no-owner --role=curioflow -U curioflow -d curioflow \
+       < /var/srv/data/Apps/curioflow/dumps/curioflow.dump
+     sudo systemctl --user -M curioflow@ start curioflow.service
      ```
    - After restoring `Documents/` on a fresh NVMe, verify `Documents/` before enabling `homelab-drive-sync.timer` (it pulls one-way from Drive and deletes local files absent on Drive).
 4. **Restore `Photos/` and recreate host-only state outside `/var/lib/homelab/`:**
@@ -463,6 +475,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 |---|---|---|
 | `vault.shiva.co` | `127.0.0.1:8000` | Vaultwarden |
 | `keep.shiva.co` | `127.0.0.1:3000` | Karakeep |
+| `read.shiva.co` | `127.0.0.1:3010` | Curioflow |
 | `photos.shiva.co` | `127.0.0.1:8765` | `photos-review` |
 | `wifi.shiva.co` | `http://AP_ADDRESS` | Access point admin |
 | `router.shiva.co` | `https://ROUTER_ADDRESS` | Router admin |
@@ -567,6 +580,30 @@ Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generati
      -p LoadCredentialEncrypted=karakeep_prune_token:/var/lib/homelab/secrets/karakeep_prune_token.cred \
      /usr/libexec/homelab/karakeep-prune --dry-run
    ```
+
+</details>
+
+### Curioflow
+
+Rootless Podman pod (`curioflow`, UID 906, `curioflow.pod` publishing `127.0.0.1:3010:3000`) bundling `curioflow-web` (web UI, API, and in-process background RSS/extraction/summary worker via `CURIOFLOW_RUN_BACKGROUND_WORKER=true`) and `postgres:16-alpine` (pinned to PostgreSQL 16). State lives in `/var/srv/data/Apps/curioflow` (`postgres/`, `storage/`, and nightly `dumps/curioflow.dump`). Accessible on LAN and WireGuard at `https://read.shiva.co`; web registration closes automatically after the first owner account is created.
+
+<details>
+<summary>One-time setup</summary>
+
+1. On the server, generate a URI-safe `POSTGRES_PASSWORD` (`openssl rand -hex 32`) and `CURIOFLOW_SECRET_KEY` (`openssl rand -base64 32`), encrypt into `curioflow.env.cred`, decrypt, and start the pod:
+   ```bash
+   bash -c '
+     {
+       printf "POSTGRES_PASSWORD=%s\n" "$(openssl rand -hex 32)"
+       printf "CURIOFLOW_SECRET_KEY=%s\n" "$(openssl rand -base64 32)"
+     } | sudo systemd-creds encrypt --with-key=host --name=curioflow.env - /var/lib/homelab/secrets/curioflow.env.cred
+   '
+   sudo systemctl start homelab-curioflow-creds.service
+   sudo systemctl --user -M curioflow@ start curioflow-pod.service
+   ```
+2. On LAN/VPN, open `https://read.shiva.co` and create the initial owner account (signups close automatically afterward).
+3. In **Settings → LLM**, enable AI summaries with Gemini (`Provider: OpenAI`, `Base URL: https://generativelanguage.googleapis.com/v1beta/openai`, `Model: gemini-3.5-flash-lite`, `Context limit: 1000000`, and your Gemini API key) and click **Test connection**.
+4. Import your OPML export from The Old Reader in **Subscriptions**, and pair the Android APK (`https://curioflow.net/support`) against `https://read.shiva.co` over LAN or WireGuard.
 
 </details>
 
@@ -762,7 +799,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Time | Unit | Notes |
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
-| Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Karakeep, Beszel, and cloudflared |
+| Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Karakeep, Curioflow, Beszel, and cloudflared |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
 | Daily (~00:30) | `logrotate.timer` | System log rotation (ships with the base image) |
@@ -770,6 +807,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily 01:00 | `homelab-drive-sync.timer` | One-way Google Drive pull into `Documents/` (ships disabled) |
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
 | Daily 01:32 | `homelab-karakeep-dump.timer` | Consistent Karakeep SQLite dump before restic |
+| Daily 01:33 | `homelab-curioflow-dump.timer` | Consistent Curioflow PostgreSQL dump before restic |
 | Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
 | Daily 01:35 | `homelab-oracle-backup.timer` | Pulls the VM's staged backup over `wg-home` before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
@@ -817,7 +855,7 @@ Published tags on `ghcr.io/shivaism/homelab-os`:
 - **Caddy & lint (`build-caddy.yml`, `lint.yml`):** `Caddyfile` is validated in `lint.yml`; `build-caddy.yml` rebuilds `caddy-cloudflare` monthly or on `containers/caddy/**` changes.
 - **Gates & notifications:** `scripts/smoke-test.sh` gates every publish, and `scripts/package-diff.sh` prints package diffs in the job summary. Optional `NTFY_TOPIC` repo secret sends publish notifications.
 - **Scheduled workflow note:** GitHub Actions auto-disables scheduled workflows after 60 days without commits; re-enable from the Actions tab or push a commit.
-- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, `cloudflare/cloudflared`, `karakeep-app/karakeep`, `karakeep-app/karakeep-chrome`, and `getmeili/meilisearch`.
+- **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, `cloudflare/cloudflared`, `karakeep-app/karakeep`, `karakeep-app/karakeep-chrome`, `getmeili/meilisearch`, `zellux/curioflow-web`, and `library/postgres`.
   ```bash
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/homelab-os:stable
   cosign verify --key rootfs/etc/containers/homelab-image-signing.pub ghcr.io/shivaism/caddy-cloudflare:latest
@@ -856,7 +894,7 @@ flowchart TB
 
         subgraph Server["Homelab Server — Workhorse (homelab-os)"]
             Caddy["Caddy (:443 LAN/VPN, :8081 Tunnel Origin)"]
-            Services["Vaultwarden · Karakeep · Beszel Hub · photos-review · Samba"]
+            Services["Vaultwarden · Karakeep · Curioflow · Beszel Hub · photos-review · Samba"]
             Jobs["Nightly Backups · Sync · gotohp · homelab-health"]
         end
 

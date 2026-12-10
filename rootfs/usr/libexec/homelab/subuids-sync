@@ -21,7 +21,8 @@ for entry in \
     'vaultwarden:2065536:65536' \
     'beszel:2131072:65536' \
     'cloudflared:2196608:65536' \
-    'karakeep:2262144:65536'
+    'karakeep:2262144:65536' \
+    'curioflow:2327680:65536'
 do
     ensure_range /etc/subuid "$entry"
     ensure_range /etc/subgid "$entry"

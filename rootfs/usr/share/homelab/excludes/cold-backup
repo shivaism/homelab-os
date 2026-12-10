@@ -27,3 +27,6 @@
 # and rebuildable Meilisearch index (mutates live and rebuilds from db.db).
 /karakeep/data/db.db*
 /karakeep/meili
+
+# Live Curioflow PostgreSQL data dir (use curioflow/dumps/curioflow.dump; curioflow/storage/ stays included).
+/curioflow/postgres
