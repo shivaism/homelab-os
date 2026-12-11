@@ -154,6 +154,17 @@ fi
 chmod +x "$work/bin"/*
 
 export PATH="$work/bin:$PATH"
+# The wrapper needs bash 4 or newer (it uses associative arrays), and macOS /bin/bash is 3.2,
+# so probe the usual locations for a capable interpreter and pin it through the shim dir —
+# the test must not depend on PATH order. The test itself runs on any of them.
+wrapper_bash=
+for b in /opt/homebrew/bin/bash /usr/local/bin/bash /usr/bin/bash /bin/bash; do
+    if [ -x "$b" ] && "$b" -c 'declare -A x=([k]=v)' 2>/dev/null; then
+        wrapper_bash="$b"
+        break
+    fi
+done
+ln -sf "${wrapper_bash:-/bin/bash}" "$work/bin/bash"
 export NOTIFY_LOG="$work/notify.log"
 export ARGS_LOG="$work/args.log"
 export RELEASE="$work/release"
@@ -587,7 +598,7 @@ expect_calls 1
 
 # --- the run cap: a run stops feeding mid-call and ends cleanly ---
 # The clock is frozen everywhere else, so these two scenarios swap in a date stub whose
-# epoch advances ten minutes per +%s call: the 25-minute cap then fires within a couple of
+# epoch advances ten minutes per +%s call: the run cap then fires within a couple of
 # one-second ticks. Each scenario resets the counter first, so the fire point stays
 # deterministic. The stub holds before its second result line ($STUB_RELEASE_MID), so
 # exactly one file's result exists when the cap kills the call — the ledger must hold that
@@ -627,7 +638,7 @@ grep -q '"files_done":1' "$live" || fail "the capped run's first file was not co
 wait "$wpid" || { cat "$work/out21"; fail "the capped run exited nonzero"; }
 kill "$wdog" 2>/dev/null || true
 wait "$wdog" 2>/dev/null || true
-grep -q "run cap of 25 minute" "$work/out21" \
+grep -q "run cap of 30 minute" "$work/out21" \
     || fail "the cap firing is missing from the journal"
 grep -q "capped: offered 1 of 2 files" "$work/out21" \
     || fail "the capped summary is missing from the journal"
@@ -667,7 +678,7 @@ grep -q '"files_done":1' "$live" || fail "the capped probe run's first file was 
 wait "$wpid" || { cat "$work/out22"; fail "the capped probe run exited nonzero"; }
 kill "$wdog" 2>/dev/null || true
 wait "$wdog" 2>/dev/null || true
-grep -q "run cap of 25 minute" "$work/out22" \
+grep -q "run cap of 30 minute" "$work/out22" \
     || fail "the probe run's cap firing is missing from the journal"
 grep -q "starting: 5 files to upload of 13" "$work/out22" \
     || fail "the probe run's feed did not lead with the probes and the two new files"
