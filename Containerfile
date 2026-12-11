@@ -155,6 +155,7 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-karakeep-dump.timer \
         homelab-miniflux-dump.timer \
         homelab-miniflux-summarise.timer \
+        homelab-miniflux-star-sync.timer \
         homelab-karakeep-organise.timer \
         homelab-karakeep-prune.timer \
         homelab-restic-backup.timer \

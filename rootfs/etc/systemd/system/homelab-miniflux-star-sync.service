@@ -1,0 +1,37 @@
+[Unit]
+Description=Sync starred Miniflux articles into Karakeep favourites
+Requires=var-srv-data.mount
+After=var-srv-data.mount homelab-data-dirs.service user@905.service user@907.service
+Before=homelab-karakeep-organise.service
+ConditionPathIsMountPoint=/var/srv/data
+ConditionPathExists=/var/lib/homelab/secrets/miniflux_ai.env.cred
+ConditionPathExists=/var/lib/homelab/secrets/karakeep_prune_token.cred
+
+[Service]
+Type=oneshot
+User=miniflux
+Group=miniflux
+StateDirectory=homelab-miniflux-star-sync
+LoadCredentialEncrypted=miniflux_ai.env:/var/lib/homelab/secrets/miniflux_ai.env.cred
+LoadCredentialEncrypted=karakeep_prune_token:/var/lib/homelab/secrets/karakeep_prune_token.cred
+ExecStart=/usr/libexec/homelab/miniflux-star-sync
+TimeoutStartSec=5min
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

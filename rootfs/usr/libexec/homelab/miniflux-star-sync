@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Sync starred Miniflux articles into Karakeep favourites with a 30-day Miniflux TTL.
+
+Polls Miniflux's GET /v1/entries?starred=true endpoint, creates/fetches new starred
+entries in Karakeep with favourited=True and archived=False, records their sync
+timestamp in synced-stars.json, unstars entries in Miniflux once older than
+MINIFLUX_STAR_TTL_DAYS (default 30), and prunes manually unstarred entries from state.
+
+Usage: miniflux-star-sync [--dry-run]
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.parse
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "homelab"))
+from ai_common import api_request, parse_env_file  # noqa: E402
+
+VALID_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def parse_positive_int(name: str, raw: str) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"miniflux-star-sync: invalid {name}: {raw}") from exc
+    if val <= 0:
+        raise SystemExit(f"miniflux-star-sync: invalid {name}: {raw}")
+    return val
+
+
+def parse_nonneg_int(name: str, raw: str) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"miniflux-star-sync: invalid {name}: {raw}") from exc
+    if val < 0:
+        raise SystemExit(f"miniflux-star-sync: invalid {name}: {raw}")
+    return val
+
+
+def read_token(path: Path) -> str:
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise SystemExit(f"miniflux-star-sync: missing token file at {path}: {exc}") from exc
+    if not token:
+        raise SystemExit(f"miniflux-star-sync: empty token in {path}")
+    if any(ch in token for ch in ('"', "\\", "\n", "\r")):
+        raise SystemExit("miniflux-star-sync: invalid characters in token")
+    return token
+
+
+def load_config() -> tuple[str, str, str, str, Path, int, int]:
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "")
+    ai_env_raw = os.environ.get("MINIFLUX_AI_ENV")
+    if not ai_env_raw:
+        if not cred_dir:
+            raise SystemExit("miniflux-star-sync: run through systemd with CREDENTIALS_DIRECTORY set")
+        ai_env_raw = str(Path(cred_dir) / "miniflux_ai.env")
+
+    cfg = parse_env_file(Path(ai_env_raw))
+    for key in ("MINIFLUX_API_KEY", "MINIFLUX_URL"):
+        if key in os.environ and os.environ[key].strip():
+            cfg[key] = os.environ[key].strip()
+
+    miniflux_key = cfg.get("MINIFLUX_API_KEY", "").strip()
+    if not miniflux_key:
+        raise SystemExit("miniflux-star-sync: missing MINIFLUX_API_KEY")
+    miniflux_url = (cfg.get("MINIFLUX_URL") or "http://127.0.0.1:3010").rstrip("/")
+
+    token_raw = os.environ.get("KARAKEEP_TOKEN_FILE")
+    if not token_raw:
+        if not cred_dir:
+            raise SystemExit("miniflux-star-sync: run through systemd with CREDENTIALS_DIRECTORY set")
+        token_raw = str(Path(cred_dir) / "karakeep_prune_token")
+    karakeep_token = read_token(Path(token_raw))
+    karakeep_api_url = os.environ.get("KARAKEEP_API_URL", "http://127.0.0.1:3000/api/v1").rstrip("/")
+
+    state_raw = os.environ.get("MINIFLUX_STAR_STATE")
+    if state_raw:
+        state_path = Path(state_raw)
+    elif os.environ.get("STATE_DIRECTORY"):
+        state_path = Path(os.environ["STATE_DIRECTORY"]) / "synced-stars.json"
+    else:
+        state_path = Path("/var/lib/homelab-miniflux-star-sync/synced-stars.json")
+
+    ttl_days = parse_positive_int(
+        "MINIFLUX_STAR_TTL_DAYS", os.environ.get("MINIFLUX_STAR_TTL_DAYS", "30")
+    )
+    now = parse_nonneg_int("MINIFLUX_NOW", os.environ.get("MINIFLUX_NOW", str(int(time.time()))))
+
+    return miniflux_url, miniflux_key, karakeep_api_url, karakeep_token, state_path, ttl_days, now
+
+
+def load_synced_stars(path: Path) -> dict[int, int]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    synced: dict[int, int] = {}
+    for raw_id, ts in data.items():
+        if not isinstance(ts, int) or isinstance(ts, bool):
+            continue
+        try:
+            synced[int(raw_id)] = ts
+        except ValueError:
+            continue
+    return synced
+
+
+def save_synced_stars(path: Path, synced: dict[int, int]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = {str(entry_id): synced[entry_id] for entry_id in sorted(synced)}
+    body = json.dumps(ordered, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".synced-stars.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def is_valid_http_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def fetch_starred_entries(miniflux_url: str, mf_headers: dict[str, str]) -> list[dict]:
+    entries: list[dict] = []
+    page_size = 50
+    offset = 0
+    while True:
+        entries_url = (
+            f"{miniflux_url}/v1/entries?starred=true&order=published_at&direction=asc"
+            f"&limit={page_size}&offset={offset}"
+        )
+        try:
+            _, raw_entries = api_request(
+                "GET", entries_url, headers=mf_headers, timeout=30, ok_statuses=(200,)
+            )
+            entries_data = json.loads(raw_entries)
+        except (RuntimeError, ValueError) as exc:
+            raise SystemExit(f"miniflux-star-sync: failed to fetch starred entries: {exc}") from exc
+
+        page = entries_data.get("entries")
+        if not isinstance(page, list):
+            raise SystemExit("miniflux-star-sync: unexpected Miniflux /v1/entries response")
+        if not page:
+            break
+        entries.extend(item for item in page if isinstance(item, dict))
+        if len(page) < page_size:
+            break
+        offset += len(page)
+    return entries
+
+
+def sync_entry(
+    karakeep_api_url: str,
+    karakeep_token: str,
+    url: str,
+    title: str,
+) -> None:
+    payload: dict[str, object] = {"type": "link", "url": url, "favourited": True}
+    if title:
+        payload["title"] = title
+    _, raw = api_request(
+        "POST",
+        f"{karakeep_api_url}/bookmarks",
+        token=karakeep_token,
+        payload=payload,
+        timeout=30,
+        ok_statuses=(200, 201),
+    )
+    bm = json.loads(raw)
+    if not isinstance(bm, dict):
+        raise ValueError("Karakeep POST /bookmarks returned non-object JSON")
+    bm_id = bm.get("id")
+    if not isinstance(bm_id, str) or not VALID_ID_RE.match(bm_id):
+        raise ValueError(f"Karakeep POST /bookmarks returned invalid id: {bm_id!r}")
+    if not bm.get("favourited") or bm.get("archived"):
+        api_request(
+            "PATCH",
+            f"{karakeep_api_url}/bookmarks/{bm_id}",
+            token=karakeep_token,
+            payload={"favourited": True, "archived": False},
+            timeout=30,
+            ok_statuses=(200, 204),
+        )
+
+
+def unstar_entry(miniflux_url: str, mf_headers: dict[str, str], entry_id: int) -> None:
+    api_request(
+        "PUT",
+        f"{miniflux_url}/v1/entries/{entry_id}/bookmark",
+        headers=mf_headers,
+        timeout=30,
+        ok_statuses=(200, 204),
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Sync starred Miniflux articles to Karakeep favourites.")
+    parser.add_argument("--dry-run", action="store_true", help="Print actions without mutating anything.")
+    args = parser.parse_args()
+
+    miniflux_url, miniflux_key, karakeep_api_url, karakeep_token, state_path, ttl_days, now = load_config()
+    synced_stars = load_synced_stars(state_path)
+    mf_headers = {"X-Auth-Token": miniflux_key}
+    cutoff = now - ttl_days * 86400
+
+    # Fetch all starred pages before unstarring any entry so pagination offsets stay stable.
+    entries = fetch_starred_entries(miniflux_url, mf_headers)
+
+    seen_ids: set[int] = set()
+    synced = 0
+    unstarred = 0
+    skipped = 0
+    failed = 0
+    dirty = False
+
+    try:
+        for entry in entries:
+            entry_id = entry.get("id")
+            if not isinstance(entry_id, int) or isinstance(entry_id, bool):
+                skipped += 1
+                continue
+            seen_ids.add(entry_id)
+
+            if entry_id in synced_stars:
+                if synced_stars[entry_id] <= cutoff:
+                    if args.dry_run:
+                        print(f"dry-run: unstar {entry_id} (expired)")
+                        unstarred += 1
+                    else:
+                        try:
+                            unstar_entry(miniflux_url, mf_headers, entry_id)
+                            del synced_stars[entry_id]
+                            dirty = True
+                            unstarred += 1
+                        except (RuntimeError, ValueError) as exc:
+                            failed += 1
+                            print(f"miniflux-star-sync: unstar {entry_id} failed: {exc}", file=sys.stderr)
+                else:
+                    skipped += 1
+                continue
+
+            url = str(entry.get("url") or "").strip()
+            title = str(entry.get("title") or "").strip()
+            if not is_valid_http_url(url):
+                skipped += 1
+                continue
+            if args.dry_run:
+                print(f"dry-run: sync {entry_id} -> {url}")
+                synced += 1
+                continue
+            try:
+                sync_entry(karakeep_api_url, karakeep_token, url, title)
+                synced_stars[entry_id] = now
+                dirty = True
+                synced += 1
+            except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+                failed += 1
+                print(f"miniflux-star-sync: entry {entry_id} failed: {exc}", file=sys.stderr)
+
+        if not args.dry_run:
+            stale_ids = [entry_id for entry_id in synced_stars if entry_id not in seen_ids]
+            for entry_id in stale_ids:
+                del synced_stars[entry_id]
+                dirty = True
+    finally:
+        if dirty and not args.dry_run:
+            save_synced_stars(state_path, synced_stars)
+
+    prefix = "miniflux-star-sync (dry-run)" if args.dry_run else "miniflux-star-sync"
+    print(f"{prefix}: synced={synced} unstarred={unstarred} skipped={skipped} failed={failed}")
+    return 1 if failed > 0 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

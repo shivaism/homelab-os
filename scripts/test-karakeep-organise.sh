@@ -176,8 +176,9 @@ INSERT INTO bookmarks (id, createdAt, userId, title, type) VALUES
   ('bm_pending_crawl', 9999000, 'u1', 'Still crawling', 'link'),
   ('bm_other_user', 9990000, 'u2', 'Other user bookmark', 'text');
 
-INSERT INTO bookmarks (id, createdAt, archived, userId, title, type) VALUES
-  ('bm_archived_unlisted', 9990000, 1, 'u1', 'Archived unlisted item', 'link');
+INSERT INTO bookmarks (id, createdAt, archived, favourited, userId, title, type) VALUES
+  ('bm_archived_unlisted', 9990000, 1, 0, 'u1', 'Archived unlisted item', 'link'),
+  ('bm_fav_unlisted', 9990000, 0, 1, 'u1', 'Favourited unlisted item', 'link');
 
 INSERT INTO bookmarkLinks (id, url, title, description, htmlContent, crawlStatus) VALUES
   ('bm_unlisted_link', 'https://kubernetes.io/docs/', 'Kubernetes Docs', 'Cluster orchestration', NULL, 'success'),
@@ -189,7 +190,8 @@ INSERT INTO bookmarkLinks (id, url, title, description, htmlContent, crawlStatus
   ('bm_other_only', 'https://example.com/other', 'Misc archive', NULL, NULL, 'success'),
   ('bm_fresh', 'https://example.com/fresh', 'Too fresh', NULL, NULL, 'success'),
   ('bm_pending_crawl', 'https://example.com/pending', 'Still crawling', NULL, NULL, 'pending'),
-  ('bm_archived_unlisted', 'https://example.com/archived', 'Archived unlisted item', NULL, NULL, 'success');
+  ('bm_archived_unlisted', 'https://example.com/archived', 'Archived unlisted item', NULL, NULL, 'success'),
+  ('bm_fav_unlisted', 'https://example.com/fav', 'Favourited unlisted item', NULL, NULL, 'success');
 
 INSERT INTO bookmarkTexts (id, text, sourceUrl) VALUES
   ('bm_parent_text', 'Ownership and lifetimes in Rust programming.', NULL),

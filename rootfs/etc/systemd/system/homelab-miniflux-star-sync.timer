@@ -1,0 +1,11 @@
+[Unit]
+Description=Sync starred Miniflux articles to Karakeep twice daily
+
+[Timer]
+# Twice daily at 06:00 and 18:00 KST, ordered before homelab-karakeep-organise.service
+# so newly starred items are marked favourited before unlisted items are archived.
+# Not Persistent: skips catch-up right at boot while containers are still starting.
+OnCalendar=*-*-* 06,18:00:00
+
+[Install]
+WantedBy=timers.target

@@ -50,7 +50,7 @@ jobs:
         run: |
           {
             git ls-files '*.sh'
-            git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review' ':!rootfs/usr/libexec/homelab/karakeep-organise' ':!rootfs/usr/libexec/homelab/miniflux-summarise'
+            git ls-files 'rootfs/usr/libexec/homelab/**' ':!rootfs/usr/libexec/homelab/photos-review' ':!rootfs/usr/libexec/homelab/karakeep-organise' ':!rootfs/usr/libexec/homelab/miniflux-summarise' ':!rootfs/usr/libexec/homelab/miniflux-star-sync'
             git ls-files 'rootfs/usr/bin/**' ':!rootfs/usr/bin/photos-index' ':!rootfs/usr/bin/photos-ingest'
             git ls-files 'rootfs/etc/greenboot/**'
           } | xargs -r shellcheck
@@ -112,6 +112,9 @@ jobs:
       - name: Miniflux Gemini summary helper
         run: scripts/test-miniflux-summarise.sh
 
+      - name: Miniflux starred-to-Karakeep sync
+        run: scripts/test-miniflux-star-sync.sh
+
       - name: Upgrade and credential sync tests
         run: scripts/test-upgrade.sh
 
@@ -152,6 +155,7 @@ jobs:
             rootfs/usr/lib/homelab/*.py \
             rootfs/usr/libexec/homelab/karakeep-organise \
             rootfs/usr/libexec/homelab/miniflux-summarise \
+            rootfs/usr/libexec/homelab/miniflux-star-sync \
             rootfs/usr/libexec/homelab/photos-review \
             rootfs/usr/bin/photos-index \
             rootfs/usr/bin/photos-ingest

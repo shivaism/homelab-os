@@ -5,7 +5,7 @@
    list under parent "Bookmarks" that has a matching tag name.
 2. Backfills missing tags on items already in those nested lists.
 3. Removes parent "Bookmarks" membership from items already in a child list.
-4. Archives settled items saved with zero manual lists (no tag).
+4. Archives settled, non-favourited items saved with zero manual lists (no tag).
 5. Classifies settled, crawled items in parent "Bookmarks" using Gemini (strict
    1-of-N enum), attaches the matching tag, adds them to the corresponding
    nested list, and removes them from parent "Bookmarks". Items in untagged
@@ -291,6 +291,7 @@ def fetch_unlisted_bookmarks(
         FROM bookmarks b
         WHERE b.userId = ?
           AND b.archived = 0
+          AND b.favourited = 0
           AND b.createdAt <= ?
           AND NOT EXISTS (
             SELECT 1 FROM bookmarksInLists bil
