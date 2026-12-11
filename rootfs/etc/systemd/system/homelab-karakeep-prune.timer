@@ -1,5 +1,5 @@
 [Unit]
-Description=Prune expired Karakeep Read Later items weekly
+Description=Prune expired archived Karakeep items weekly
 
 [Timer]
 # Sunday 00:45, before 01:32 karakeep-dump and 02:00 restic-backup.

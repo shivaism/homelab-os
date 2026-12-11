@@ -25,6 +25,8 @@ Environment=BASE_URL=https://read.shiva.co
 Environment=RUN_MIGRATIONS=1
 Environment=CREATE_ADMIN=1
 Environment=INTEGRATION_ALLOW_PRIVATE_NETWORKS=1
+# Required to fetch Karakeep's Read Later RSS feed via keep.shiva.co:host-gateway (169.254.1.2).
+Environment=FETCHER_ALLOW_PRIVATE_NETWORKS=1
 Environment=MEDIA_PROXY_MODE=http-only
 EnvironmentFile=/run/homelab-creds/miniflux/miniflux.env
 

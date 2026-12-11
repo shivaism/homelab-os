@@ -5,11 +5,11 @@
    list under parent "Bookmarks" that has a matching tag name.
 2. Backfills missing tags on items already in those nested lists.
 3. Removes parent "Bookmarks" membership from items already in a child list.
-4. Moves settled items saved with zero manual lists into "Read Later" (no tag).
+4. Archives settled items saved with zero manual lists (no tag).
 5. Classifies settled, crawled items in parent "Bookmarks" using Gemini (strict
    1-of-N enum), attaches the matching tag, adds them to the corresponding
-   nested list, and removes them from parent "Bookmarks". Items in "Read Later"
-   or untagged nested lists are left alone.
+   nested list, and removes them from parent "Bookmarks". Items in untagged
+   nested lists are left alone.
 
 Usage: karakeep-organise [--dry-run]
 """
@@ -90,22 +90,6 @@ def fetch_user_id(api_url: str, token: str) -> str:
 def open_db_ro(db_path: Path) -> sqlite3.Connection:
     uri = db_path.resolve().as_uri() + "?mode=ro"
     return sqlite3.connect(uri, uri=True, timeout=10)
-
-
-def load_manual_list_id(
-    conn: sqlite3.Connection, user_id: str, list_name: str
-) -> str | None:
-    rows = conn.execute(
-        "SELECT id FROM bookmarkLists WHERE userId = ? AND name = ? AND type = 'manual'",
-        (user_id, list_name),
-    ).fetchall()
-    if not rows:
-        return None
-    if len(rows) > 1:
-        raise SystemExit(
-            f"karakeep-organise: multiple manual lists named '{list_name}'; refusing"
-        )
-    return validate_id("list", rows[0][0])
 
 
 def load_categories(
@@ -534,6 +518,16 @@ def remove_from_list(api_url: str, token: str, list_id: str, bookmark_id: str) -
     )
 
 
+def archive_bookmark(api_url: str, token: str, bookmark_id: str) -> None:
+    api_request(
+        "PATCH",
+        f"{api_url}/bookmarks/{bookmark_id}",
+        token=token,
+        payload={"archived": True},
+        ok_statuses=(200, 204),
+    )
+
+
 def main(argv: list[str]) -> int:
     dry_run = False
     for arg in argv:
@@ -546,7 +540,6 @@ def main(argv: list[str]) -> int:
     api_url = os.environ.get("KARAKEEP_API_URL", "http://127.0.0.1:3000/api/v1").rstrip("/")
     db_path = Path(os.environ.get("KARAKEEP_DB", "/var/srv/data/Apps/karakeep/data/db.db"))
     parent_name = os.environ.get("KARAKEEP_PARENT_LIST", "Bookmarks")
-    read_later_name = os.environ.get("KARAKEEP_READ_LATER_LIST", "Read Later")
     settle_secs = parse_nonneg_int(
         "KARAKEEP_SETTLE_SECS", os.environ.get("KARAKEEP_SETTLE_SECS", "60")
     )
@@ -591,7 +584,6 @@ def main(argv: list[str]) -> int:
 
     ro_conn = open_db_ro(db_path)
     try:
-        read_later_id = load_manual_list_id(ro_conn, user_id, read_later_name)
         unlisted_ids = fetch_unlisted_bookmarks(ro_conn, user_id, now - settle_secs)
         parent_id, categories = load_categories(ro_conn, user_id, parent_name)
         missing_rules: list[Category] = []
@@ -617,7 +609,7 @@ def main(argv: list[str]) -> int:
     errors = 0
     seeded_rules = 0
     tagged_nested = 0
-    moved_read_later = 0
+    archived_unlisted = 0
     filed = 0
     unparented = 0
 
@@ -656,28 +648,20 @@ def main(argv: list[str]) -> int:
                     )
                     errors += 1
 
-    if unlisted_ids:
-        if read_later_id is None:
-            print(
-                f"karakeep-organise: manual list '{read_later_name}' not found; "
-                f"skipping {len(unlisted_ids)} unlisted items"
-            )
+    for b_id in unlisted_ids:
+        if dry_run:
+            print(f"dry-run: archive {b_id} (unlisted)")
+            archived_unlisted += 1
         else:
-            for b_id in unlisted_ids:
-                if dry_run:
-                    print(f"dry-run: read-later {b_id} (unlisted)")
-                    moved_read_later += 1
-                else:
-                    try:
-                        add_to_list(api_url, token, read_later_id, b_id)
-                        moved_read_later += 1
-                    except RuntimeError as exc:
-                        print(
-                            f"karakeep-organise: failed to move {b_id} to '{read_later_name}': "
-                            f"{exc}",
-                            file=sys.stderr,
-                        )
-                        errors += 1
+            try:
+                archive_bookmark(api_url, token, b_id)
+                archived_unlisted += 1
+            except RuntimeError as exc:
+                print(
+                    f"karakeep-organise: failed to archive {b_id}: {exc}",
+                    file=sys.stderr,
+                )
+                errors += 1
 
     if candidates and parent_id is not None:
         if not gemini_key:
@@ -716,7 +700,7 @@ def main(argv: list[str]) -> int:
     prefix = "karakeep-organise (dry-run)" if dry_run else "karakeep-organise"
     print(
         f"{prefix}: seeded_rules={seeded_rules} tagged_nested={tagged_nested} "
-        f"moved_read_later={moved_read_later} filed={filed} unparented={unparented}"
+        f"archived={archived_unlisted} filed={filed} unparented={unparented}"
     )
     return 1 if errors > 0 else 0
 

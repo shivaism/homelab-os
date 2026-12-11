@@ -1,5 +1,5 @@
 [Unit]
-Description=Prune expired items from Karakeep Read Later list
+Description=Prune expired archived Karakeep items
 Requires=var-srv-data.mount
 After=var-srv-data.mount homelab-data-dirs.service user@905.service
 # Skips cleanly until the scoped API token is enrolled and Karakeep has created its DB.

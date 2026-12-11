@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Weekly cleanup for Karakeep's "Read Later" manual list:
-#   - skips favourited (favourited = 1) and archived (archived = 1) items
-#   - for items added >60 days ago that also belong to another manual list:
-#     removes them from "Read Later" only (DELETE /api/v1/lists/{listId}/bookmarks/{id})
-#   - for items added >60 days ago in "Read Later" only:
-#     deletes the item via the API (DELETE /api/v1/bookmarks/{id}) so assets and Meilisearch stay clean.
+# Weekly cleanup for archived, unlisted Karakeep bookmarks:
+#   - skips favourited (favourited = 1) and unarchived (archived = 0) items
+#   - skips items belonging to any manual list (ignores smart lists)
+#   - deletes archived unlisted items with createdAt > 30 days via the API
+#     (DELETE /api/v1/bookmarks/{id}) so assets and Meilisearch stay clean.
 # Usage: karakeep-prune [--dry-run]
 set -euo pipefail
 
@@ -19,8 +18,7 @@ done
 
 api_url="${KARAKEEP_API_URL:-http://127.0.0.1:3000/api/v1}"
 db="${KARAKEEP_DB:-/var/srv/data/Apps/karakeep/data/db.db}"
-list_name="${KARAKEEP_PRUNE_LIST:-Read Later}"
-days="${KARAKEEP_PRUNE_DAYS:-60}"
+days="${KARAKEEP_PRUNE_DAYS:-30}"
 max_delete="${MAX_DELETE:-200}"
 now="${KARAKEEP_NOW:-$(date +%s)}"
 token_file="${KARAKEEP_TOKEN_FILE:-${CREDENTIALS_DIRECTORY:?run through systemd with karakeep_prune_token loaded}/karakeep_prune_token}"
@@ -49,58 +47,33 @@ case "$user_id" in
     ''|*[!A-Za-z0-9_-]*) echo "karakeep-prune: unexpected user id: $user_id" >&2; exit 1 ;;
 esac
 
-sql_list="${list_name//\'/\'\'}"
-list_ids=()
-while IFS= read -r line; do
-    [ -n "$line" ] && list_ids+=("$line")
-done < <(sqlite3 -readonly -cmd '.timeout 10000' "$db" \
-    "SELECT id FROM bookmarkLists WHERE userId = '$user_id' AND name = '$sql_list' AND type = 'manual';")
-
-if [ "${#list_ids[@]}" -eq 0 ]; then
-    echo "karakeep-prune: manual list '$list_name' not found; nothing to prune"
-    exit 0
-fi
-if [ "${#list_ids[@]}" -gt 1 ]; then
-    echo "karakeep-prune: multiple manual lists named '$list_name' (${#list_ids[@]}); refusing to prune" >&2
-    exit 1
-fi
-list_id="${list_ids[0]}"
-case "$list_id" in
-    ''|*[!A-Za-z0-9_-]*) echo "karakeep-prune: unexpected list id: $list_id" >&2; exit 1 ;;
-esac
-
 cutoff=$(( now - days * 86400 ))
 rows=()
 while IFS= read -r line; do
     [ -n "$line" ] && rows+=("$line")
 done < <(sqlite3 -readonly -cmd '.timeout 10000' -separator $'\t' "$db" "
-SELECT
-  b.id,
-  CASE WHEN EXISTS (
-    SELECT 1 FROM bookmarksInLists o
-    JOIN bookmarkLists ol ON ol.id = o.listId
-    WHERE o.bookmarkId = b.id AND o.listId != '$list_id' AND ol.type = 'manual'
-  ) THEN 'remove' ELSE 'delete' END,
-  COALESCE(bil.addedAt, b.createdAt),
-  b.type
-FROM bookmarksInLists bil
-JOIN bookmarks b ON b.id = bil.bookmarkId
-WHERE bil.listId = '$list_id'
-  AND b.userId = '$user_id'
-  AND b.archived = 0
+SELECT b.id, b.createdAt, b.type
+FROM bookmarks b
+WHERE b.userId = '$user_id'
+  AND b.archived = 1
   AND b.favourited = 0
-  AND COALESCE(bil.addedAt, b.createdAt) <= $cutoff
-ORDER BY COALESCE(bil.addedAt, b.createdAt) ASC, b.id ASC;
+  AND b.createdAt <= $cutoff
+  AND NOT EXISTS (
+    SELECT 1 FROM bookmarksInLists bil
+    JOIN bookmarkLists bl ON bl.id = bil.listId
+    WHERE bil.bookmarkId = b.id AND bl.type = 'manual'
+  )
+ORDER BY b.createdAt ASC, b.id ASC;
 ")
 
 total="${#rows[@]}"
 if [ "$total" -eq 0 ]; then
-    echo "karakeep-prune: 0 expired items in '$list_name'"
+    echo "karakeep-prune: 0 expired archived items"
     exit 0
 fi
 
 if [ "$max_delete" -ge 0 ] && [ "$total" -gt "$max_delete" ]; then
-    echo "karakeep-prune: refusing to act on $total items in '$list_name' (exceeds MAX_DELETE=$max_delete); inspect with --dry-run and override MAX_DELETE if intended" >&2
+    echo "karakeep-prune: refusing to delete $total archived items (exceeds MAX_DELETE=$max_delete); inspect with --dry-run and override MAX_DELETE if intended" >&2
     exit 1
 fi
 
@@ -115,28 +88,21 @@ api_delete() {
 }
 
 deleted=0
-removed=0
 for row in "${rows[@]}"; do
-    IFS=$'\t' read -r b_id action added_ts b_type <<< "$row"
+    IFS=$'\t' read -r b_id created_ts b_type <<< "$row"
     case "$b_id" in
         ''|*[!A-Za-z0-9_-]*) echo "karakeep-prune: unexpected bookmark id: $b_id" >&2; exit 1 ;;
     esac
     if [ "$dry_run" = true ]; then
-        echo "dry-run: $action $b_id (type=$b_type, added=$added_ts)"
-    elif [ "$action" = remove ]; then
-        api_delete "$api_url/lists/$list_id/bookmarks/$b_id"
+        echo "dry-run: delete $b_id (type=$b_type, created=$created_ts)"
     else
         api_delete "$api_url/bookmarks/$b_id"
     fi
-    if [ "$action" = remove ]; then
-        removed=$(( removed + 1 ))
-    else
-        deleted=$(( deleted + 1 ))
-    fi
+    deleted=$(( deleted + 1 ))
 done
 
 if [ "$dry_run" = true ]; then
-    echo "karakeep-prune (dry-run): would delete $deleted, would remove $removed from '$list_name'"
+    echo "karakeep-prune (dry-run): would delete $deleted archived items"
 else
-    echo "karakeep-prune: deleted $deleted, removed $removed from '$list_name'"
+    echo "karakeep-prune: deleted $deleted archived items"
 fi

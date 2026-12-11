@@ -6,7 +6,7 @@
 #   - deduplicates items in both parent "Bookmarks" and a child list without calling Gemini
 #   - skips "Read Later"-only, "Other Bookmarks"-only, unsettled (<60s), recent pending-crawl,
 #     and other users' items
-#   - moves settled unlisted items to "Read Later" with no tag and no Gemini call
+#   - archives settled unlisted items with no tag and no Gemini call
 #   - classifies settled items in parent "Bookmarks" via Gemini strict enum, attaches tag, adds
 #     to nested list, and removes parent "Bookmarks"
 #   - idempotent on re-run (no duplicate rules)
@@ -302,6 +302,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.end_headers()
 
+    def do_PATCH(self):
+        path = urlsplit(self.path).path
+        body = self._read_body()
+        self._record("PATCH", path, body)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"archived":true}')
+
     def do_DELETE(self):
         path = urlsplit(self.path).path
         body = self._read_body()
@@ -333,13 +342,13 @@ export KARAKEEP_NOW="10000000"
 # 1. Dry-run: zero SQLite rule writes and zero mutating Karakeep API calls.
 : > "$req_log"
 out="$("$script" --dry-run)"
-printf '%s\n' "$out" | grep -qF 'karakeep-organise (dry-run): seeded_rules=3 tagged_nested=1 moved_read_later=1 filed=2 unparented=4' \
+printf '%s\n' "$out" | grep -qF 'karakeep-organise (dry-run): seeded_rules=3 tagged_nested=1 archived=1 filed=2 unparented=4' \
     || fail "unexpected dry-run summary: $out"
 
 mut_count="$(python3 - "$req_log" <<'PYEOF'
 import json, sys
 reqs = [json.loads(line) for line in open(sys.argv[1])]
-muts = [r for r in reqs if r["path"].startswith("/api/v1/") and r["method"] in ("POST", "PUT", "DELETE")]
+muts = [r for r in reqs if r["path"].startswith("/api/v1/") and r["method"] in ("POST", "PUT", "PATCH", "DELETE")]
 print(len(muts))
 PYEOF
 )"
@@ -348,11 +357,11 @@ PYEOF
 rule_rows="$(sqlite3 "$db" "SELECT count(*) FROM ruleEngineRules;")"
 [ "$rule_rows" -eq 1 ] || fail "dry-run modified ruleEngineRules (count=$rule_rows)"
 
-# 2. Live run: seeds all 3 rules, backfills nested item, dedups parents, moves unlisted to Read Later,
+# 2. Live run: seeds all 3 rules, backfills nested item, dedups parents, archives unlisted,
 #    and classifies 2 Bookmarks items.
 : > "$req_log"
 out="$("$script")"
-printf '%s\n' "$out" | grep -qF 'karakeep-organise: seeded_rules=3 tagged_nested=1 moved_read_later=1 filed=2 unparented=4' \
+printf '%s\n' "$out" | grep -qF 'karakeep-organise: seeded_rules=3 tagged_nested=1 archived=1 filed=2 unparented=4' \
     || fail "unexpected live summary: $out"
 
 python3 - "$db" "$req_log" <<'PYEOF'
@@ -394,7 +403,7 @@ for call in gemini_calls:
 
 api_muts = {(r["method"], r["path"], r["body"]) for r in reqs if r["path"].startswith("/api/v1/") and r["method"] != "GET"}
 expected_muts = {
-    ("PUT", "/api/v1/lists/lst_rl/bookmarks/bm_unlisted_link", ""),
+    ("PATCH", "/api/v1/bookmarks/bm_unlisted_link", json.dumps({"archived": True})),
     ("POST", "/api/v1/bookmarks/bm_nested_untagged/tags", json.dumps({"tags": [{"tagId": "tag_shop"}]})),
     ("DELETE", "/api/v1/lists/lst_root/bookmarks/bm_dup_parent_nested", ""),
     ("DELETE", "/api/v1/lists/lst_root/bookmarks/bm_dup_parent_other", ""),
@@ -415,15 +424,15 @@ INSERT INTO tagsOnBookmarks (bookmarkId, tagId, attachedBy) VALUES
   ('bm_parent_link', 'tag_infra', 'human'),
   ('bm_parent_text', 'tag_tech', 'human');
 INSERT INTO bookmarksInLists (bookmarkId, listId, addedAt) VALUES
-  ('bm_unlisted_link', 'lst_rl', 10000000),
   ('bm_parent_link', 'lst_infra', 10000000),
   ('bm_parent_text', 'lst_tech', 10000000);
+UPDATE bookmarks SET archived = 1 WHERE id = 'bm_unlisted_link';
 DELETE FROM bookmarksInLists WHERE listId = 'lst_root' AND bookmarkId != 'bm_pending_crawl';
 SQL
 
 : > "$req_log"
 out="$("$script")"
-printf '%s\n' "$out" | grep -qF 'karakeep-organise: seeded_rules=0 tagged_nested=0 moved_read_later=0 filed=0 unparented=0' \
+printf '%s\n' "$out" | grep -qF 'karakeep-organise: seeded_rules=0 tagged_nested=0 archived=0 filed=0 unparented=0' \
     || fail "re-run was not idempotent: $out"
 [ "$(sqlite3 "$db" "SELECT count(*) FROM ruleEngineRules;")" -eq 3 ] \
     || fail "re-run changed ruleEngineRules count"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Unit tests for karakeep-prune:
 #   - dry-run logs without mutating
-#   - deletes items in "Read Later" only (any type: link, text, asset)
-#   - removes items from "Read Later" only when they belong to another manual list
-#   - ignores smart list membership when checking other lists
-#   - skips favourited items, items added within 60 days, and other users' items
+#   - deletes archived, unlisted items > 30 days old (any type: link, text, asset)
+#   - ignores smart list membership when checking whether an item is unlisted
+#   - skips items in any manual list, unarchived items, favourited items,
+#     items created within 30 days, and other users' items
 #   - aborts before deleting when match count exceeds MAX_DELETE
 #   - never passes the Bearer token on curl argv
 #
@@ -101,32 +101,22 @@ CREATE TABLE bookmarksInLists (
 );
 
 INSERT INTO bookmarkLists (id, name, icon, createdAt, userId, type) VALUES
-  ('rl1', 'Read Later', 'bookmark', 1000, 'u1', 'manual'),
-  ('arch1', 'Archive', 'folder', 1000, 'u1', 'manual'),
-  ('smart1', 'Smart Recent', 'sparkles', 1000, 'u1', 'smart'),
-  ('rl2', 'Read Later', 'bookmark', 1000, 'u2', 'manual');
-
-INSERT INTO bookmarks (id, createdAt, favourited, userId, type) VALUES
-  ('bm_del_link', 4000000, 0, 'u1', 'link'),
-  ('bm_del_note', 4000000, 0, 'u1', 'text'),
-  ('bm_multi', 4000000, 0, 'u1', 'asset'),
-  ('bm_recent_add', 1000000, 0, 'u1', 'link'),
-  ('bm_fav', 4000000, 1, 'u1', 'link'),
-  ('bm_other_user', 4000000, 0, 'u2', 'link');
+  ('arch1', 'Bookmarks', 'folder', 1000, 'u1', 'manual'),
+  ('smart1', 'Smart Unlisted', 'sparkles', 1000, 'u1', 'smart');
 
 INSERT INTO bookmarks (id, createdAt, archived, favourited, userId, type) VALUES
-  ('bm_archived_rl', 4000000, 1, 0, 'u1', 'link');
+  ('bm_del_link', 4000000, 1, 0, 'u1', 'link'),
+  ('bm_del_note', 4000000, 1, 0, 'u1', 'text'),
+  ('bm_del_asset', 4000000, 1, 0, 'u1', 'asset'),
+  ('bm_archived_listed', 4000000, 1, 0, 'u1', 'link'),
+  ('bm_unarchived', 4000000, 0, 0, 'u1', 'link'),
+  ('bm_recent', 8000000, 1, 0, 'u1', 'link'),
+  ('bm_fav', 4000000, 1, 1, 'u1', 'link'),
+  ('bm_other_user', 4000000, 1, 0, 'u2', 'link');
 
 INSERT INTO bookmarksInLists (bookmarkId, listId, addedAt) VALUES
-  ('bm_del_link', 'rl1', 4000000),
   ('bm_del_link', 'smart1', 4000000),
-  ('bm_del_note', 'rl1', 4000000),
-  ('bm_multi', 'rl1', 4000000),
-  ('bm_multi', 'arch1', 4000000),
-  ('bm_recent_add', 'rl1', 9500000),
-  ('bm_fav', 'rl1', 4000000),
-  ('bm_archived_rl', 'rl1', 4000000),
-  ('bm_other_user', 'rl2', 4000000);
+  ('bm_archived_listed', 'arch1', 4000000);
 SQL
 
 export PATH="$work/bin:$PATH"
@@ -140,7 +130,7 @@ export KARAKEEP_NOW="10000000"
 : > "$CURL_ARGV_LOG"
 : > "$CURL_REQ_LOG"
 out="$("$script" --dry-run)"
-printf '%s\n' "$out" | grep -qF 'would delete 2, would remove 1' \
+printf '%s\n' "$out" | grep -qF 'would delete 3 archived items' \
     || fail "unexpected dry-run summary: $out"
 if grep -q '^DELETE ' "$CURL_REQ_LOG"; then
     fail "dry-run performed DELETE requests: $(cat "$CURL_REQ_LOG")"
@@ -155,19 +145,19 @@ if grep -q '^DELETE ' "$CURL_REQ_LOG"; then
     fail "MAX_DELETE guard ran DELETE requests before aborting"
 fi
 
-# 3. Real run deletes single-list items and removes multi-list items from Read Later only.
+# 3. Live run deletes expired archived unlisted items and leaves listed/unarchived/recent/fav/other-user alone.
 : > "$CURL_ARGV_LOG"
 : > "$CURL_REQ_LOG"
 out="$("$script")"
-printf '%s\n' "$out" | grep -qF 'deleted 2, removed 1' \
+printf '%s\n' "$out" | grep -qF 'deleted 3 archived items' \
     || fail "unexpected run summary: $out"
 
 grep -qxF 'DELETE http://127.0.0.1:3000/api/v1/bookmarks/bm_del_link' "$CURL_REQ_LOG" \
     || fail "missing delete for bm_del_link: $(cat "$CURL_REQ_LOG")"
 grep -qxF 'DELETE http://127.0.0.1:3000/api/v1/bookmarks/bm_del_note' "$CURL_REQ_LOG" \
     || fail "missing delete for bm_del_note: $(cat "$CURL_REQ_LOG")"
-grep -qxF 'DELETE http://127.0.0.1:3000/api/v1/lists/rl1/bookmarks/bm_multi' "$CURL_REQ_LOG" \
-    || fail "missing list-remove for bm_multi: $(cat "$CURL_REQ_LOG")"
+grep -qxF 'DELETE http://127.0.0.1:3000/api/v1/bookmarks/bm_del_asset' "$CURL_REQ_LOG" \
+    || fail "missing delete for bm_del_asset: $(cat "$CURL_REQ_LOG")"
 [ "$(grep -c '^DELETE ' "$CURL_REQ_LOG")" -eq 3 ] \
     || fail "unexpected number of DELETE calls: $(cat "$CURL_REQ_LOG")"
 
