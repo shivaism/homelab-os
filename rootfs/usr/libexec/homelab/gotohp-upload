@@ -4,7 +4,7 @@
 # sudo systemctl start homelab-gotohp-upload.service
 #
 # The design — why the ledger keeps the weekly run short, why full walks are manual-only,
-# why the probe rides every feed, why the run stops itself after 25 minutes, and what the
+# why the probe rides every feed, why the run stops itself after 30 minutes, and what the
 # status files mean — is documented in the README, "Google Photos upload (gotohp)". What
 # belongs to this script only:
 #
@@ -51,7 +51,7 @@ probe_count="${GOTOHP_UPLOAD_PROBE_COUNT:-24}"
 # at ~45, so its length is stable while its rate is not. A run therefore stops feeding
 # after this many minutes and ends cleanly — the ledger keeps what was confirmed, and the
 # rest waits for the next run. 0 disables the cap, which is what a true full walk needs.
-cap_min="${GOTOHP_UPLOAD_RUN_CAP_MINUTES:-25}"
+cap_min="${GOTOHP_UPLOAD_RUN_CAP_MINUTES:-30}"
 case "$cap_min" in ''|*[!0-9]*) cap_min=0 ;; esac
 
 config="$RUNTIME_DIRECTORY/gotohp.config"
