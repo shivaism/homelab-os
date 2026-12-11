@@ -96,6 +96,31 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             req_body = self._read_json()
+            if (work / "retry_once.flag").exists() and not (work / "retry_once.seen").exists():
+                (work / "retry_once.seen").write_text("1", encoding="utf-8")
+                body = b'{"error":{"code":503,"status":"UNAVAILABLE"}}'
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if (work / "always_503.flag").exists():
+                body = b'{"error":{"code":503,"status":"UNAVAILABLE"}}'
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if (work / "always_401.flag").exists():
+                body = b'{"error":{"code":401,"status":"UNAUTHENTICATED"}}'
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if "Fail Entry" in req_body["messages"][1]["content"]:
                 self.send_response(200)
                 self.send_header("Content-Length", "999")
@@ -215,5 +240,33 @@ grep -qx 'miniflux-summarise: summarised=1 skipped=52 failed=1' <<< "$out" \
     || fail "unexpected paginated/error-resilience summary: $out"
 grep -q '"id": "999"' "$work/puts.jsonl" || fail "page 2 entry 999 was not summarised"
 grep -q 'entry 998 failed' "$work/sum.err" || fail "missing failure log for dropped connection on 998"
+
+rm -f "$work/paged.flag"
+
+# --- 6. Transient HTTP 503 succeeds on retry ---
+touch "$work/retry_once.flag"
+out="$(MINIFLUX_AI_ENV="$work/ai.env" "$script" --dry-run)"
+grep -qx 'miniflux-summarise: summarised=1 skipped=3 failed=0' <<< "$out" \
+    || fail "unexpected retry-once summary: $out"
+[ -f "$work/retry_once.seen" ] || fail "mock server did not receive initial 503 attempt"
+rm -f "$work/retry_once.flag" "$work/retry_once.seen"
+
+# --- 7. Persistent HTTP 503 defers cleanly without failing unit ---
+touch "$work/always_503.flag"
+out="$(MINIFLUX_AI_ENV="$work/ai.env" "$script" --dry-run 2> "$work/503.err")"
+grep -qx 'miniflux-summarise: summarised=0 skipped=3 failed=0 deferred=1' <<< "$out" \
+    || fail "unexpected persistent-503 summary: $out"
+grep -q 'deferred (transient)' "$work/503.err" || fail "missing transient deferral log"
+rm -f "$work/always_503.flag"
+
+# --- 8. Non-transient HTTP 401 still exits 1 ---
+touch "$work/always_401.flag"
+rc=0
+out="$(MINIFLUX_AI_ENV="$work/ai.env" "$script" --dry-run 2> "$work/401.err")" || rc=$?
+[ "$rc" -eq 1 ] || fail "expected exit 1 on HTTP 401, got $rc"
+grep -qx 'miniflux-summarise: summarised=0 skipped=3 failed=1' <<< "$out" \
+    || fail "unexpected 401 summary: $out"
+grep -q 'HTTP 401' "$work/401.err" || fail "missing HTTP 401 log"
+rm -f "$work/always_401.flag"
 
 echo "PASS: all miniflux-summarise checks passed"

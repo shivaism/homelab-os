@@ -32,7 +32,8 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
+# RestrictSUIDSGID is deliberately absent: data-dirs.conf sets 2770 (SGID) on shared
+# folders, which RestrictSUIDSGID=yes blocks in fchmod() with EPERM (status 73).
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native

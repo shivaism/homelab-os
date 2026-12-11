@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+
+class TransientHttpError(RuntimeError):
+    """Raised when an HTTP request still fails with a retryable status after retries."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -40,6 +49,8 @@ def api_request(
     payload: dict | None = None,
     timeout: int = 30,
     ok_statuses: tuple[int, ...] = (200, 204),
+    retry_statuses: tuple[int, ...] = (),
+    retry_delays: tuple[float, ...] = (2.0, 5.0),
 ) -> tuple[int, str]:
     """Execute a JSON HTTP request, bypassing proxies for loopback targets."""
     req_headers: dict[str, str] = {}
@@ -51,25 +62,35 @@ def api_request(
     if payload is not None:
         req_headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     parsed_host = urllib.parse.urlsplit(url).hostname
     opener = (
         urllib.request.build_opener(urllib.request.ProxyHandler({}))
         if parsed_host in ("127.0.0.1", "localhost", "::1")
         else urllib.request.build_opener()
     )
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            status = resp.status
-            body = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        if exc.code in ok_statuses:
-            return exc.code, ""
-        err_body = exc.read().decode("utf-8", errors="replace").strip()
-        detail = f": {err_body[:200]}" if err_body else ""
-        raise RuntimeError(f"{method} {url} failed with HTTP {exc.code}{detail}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-        raise RuntimeError(f"{method} {url} failed: {exc}") from exc
-    if status not in ok_statuses:
-        raise RuntimeError(f"{method} {url} returned unexpected HTTP {status}")
-    return status, body
+    max_attempts = (len(retry_delays) + 1) if retry_statuses else 1
+    for attempt in range(max_attempts):
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                status = resp.status
+                body = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code in ok_statuses:
+                return exc.code, ""
+            err_body = exc.read().decode("utf-8", errors="replace").strip()
+            detail = f": {err_body[:200]}" if err_body else ""
+            if exc.code in retry_statuses:
+                if attempt < len(retry_delays):
+                    time.sleep(retry_delays[attempt])
+                    continue
+                raise TransientHttpError(
+                    f"{method} {url} failed with HTTP {exc.code}{detail}", exc.code
+                ) from exc
+            raise RuntimeError(f"{method} {url} failed with HTTP {exc.code}{detail}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise RuntimeError(f"{method} {url} failed: {exc}") from exc
+        if status not in ok_statuses:
+            raise RuntimeError(f"{method} {url} returned unexpected HTTP {status}")
+        return status, body
+    raise AssertionError("unreachable")

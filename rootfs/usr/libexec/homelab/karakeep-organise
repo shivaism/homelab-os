@@ -474,6 +474,7 @@ def classify_bookmark(
         payload=payload,
         timeout=30,
         ok_statuses=(200,),
+        retry_statuses=(429, 500, 502, 503, 504),
     )
     data = json.loads(body)
     candidates = data.get("candidates")
