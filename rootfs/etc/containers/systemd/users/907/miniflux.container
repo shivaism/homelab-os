@@ -28,6 +28,10 @@ Environment=INTEGRATION_ALLOW_PRIVATE_NETWORKS=1
 # Required to fetch Karakeep's Read Later RSS feed via keep.shiva.co:host-gateway (169.254.1.2).
 Environment=FETCHER_ALLOW_PRIVATE_NETWORKS=1
 Environment=MEDIA_PROXY_MODE=http-only
+# Adapt poll cadence per feed (30m–6h) so quiet blogs back off while active feeds and Karakeep stay fresh.
+Environment=POLLING_SCHEDULER=entry_frequency
+Environment=SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL=30
+Environment=SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL=360
 EnvironmentFile=/run/homelab-creds/miniflux/miniflux.env
 
 [Service]
