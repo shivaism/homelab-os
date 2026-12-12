@@ -35,6 +35,7 @@ Notify=healthy
 EnvironmentFile=/var/lib/homelab/config/caddy.env
 Volume=/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
 Volume=/var/lib/homelab/config/caddy-allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro,z
+Volume=/var/lib/homelab-discovery:/srv/discovery:ro,z
 Volume=/run/homelab-creds/caddy/cloudflare_token:/run/secrets/cloudflare_token:ro,Z
 Volume=/var/srv/data/Apps/caddy/data:/data:Z
 Volume=/var/srv/data/Apps/caddy/config:/config:Z

@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# Unit tests for miniflux-discovery:
+#   - --dry-run writes no output Atom XML, no state files, and triggers no Miniflux refresh
+#   - Live run parses Atom + RSS 2.0 feeds, deduplicates URLs, sends interests + paginated
+#     Karakeep library to Gemini, writes Atom XML, and calls PUT /v1/feeds/{id}/refresh
+#   - Re-run skips previously picked URLs via seen-urls.json while preserving rolling feed entries
+#   - Transient Gemini 503 defers cleanly (exit 0) without clobbering existing Atom XML
+#
+# Usage: scripts/test-miniflux-discovery.sh
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+script="$repo/rootfs/usr/libexec/homelab/miniflux-discovery"
+
+work="$(mktemp -d)"
+server_pid=""
+cleanup() {
+    if [ -n "$server_pid" ]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+python3 - "$work" <<'PY' &
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+work = Path(sys.argv[1])
+req_log = work / "reqs.jsonl"
+
+ATOM_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Small Web</title>
+  <entry>
+    <title>Homelab Storage &amp; ZFS Deep Dive</title>
+    <link rel="alternate" href="https://blog.example/zfs"/>
+    <summary>&lt;p&gt;Benchmarking NVMe mirrors.&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <title>Roman Frontier Logistics</title>
+    <link rel="alternate" href="https://history.example/rome"/>
+    <summary>Supply lines in antiquity.</summary>
+  </entry>
+  <entry>
+    <title>Random Cat Photo</title>
+    <link rel="alternate" href="https://cats.example/pic"/>
+    <summary>Cute cat.</summary>
+  </entry>
+  <entry>
+    <title>Seoul Neighborhood Cafes</title>
+    <link rel="alternate" href="https://seoul.example/cafes"/>
+    <summary>Living in Korea notes.</summary>
+  </entry>
+</feed>
+"""
+
+RSS_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Extra</title>
+    <item>
+      <title>Longevity &amp; VO2max</title>
+      <link>https://fit.example/vo2</link>
+      <description>Zone 2 training data.</description>
+    </item>
+    <item>
+      <title>Duplicate ZFS Entry</title>
+      <link>https://blog.example/zfs</link>
+      <description>Should be deduplicated.</description>
+    </item>
+  </channel>
+</rss>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):  # noqa: A002
+        return
+
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode("utf-8") if length else ""
+        return json.loads(raw) if raw else {}
+
+    def _record(self, method, path, body):
+        with req_log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"method": method, "path": path, "body": body}) + "\n")
+
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if path == "/smallweb.xml":
+            body = ATOM_FEED.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/atom+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/extra.rss":
+            body = RSS_FEED.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/rss+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/v1/bookmarks":
+            if self.headers.get("Authorization") != "Bearer test-kk-token":
+                self.send_response(401)
+                self.end_headers()
+                return
+            qs = parse_qs(parsed.query)
+            assert qs.get("archived") == ["false"], qs
+            if qs.get("cursor") == ["page2"]:
+                resp = {
+                    "bookmarks": [
+                        {
+                            "content": {"title": "Bronze Age Trade"},
+                            "favourited": False,
+                            "tags": [{"name": "History"}],
+                        },
+                    ],
+                    "nextCursor": None,
+                }
+            else:
+                resp = {
+                    "bookmarks": [
+                        {
+                            "title": "WireGuard Mesh Notes",
+                            "favourited": True,
+                            "tags": [{"name": "Infra"}],
+                        },
+                    ],
+                    "nextCursor": "page2",
+                }
+            body = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/v1/feeds":
+            if self.headers.get("X-Auth-Token") != "test-mf-key":
+                self.send_response(401)
+                self.end_headers()
+                return
+            body = json.dumps(
+                [
+                    {
+                        "id": 42,
+                        "title": "Homelab Small Web Discovery",
+                        "feed_url": "http://host.containers.internal:2020/discovery/smallweb.xml",
+                        "category": {"title": "Discovery"},
+                    },
+                    {
+                        "id": 43,
+                        "title": "Karakeep Unlisted",
+                        "feed_url": "https://keep.shiva.co/api/v1/rss/lists/abc?token=x",
+                        "category": {"title": "Read Later"},
+                    },
+                    {
+                        "id": 44,
+                        "title": "Stronger by Science",
+                        "feed_url": "https://www.strongerbyscience.com/feed/",
+                        "category": {"title": "Deep Reads"},
+                    },
+                ]
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path == "/v1beta/openai/chat/completions":
+            if self.headers.get("Authorization") != "Bearer test-gemini-key":
+                self.send_response(401)
+                self.end_headers()
+                return
+            if (work / "always_503.flag").exists():
+                body = b'{"error":{"code":503,"status":"UNAVAILABLE"}}'
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            req = self._read_json()
+            prompt = req["messages"][1]["content"]
+            assert "★ WireGuard Mesh Notes [Infra]" in prompt, prompt
+            assert "Bronze Age Trade [History]" in prompt, prompt
+            assert "Stronger by Science (Deep Reads)" in prompt, prompt
+            assert "Homelab Small Web Discovery" not in prompt, prompt
+            assert "Karakeep Unlisted" not in prompt, prompt
+            assert "Indian politics" in prompt, prompt
+            self._record("POST", self.path, {"prompt": prompt})
+            if "[5]" in prompt:
+                picks = [
+                    {"id": 1, "reason": "Matches homelabbing & ZFS <infra>."},
+                    {"id": 5, "reason": "Matches longevity & VO2max."},
+                ]
+            else:
+                picks = [{"id": 3, "reason": "Matches living in Korea."}]
+            reply = json.dumps({"picks": picks})
+            body = json.dumps({"choices": [{"message": {"content": reply}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_PUT(self):
+        if self.path == "/v1/feeds/42/refresh":
+            if self.headers.get("X-Auth-Token") != "test-mf-key":
+                self.send_response(401)
+                self.end_headers()
+                return
+            self._record("PUT", self.path, {})
+            self.send_response(204)
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+(work / "port").write_text(str(server.server_port), encoding="utf-8")
+server.serve_forever()
+PY
+server_pid="$!"
+
+for _ in $(seq 1 50); do
+    [ -s "$work/port" ] && break
+    sleep 0.1
+done
+[ -s "$work/port" ] || fail "mock server did not start"
+port="$(cat "$work/port")"
+
+cat > "$work/ai.env" <<EOF
+MINIFLUX_API_KEY=test-mf-key
+GEMINI_API_KEY=test-gemini-key
+MINIFLUX_URL=http://127.0.0.1:${port}
+GEMINI_BASE_URL=http://127.0.0.1:${port}/v1beta/openai
+EOF
+cat > "$work/discovery.env" <<EOF
+DISCOVERY_FEEDS=http://127.0.0.1:${port}/smallweb.xml,http://127.0.0.1:${port}/extra.rss
+DISCOVERY_MAX_ITEMS=2
+EOF
+printf 'test-kk-token\n' > "$work/kk.token"
+
+export MINIFLUX_AI_ENV="$work/ai.env"
+export DISCOVERY_ENV_FILE="$work/discovery.env"
+export KARAKEEP_DEFAULTS_ENV="$work/missing-defaults.env"
+export KARAKEEP_TOKEN_FILE="$work/kk.token"
+export KARAKEEP_API_URL="http://127.0.0.1:${port}/api/v1"
+export DISCOVERY_OUTPUT="$work/out/smallweb.xml"
+export DISCOVERY_STATE_DIR="$work/state"
+export DISCOVERY_NOW="10000000"
+
+# --- 1. --dry-run sends no refresh and creates no output or state files ---
+: > "$work/reqs.jsonl"
+out="$("$script" --dry-run)"
+printf '%s\n' "$out" | grep -qxF 'miniflux-discovery (dry-run): candidates=5 picked=2 kept=2' \
+    || fail "unexpected dry-run summary: $out"
+[ ! -e "$DISCOVERY_OUTPUT" ] || fail "--dry-run created Atom output"
+[ ! -e "$DISCOVERY_STATE_DIR/seen-urls.json" ] || fail "--dry-run created seen-urls.json"
+! grep -q '"PUT"' "$work/reqs.jsonl" || fail "--dry-run refreshed Miniflux"
+
+# --- 2. Live run writes valid Atom XML, state files, and triggers refresh ---
+: > "$work/reqs.jsonl"
+out="$("$script")"
+printf '%s\n' "$out" | grep -qxF 'miniflux-discovery: candidates=5 picked=2 kept=2' \
+    || fail "unexpected live summary: $out"
+
+python3 - "$DISCOVERY_OUTPUT" "$work/reqs.jsonl" <<'PY'
+import json
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+root = ET.fromstring(Path(sys.argv[1]).read_text(encoding="utf-8"))
+ns = {"a": "http://www.w3.org/2005/Atom"}
+entries = root.findall("a:entry", ns)
+assert len(entries) == 2, len(entries)
+urls = [e.findtext("a:id", "", ns) for e in entries]
+assert urls == ["https://blog.example/zfs", "https://fit.example/vo2"], urls
+content0 = entries[0].findtext("a:content", "", ns)
+assert "<strong>Discovery Pick</strong>" in content0, content0
+assert "&lt;infra&gt;" in content0, content0
+
+reqs = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()]
+assert any(r["method"] == "PUT" and r["path"] == "/v1/feeds/42/refresh" for r in reqs), reqs
+PY
+
+# --- 3. Immediate re-run skips previously seen URLs and appends new pick ---
+: > "$work/reqs.jsonl"
+out="$(DISCOVERY_NOW=10003600 "$script")"
+printf '%s\n' "$out" | grep -qxF 'miniflux-discovery: candidates=3 picked=1 kept=3' \
+    || fail "unexpected second-run summary: $out"
+grep -q 'https://seoul.example/cafes' "$DISCOVERY_OUTPUT" || fail "missing 3rd entry in rolling Atom"
+
+# --- 4. Transient Gemini 503 exits 0 cleanly without overwriting Atom XML ---
+touch "$work/always_503.flag"
+before_xml="$(cat "$DISCOVERY_OUTPUT")"
+out="$(DISCOVERY_NOW=10007200 "$script" 2> "$work/503.err")"
+printf '%s\n' "$out" | grep -qxF '' || true
+grep -q 'deferred (transient Gemini error)' "$work/503.err" || fail "missing deferred warning on 503"
+[ "$(cat "$DISCOVERY_OUTPUT")" = "$before_xml" ] || fail "503 run altered existing Atom XML"
+rm -f "$work/always_503.flag"
+
+echo "PASS: all miniflux-discovery checks passed"
