@@ -35,18 +35,9 @@
 	}
 }
 
-# Read-only loopback health and local discovery feed responder (loopback-only).
-http://:2020 {
-	bind 127.0.0.1
-	handle /health {
-		respond 200
-	}
-	handle /discovery/smallweb.xml {
-		rewrite * /smallweb.xml
-		root * /srv/discovery
-		file_server
-	}
-	respond 404
+# Read-only loopback health responder for homelab-health probes.
+http://127.0.0.1:2020 {
+	respond /health 200
 }
 
 # Loopback origin for homelab's rootless cloudflared container (Network=host).
@@ -214,8 +205,15 @@ import /etc/caddy/allowed.caddyfile
 
 	handle @miniflux {
 		handle @home {
-			reverse_proxy 127.0.0.1:3010 {
-				header_up X-Real-IP {remote_host}
+			handle /discovery/smallweb.xml {
+				rewrite * /smallweb.xml
+				root * /srv/discovery
+				file_server
+			}
+			handle {
+				reverse_proxy 127.0.0.1:3010 {
+					header_up X-Real-IP {remote_host}
+				}
 			}
 		}
 		respond 403

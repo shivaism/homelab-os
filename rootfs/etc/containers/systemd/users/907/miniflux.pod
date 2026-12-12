@@ -8,9 +8,10 @@ ConditionPathIsMountPoint=/var/srv/data
 # Publish only Miniflux's HTTP port on host loopback (:3010 since Karakeep uses :3000);
 # PostgreSQL (:5432) stays internal to the pod's shared loopback namespace.
 PublishPort=127.0.0.1:3010:8080
-# Rootless pasta clones the host's LAN address inside the pod, so dialing keep.shiva.co's
-# LAN DNS IP hits the pod itself and gets ECONNREFUSED; host-gateway routes to host Caddy.
+# Rootless pasta clones the host's LAN address inside the pod, so dialing keep.shiva.co or
+# read.shiva.co's LAN DNS IP hits the pod itself and gets ECONNREFUSED; host-gateway routes to host Caddy.
 AddHost=keep.shiva.co:host-gateway
+AddHost=read.shiva.co:host-gateway
 
 [Service]
 Restart=always

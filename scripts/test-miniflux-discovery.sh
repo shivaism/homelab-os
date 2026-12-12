@@ -158,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "id": 42,
                         "title": "Homelab Small Web Discovery",
-                        "feed_url": "http://host.containers.internal:2020/discovery/smallweb.xml",
+                        "feed_url": "https://read.shiva.co/discovery/smallweb.xml",
                         "category": {"title": "Discovery"},
                     },
                     {
