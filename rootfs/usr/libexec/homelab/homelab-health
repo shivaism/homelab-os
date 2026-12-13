@@ -22,6 +22,8 @@ GITHUB_EXPORT_STAMP="${HOMELAB_GITHUB_EXPORT_STAMP:-/var/lib/github-export/last-
 USER_RUN_DIR="${HOMELAB_USER_RUN_DIR:-/run/user}"
 ROUTER_SSH_CONFIG="${HOMELAB_ROUTER_SSH_CONFIG:-/root/.ssh/config}"
 SMART_PENDING_DIR="$STATE/smart-pending"
+# uid:name of every rootless container user, each with its own podman-auto-update.service.
+USER_MANAGERS="901:caddy 902:vaultwarden 903:beszel 904:cloudflared 905:karakeep 907:miniflux"
 now="$(date +%s)"
 
 ACTIVE_FILE="$(mktemp)"
@@ -97,7 +99,7 @@ check_units() {
     done <<< "$out"
     # Also inspect the rootless container user managers (caddy, vaultwarden, beszel, cloudflared, karakeep, miniflux).
     local entry uid uname uout
-    for entry in 901:caddy 902:vaultwarden 903:beszel 904:cloudflared 905:karakeep 907:miniflux; do
+    for entry in $USER_MANAGERS; do
         uid="${entry%%:*}"
         uname="${entry#*:}"
         [ -S "$USER_RUN_DIR/$uid/bus" ] || continue
@@ -588,6 +590,42 @@ check_miniflux_postgres() {
     note "miniflux postgres: major upgrade blocked"
 }
 
+# What the weekly container update did. podman auto-update prints a table (UNIT CONTAINER IMAGE
+# POLICY UPDATED) to the journal, and UPDATED is true, false, failed or pending. A failed update
+# is rolled back and makes the service fail, which the failed-units check already reports at
+# urgent. This adds which container it was, a summary line for the digest, and an alert if the
+# updates have stopped running (the timer is weekly, so more than 9 days is a miss).
+check_container_updates() {
+    command -v journalctl >/dev/null 2>&1 || return 0
+    local entry uid uname out run ts rows updated failed unit status stale_after=$((9 * 86400))
+    for entry in $USER_MANAGERS; do
+        uid="${entry%%:*}"
+        uname="${entry#*:}"
+        out="$(journalctl --no-pager -q -o short-unix --since '-30 days' \
+            "_UID=$uid" _SYSTEMD_USER_UNIT=podman-auto-update.service 2>/dev/null)" || continue
+        # Only the latest run: everything from the last table header on.
+        run="$(printf '%s\n' "$out" | awk '/UNIT +CONTAINER +IMAGE +POLICY +UPDATED/ { buf = ""; found = 1 } found { buf = buf $0 "\n" } END { printf "%s", buf }')"
+        [ -n "$run" ] || continue
+        ts="$(printf '%s\n' "$run" | head -n 1 | cut -d' ' -f1)"
+        ts="${ts%%.*}"
+        case "$ts" in '' | *[!0-9]*) continue ;; esac
+        # Rows: the journal prefix is three fields, then UNIT ... POLICY UPDATED. The status is
+        # the last field, and the policy (registry or local) the one before it.
+        rows="$(printf '%s\n' "$run" | awk 'NR > 1 && ($(NF-1) == "registry" || $(NF-1) == "local") { print $4, $NF }')"
+        updated="$(printf '%s\n' "$rows" | awk '$2 == "true" { n++ } END { print n + 0 }')"
+        failed="$(printf '%s\n' "$rows" | awk '$2 == "failed" { printf "%s%s", sep, $1; sep = ", " }')"
+        if [ -n "$failed" ]; then
+            raise "container-update-$uname" high "A container update failed and was rolled back ($uname): $failed. Check 'journalctl --user -M $uname@ -u podman-auto-update'"
+            note "❌ container updates ($uname): failed: $failed"
+        elif [ $((now - ts)) -gt "$stale_after" ]; then
+            raise "container-update-stale-$uname" high "Container updates have not run for $(((now - ts) / 86400)) days ($uname); check 'systemctl --user -M $uname@ list-timers podman-auto-update.timer'"
+            note "❌ container updates ($uname): last run $(((now - ts) / 86400)) days ago"
+        elif [ "$updated" -gt 0 ]; then
+            note "✅ container updates ($uname): $updated updated in the last run"
+        fi
+    done
+}
+
 # The checks are independent; the order only sets the summary's section grouping.
 section Storage
 check_disks
@@ -601,6 +639,7 @@ section Services
 check_units
 check_firewall
 check_miniflux_postgres
+check_container_updates
 check_probes
 check_cert
 check_security

@@ -817,7 +817,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 |---|---|---|
 | Backup missing/stale (>26h), SMART health failed, unit failed, probe down 3h, upgrade failed | `urgent` | `homelab-health`, `homelab-upgrade-verify` |
 | Router firewall (`inet fw4`) missing; greenboot failed (reported next boot) | `urgent` | `router-backup`, `/etc/greenboot/red.d` |
-| SMART warning; host firewall table not loaded; Miniflux PostgreSQL major upgrade blocked; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h; ≥5 Vaultwarden or ≥3 local auth failures in 1h | `high` | `smartd`, `homelab-health` |
+| SMART warning; host firewall table not loaded; Miniflux PostgreSQL major upgrade blocked; a weekly container update failed and was rolled back, or has not run for >9 days; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h; ≥5 Vaultwarden or ≥3 local auth failures in 1h | `high` | `smartd`, `homelab-health` |
 | Photo upload failed; cold backup failed | `high` | `gotohp-upload` / `gotohp-upload-notify`, `cold-backup` |
 | Booted image changed, upgrade applied, weekly digest (`Weekly Report (dd-mmm)`) | `default` | `homelab-boot-report`, `homelab-upgrade-verify`, `homelab-digest` |
 | Photo upload finished; `gotohp` updated / update failed; cold backup finished (ntfy only) | `low` | `gotohp-upload`, `gotohp-update`, `cold-backup` |
@@ -852,14 +852,11 @@ Add backups to `/usr/share/homelab/health/expected-backups` (calling `backup-suc
 
 ### Scheduled Tasks
 
-All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers --all`.
+All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers --all`. Sorted by when they run: hourly jobs, then daily jobs by time of day, then weekly jobs by weekday (Monday to Sunday), then monthly jobs.
 
 | Time | Unit | Notes |
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
-| Daily 05:50 | `homelab-miniflux-discovery.timer` | Curates daily Small Web discovery Atom feed via Gemini (20/day default) |
-| Twice daily (06:00, 18:00) | `homelab-miniflux-star-sync.timer` | Syncs starred Miniflux articles into Karakeep favourites; archives Read Later items read in Miniflux; unstars in Miniflux after 30d |
-| Twice daily (06:00, 18:00) | `homelab-karakeep-organise.timer` | Seeds list→tag rules, archives unlisted items, and files `Bookmarks` items via Gemini |
 | Hourly (:05) | `homelab-miniflux-summarise.timer` | Prepends Gemini AI summaries to recent unread Miniflux articles |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
@@ -868,19 +865,22 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily 01:30 | `homelab-vaultwarden-dump.timer` | Consistent SQLite dump before restic |
 | Daily 01:32 | `homelab-karakeep-dump.timer` | Consistent Karakeep SQLite dump before restic |
 | Daily 01:33 | `homelab-miniflux-dump.timer` | Consistent Miniflux PostgreSQL dump before restic |
-| Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
 | Daily 01:35 | `homelab-oracle-backup.timer` | Pulls the VM's staged backup over `wg-home` before restic |
+| Daily 01:45 | `homelab-router-backup.timer` | Router and AP `sysupgrade` snapshots before restic |
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
 | Daily 04:00 | `smartd.service` | SMART self-tests (short Mon–Sat, long Sun) |
-| Sun 00:45 | `homelab-karakeep-prune.timer` | Deletes archived unlisted items >30d old (skips favourited and listed bookmarks) |
-| Sun 05:00 | `homelab-restic-check.timer` | Weekly restic integrity check plus a rotating 1/12 read of the data packs |
-| 2nd 06:30 | `homelab-restic-drill.timer` | Monthly restore drill: restores the dumps and secrets from the latest snapshot and verifies them |
+| Daily 05:50 | `homelab-miniflux-discovery.timer` | Curates daily Small Web discovery Atom feed via Gemini (20/day default) |
+| Twice daily (06:00, 18:00) | `homelab-miniflux-star-sync.timer` | Syncs starred Miniflux articles into Karakeep favourites; archives Read Later items read in Miniflux; unstars in Miniflux after 30d |
+| Twice daily (06:00, 18:00) | `homelab-karakeep-organise.timer` | Seeds list→tag rules, archives unlisted items, and files `Bookmarks` items via Gemini |
 | Mon ~01:00 | `fstrim.timer` | Weekly SSD trim |
+| Tue 04:30 (+0–30m) | `podman-auto-update.timer` | Global user auto-update (weekly) for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
 | Tue 05:00 | `homelab-gotohp-update.timer` | Weekly `gotohp-cli` update check |
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
 | Thu 04:00 (+0–10m) | `bootc-fetch-apply-updates.timer` | Weekly unattended OS upgrade (~2h after Wed 17:00 UTC CI rebuild) |
 | Thu 19:00 | `homelab-digest.timer` | Emails weekly status summary |
-| Tue 04:30 (+0–30m) | `podman-auto-update.timer` | Global user auto-update (weekly) for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
+| Sun 00:45 | `homelab-karakeep-prune.timer` | Deletes archived unlisted items >30d old (skips favourited and listed bookmarks) |
+| Sun 05:00 | `homelab-restic-check.timer` | Weekly restic integrity check plus a rotating 1/12 read of the data packs |
+| 2nd 06:30 | `homelab-restic-drill.timer` | Monthly restore drill: restores the dumps and secrets from the latest snapshot and verifies them |
 
 ---
 
