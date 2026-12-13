@@ -1,0 +1,25 @@
+#!/bin/bash
+# Loads the host firewall: the shipped rules, then the host-only overrides.
+#
+# The overrides (/var/lib/homelab/config/firewall-local.nft) are fed to nft through a pipe
+# rather than an "include": nft runs in its own SELinux domain, which is not allowed to open
+# files labelled var_lib_t, so an include failed at boot with "Permission denied" reported as
+# "File not found". This script reads the file as root and nft only ever sees stdin.
+#
+# A broken override file does not unload the shipped rules: they are already in place, and
+# the error is logged, where homelab-health's firewall check and the journal show it.
+set -u
+
+rules="${HOMELAB_FIREWALL_RULES:-/etc/sysconfig/nftables.conf}"
+local_file="${HOMELAB_FIREWALL_LOCAL:-/var/lib/homelab/config/firewall-local.nft}"
+nft="${HOMELAB_NFT:-nft}"
+
+"$nft" -f "$rules" || exit 1
+
+# -s: nothing to load for a missing or empty (the default) file.
+if [ -s "$local_file" ]; then
+    if ! cat -- "$local_file" | "$nft" -f -; then
+        echo "firewall-load: $local_file has errors and was not applied; the shipped rules stay loaded" >&2
+    fi
+fi
+exit 0

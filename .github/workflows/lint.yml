@@ -59,6 +59,10 @@ jobs:
         # Checks the required boot checks and the boot-OK hook, with systemctl, curl and mountpoint stubbed.
         run: scripts/test-greenboot.sh
 
+      - name: Firewall loader
+        # Checks the shipped rules load first and the host-only overrides go through stdin.
+        run: scripts/test-firewall-load.sh
+
       - name: Cloudflared access gating
         # Checks that the Access-gated tunnel rule is rendered only with valid settings and dropped otherwise.
         run: scripts/test-cloudflared-prepare.sh

@@ -59,10 +59,11 @@ check_firewall() {
     # The rules the server depends on to stay reachable.
     grep -q 'tcp dport { 22, 80, 443, 445 }' /etc/sysconfig/nftables.conf
     systemctl is-enabled nftables.service
-    # The include needs its file when nftables.service starts: ordered after tmpfiles, with a
-    # fallback that creates it. Without this the unit failed on every boot.
-    grep -q '^After=systemd-tmpfiles-setup.service' /etc/systemd/system/nftables.service.d/homelab.conf
-    grep -q '^ExecStartPre=.*firewall-local.nft' /etc/systemd/system/nftables.service.d/homelab.conf
+    # nft can't read /var/lib under SELinux, so the override file goes through firewall-load
+    # (an include of it made the unit fail on every boot).
+    ! grep -q '^include' /etc/sysconfig/nftables.conf
+    grep -q '^ExecStart=/usr/libexec/homelab/firewall-load$' /etc/systemd/system/nftables.service.d/homelab.conf
+    test -x /usr/libexec/homelab/firewall-load
 }
 check "host firewall" check_firewall
 
