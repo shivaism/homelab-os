@@ -46,6 +46,14 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
           scripts/build-qcow2.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-os:${TAG}" "$RUNNER_TEMP/boot-test" "$KARGS"
 
+      - name: Show kernel security denials if the disk build failed
+        if: failure()
+        run: |
+          # A "permission denied" from the builder's mounts is usually AppArmor or the
+          # kernel; the denial is only in the kernel log.
+          sudo dmesg 2>/dev/null | grep -iE 'apparmor|denied' | tail -n 30 || true
+          sudo aa-status 2>/dev/null | head -n 20 || true
+
       - name: Boot it under QEMU
         env:
           BOOT_TEST_LOG: ${{ runner.temp }}/boot-console.log
