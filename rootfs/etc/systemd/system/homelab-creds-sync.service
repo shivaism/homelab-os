@@ -20,5 +20,23 @@ PrivateTmp=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes
 
+# Hardening (root-owned file edits only: no network, devices, namespaces or capabilities)
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+PrivateDevices=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+
 [Install]
 WantedBy=sysinit.target

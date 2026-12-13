@@ -1,0 +1,35 @@
+#!/bin/bash
+# Greenboot runs this after every required check passed. It prints a marker on the
+# console and in the journal, naming any systemd units that are failed at that point.
+# The CI boot test (scripts/boot-test.sh) waits for the marker.
+set -u
+
+units=()
+while IFS= read -r u; do
+    [ -n "$u" ] && units+=("$u")
+done < <(systemctl --failed --plain --no-legend 2>/dev/null | awk '{print $1}')
+
+names=""
+if [ "${#units[@]}" -gt 0 ]; then
+    names=" ($(IFS=,; echo "${units[*]}"))"
+fi
+msg="HOMELAB-OS-BOOT-OK failed_units=${#units[@]}${names}"
+logger -t homelab-boot -- "$msg" 2>/dev/null || true
+
+# /dev/console is only the last console= on the kernel command line, and bootc-image-builder
+# appends console=tty0 and console=ttyS0 after ours, so write to every active console instead.
+if [ -n "${HOMELAB_CONSOLE:-}" ]; then
+    consoles="$HOMELAB_CONSOLE"
+else
+    consoles=""
+    active=""
+    read -r active < /sys/class/tty/console/active 2>/dev/null || true
+    for c in $active; do
+        consoles="$consoles /dev/$c"
+    done
+    [ -n "$consoles" ] || consoles=/dev/console
+fi
+for c in $consoles; do
+    { printf '%s\n' "$msg" > "$c"; } 2>/dev/null || true
+done
+exit 0

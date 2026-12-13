@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs as root before the rootless caddy user starts, in two steps.
 #
-# 'config' runs at every boot with no conditions: the allow-list and the address file
-# are mounted into the container, so the container can't start at all until they exist
+# 'config' runs at every boot with no conditions: the allow-lists, the photos login and the
+# address file are mounted into the container, so the container can't start at all until they exist
 # — they are needed even while the Caddy setup (the Cloudflare token) hasn't happened.
 # 'token' decrypts the Cloudflare token into a RAM-backed directory the caddy user can
 # read. It only runs when the encrypted credential exists, which is the part the
@@ -10,26 +10,50 @@
 set -eu
 
 prepare_config() {
+    dir="${CADDY_CONFIG_DIR:-/var/lib/homelab/config}"
     # The allow-list: host-specific, so it's created here only if missing. The default
     # fails closed, allowing loopback only, until you add your own networks.
-    install -d -m 0755 /var/lib/homelab/config
-    if [ ! -f /var/lib/homelab/config/caddy-allowed.caddyfile ]; then
-        cat > /var/lib/homelab/config/caddy-allowed.caddyfile <<'EOF'
+    install -d -m 0755 "$dir"
+    if [ ! -f "$dir/caddy-allowed.caddyfile" ]; then
+        cat > "$dir/caddy-allowed.caddyfile" <<'EOF'
 (home_networks) {
 	@home remote_ip 127.0.0.1/32
 }
 EOF
     fi
-    # The quadlet mounts this file with "z", which makes podman relabel it. A relabel by
+    # The stricter list for the sites that must not be reachable through the VPN: the router
+    # and access point admin pages and photos-review. Also fails closed until edited.
+    if [ ! -f "$dir/caddy-lan.caddyfile" ]; then
+        cat > "$dir/caddy-lan.caddyfile" <<'EOF'
+(lan_networks) {
+	@lan remote_ip 127.0.0.1/32
+}
+EOF
+    fi
+    # The photos-review login. Fails closed too: until a user and a bcrypt hash are set (see
+    # the README, "Photos"), the page answers 403 instead of serving without a login.
+    if [ ! -f "$dir/caddy-photos-auth.caddyfile" ]; then
+        cat > "$dir/caddy-photos-auth.caddyfile" <<'EOF'
+(photos_auth) {
+	respond "photos-review has no login configured yet; see the README, Photos" 403
+}
+EOF
+    fi
+    # The quadlet mounts these files with "z", which makes podman relabel them. A relabel by
     # the rootless caddy user needs the file owned by caddy, so set ownership and mode on
-    # every boot, also covering a file a root editor left root-owned.
-    chown caddy:caddy /var/lib/homelab/config/caddy-allowed.caddyfile
-    chmod 0644 /var/lib/homelab/config/caddy-allowed.caddyfile
+    # every boot, also covering a file a root editor left root-owned. The photos login holds
+    # a password hash, so it is not world-readable.
+    for f in caddy-allowed.caddyfile caddy-lan.caddyfile; do
+        if [ "$(id -u)" -eq 0 ]; then chown caddy:caddy "$dir/$f"; fi
+        chmod 0644 "$dir/$f"
+    done
+    if [ "$(id -u)" -eq 0 ]; then chown caddy:caddy "$dir/caddy-photos-auth.caddyfile"; fi
+    chmod 0600 "$dir/caddy-photos-auth.caddyfile"
 
     # The router and access point addresses, read by the Caddyfile. Created empty, so the
     # loopback defaults apply until the host sets them (see the README, "Caddy").
-    if [ ! -f /var/lib/homelab/config/caddy.env ]; then
-        install -m 0644 /dev/null /var/lib/homelab/config/caddy.env
+    if [ ! -f "$dir/caddy.env" ]; then
+        install -m 0644 /dev/null "$dir/caddy.env"
     fi
 }
 

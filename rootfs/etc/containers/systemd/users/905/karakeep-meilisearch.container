@@ -10,6 +10,10 @@ ConditionPathIsMountPoint=/var/srv/data
 Image=docker.io/getmeili/meilisearch:v1.55.0
 Pod=karakeep.pod
 NoNewPrivileges=true
+DropCapability=ALL
+# Writes only to /meili_data (the volume below) and temporary files (tmpfs).
+ReadOnly=true
+ReadOnlyTmpfs=true
 PidsLimit=256
 HealthCmd=curl -fsS http://127.0.0.1:7700/health
 HealthInterval=30s

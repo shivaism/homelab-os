@@ -34,12 +34,43 @@ else
     install -m 0400 "$CRED_SRC" "$RUN_DIR/credentials.json"
 fi
 
+# The rule between the access-gated markers is only served when cloudflared can check the
+# Cloudflare Access JWT itself. The team name and the application's AUD tag are host-only
+# values (the image is public), kept in cloudflared-access.env:
+#   ACCESS_TEAM_NAME=<team>            the <team> of <team>.cloudflareaccess.com
+#   ACCESS_AUD_TAG=<64 hex characters> the Access application's Audience tag
+# Missing or malformed values fail closed: the rule is dropped, so the hostname answers 404
+# instead of being served with only the edge policy in front of it.
+ACCESS_ENV="${CLOUDFLARED_ACCESS_ENV:-/var/lib/homelab/config/cloudflared-access.env}"
+team=""
+aud=""
+if [ -r "$ACCESS_ENV" ]; then
+    team="$(sed -n 's/^ACCESS_TEAM_NAME=//p' "$ACCESS_ENV" | tail -n 1 | tr -d '[:space:]"')"
+    aud="$(sed -n 's/^ACCESS_AUD_TAG=//p' "$ACCESS_ENV" | tail -n 1 | tr -d '[:space:]"')"
+fi
+access_ok=0
+if printf '%s' "$team" | grep -qE '^[A-Za-z0-9][A-Za-z0-9-]*$' &&
+    printf '%s' "$aud" | grep -qE '^[0-9a-f]{64}$'; then
+    access_ok=1
+else
+    echo "cloudflared-prepare: no valid Cloudflare Access settings in $ACCESS_ENV; the access-gated ingress rules are disabled" >&2
+fi
+
+render_ingress() {
+    if [ "$access_ok" = 1 ]; then
+        sed -e "s/@ACCESS_TEAM_NAME@/$team/" -e "s/@ACCESS_AUD_TAG@/$aud/" \
+            -e '/^[[:space:]]*# \(BEGIN\|END\) access-gated$/d' "$INGRESS_FILE"
+    else
+        sed -e '/^[[:space:]]*# BEGIN access-gated$/,/^[[:space:]]*# END access-gated$/d' "$INGRESS_FILE"
+    fi
+}
+
 tmp="$RUN_DIR/config.yml.tmp"
 {
     printf 'tunnel: %s\n' "$tunnel_id"
     printf 'credentials-file: /etc/cloudflared/credentials.json\n'
     printf 'metrics: 127.0.0.1:20241\n'
-    cat "$INGRESS_FILE"
+    render_ingress
 } > "$tmp"
 chmod 0400 "$tmp"
 if [ "$(id -u)" -eq 0 ]; then

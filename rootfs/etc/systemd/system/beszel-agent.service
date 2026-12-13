@@ -31,5 +31,16 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 LockPersonality=yes
 
+# Hardening (it needs devices and capabilities for SMART and systemd metrics, so only the kernel, namespace and address-family limits apply)
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
 [Install]
 WantedBy=multi-user.target

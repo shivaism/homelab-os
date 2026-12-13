@@ -77,6 +77,11 @@ if [ "${1:-}" = "-d" ] && [ "${3:-}" = "+%s" ]; then
 fi
 exec /bin/date "$@"
 EOF
+# nft: the host firewall table is "loaded" unless STUB_NFT_RC says otherwise.
+cat > "$work/bin/nft" <<'EOF'
+#!/bin/bash
+exit "${STUB_NFT_RC:-0}"
+EOF
 cat > "$work/bin/curl" <<'EOF'
 #!/bin/bash
 printf 'argv: %s\n' "$*" >> "$CURL_LOG"
@@ -162,6 +167,24 @@ after_json="$(cat "$gotohp_json")"
 [ "$before_json" = "$after_json" ] || fail "homelab-health modified upload-status.json: $after_json"
 grep -q 'mirror:' "$work/health-state/status.txt" || fail "mirror note missing from status.txt"
 grep -q 'completed no file for' "$NOTIFY_LOG" || fail "stalled gotohp alert did not fire while unit was activating"
+
+# --- Test 1a: a missing host firewall table raises a high-priority alert ---
+: > "$NOTIFY_LOG"
+rm -rf "$work/health-state/alerts"
+PATH="$work/bin:$PATH" \
+STUB_NFT_RC=1 \
+NOTIFY_LOG="$NOTIFY_LOG" \
+CURL_LOG="$CURL_LOG" \
+HOMELAB_LIB="$libexec/lib.sh" \
+HOMELAB_HEALTH_STATE="$work/health-state" \
+HOMELAB_NOTIFY="$work/bin/notify-stub" \
+HOMELAB_HEALTH_DIR="$work/health-dir" \
+HOMELAB_ALERTING_DIR="$work/alerting" \
+HOMELAB_SECRETS_DIR="$work/secrets" \
+HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+HOMELAB_DATA_ROOT="$work/data" \
+    "$libexec/homelab-health"
+grep -q 'host firewall table (inet homelab) is not loaded' "$NOTIFY_LOG" || fail "missing firewall did not alert: $(cat "$NOTIFY_LOG")"
 
 # --- Test 1b: activating gotohp with last week's "done" status does not fire a false stall alert ---
 printf '{"state":"done","ok":true,"started":"2026-01-01T00:00:00","finished":"2026-01-01T00:05:00","files_total":0,"archive_total":24,"confirmed":24,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"0"}\n' > "$gotohp_json"
@@ -506,8 +529,13 @@ rm -rf "$work/health-state/alerts"
 mkdir -p "$work/cf-creds" "$work/cf-run"
 printf '{"AccountTag":"acct","TunnelSecret":"sec","TunnelID":"11111111-2222-3333-4444-555555555555"}\n' \
     > "$work/cf-creds/cloudflared.json"
+# The dashboard rule is only rendered with valid Cloudflare Access settings
+# (scripts/test-cloudflared-prepare.sh covers the fail-closed cases).
+printf 'ACCESS_TEAM_NAME=testteam\nACCESS_AUD_TAG=%s\n' \
+    "$(printf 'ab%.0s' $(seq 1 32))" > "$work/cf-access.env"
 CLOUDFLARED_RUN_DIR="$work/cf-run" \
     CLOUDFLARED_INGRESS_FILE="$repo/rootfs/usr/share/homelab/cloudflared/ingress.yml" \
+    CLOUDFLARED_ACCESS_ENV="$work/cf-access.env" \
     CREDENTIALS_DIRECTORY="$work/cf-creds" \
     "$libexec/cloudflared-prepare"
 cmp -s "$work/cf-creds/cloudflared.json" "$work/cf-run/credentials.json" \

@@ -15,13 +15,14 @@ FROM quay.io/fedora/fedora-bootc:latest
 #         ffmpegthumbnailer (video thumbnails, for codecs Fedora's ffmpeg can decode)
 # Storage: e2fsprogs, smartmontools, nvme-cli, exfatprogs (mkfs.exfat for cold-backup drives)
 # Sharing: samba
+# Firewall: nftables (host input filter; the router stays the main firewall)
 # Remote access: openssh-server
 # Shell: fish, ncurses (tic for Ghostty terminfo)
 # Hardware: pciutils, usbutils
 # Utilities: git, curl, htop, bind-utils, iputils, iproute, tar, gzip
 #
 # Install, remove unused services (Bluetooth, mDNS, legacy iptables, NFS/RPC/Kerberos),
-# mask firewalld (filtering happens on the router), and purge dnf caches in one layer so
+# mask firewalld (the router filters, plus a small nftables input table), and purge dnf caches in one layer so
 # caches and removed packages don't stay behind in earlier OCI layers.
 RUN dnf install -y \
         restic \
@@ -40,6 +41,7 @@ RUN dnf install -y \
         nvme-cli \
         exfatprogs \
         samba \
+        nftables \
         rsync \
         openssh-server \
         fish \
@@ -127,6 +129,7 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
     && ln -s /usr/libexec/homelab/homelab-upgrade /usr/bin/homelab-upgrade \
     && systemctl enable \
         sshd.service \
+        nftables.service \
         chronyd.service \
         smartd.service \
         podman.socket \
@@ -161,6 +164,7 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-karakeep-prune.timer \
         homelab-restic-backup.timer \
         homelab-restic-check.timer \
+        homelab-restic-drill.timer \
         homelab-router-backup.timer \
         homelab-oracle-backup.timer \
         beszel-agent.service \

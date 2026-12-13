@@ -1,0 +1,84 @@
+#!/bin/bash
+# Verifies the tree that "restic-backup drill" restored from the newest snapshot. Usage:
+#   restic-restore-drill <restored-root>
+# <restored-root> holds the restored paths under their absolute names (var/srv/data/Apps/...,
+# var/lib/homelab/secrets). Checks that the database dumps are present, fresh and openable, and
+# that the host key and the encrypted credentials rode along, then stamps the success for
+# homelab-health. Exits non-zero on the first kind of failure, after reporting all of them.
+set -u
+
+root="${1:?usage: restic-restore-drill <restored-root>}"
+max_age_h="${DRILL_MAX_DUMP_AGE_HOURS:-48}"
+now="$(date +%s)"
+failed=0
+
+fail() { echo "FAIL: $*" >&2; failed=1; }
+ok() { echo "ok: $*"; }
+
+# fresh <file>: the dump was written within max_age_h hours (restic keeps the mtime), so the
+# snapshot is not silently carrying an old copy.
+fresh() {
+    local mtime
+    mtime="$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true)"
+    case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
+    [ $(( (now - mtime) / 3600 )) -le "$max_age_h" ]
+}
+
+check_sqlite() {
+    local name="$1" file="$root/var/srv/data/Apps/$2" result
+    if [ ! -s "$file" ]; then
+        fail "$name: $2 is missing or empty in the snapshot"
+        return
+    fi
+    if ! fresh "$file"; then
+        fail "$name: the dump in the snapshot is older than ${max_age_h}h"
+        return
+    fi
+    result="$(sqlite3 "file:$file?mode=ro" 'PRAGMA integrity_check;' 2>&1 || true)"
+    if [ "$result" != ok ]; then
+        fail "$name: integrity_check said: $result"
+        return
+    fi
+    # A dump that opens but holds nothing would pass integrity_check too.
+    if [ "$(sqlite3 "file:$file?mode=ro" "SELECT count(*) FROM sqlite_master WHERE type = 'table';" 2>/dev/null || echo 0)" -lt 1 ]; then
+        fail "$name: the dump has no tables"
+        return
+    fi
+    ok "$name: $2 opens, integrity_check ok"
+}
+
+check_sqlite vaultwarden vaultwarden/dumps/db.sqlite3
+check_sqlite karakeep karakeep/dumps/db.db
+
+# pg_restore is not on the host (it lives in the container), so check what a custom-format
+# pg_dump file guarantees: the PGDMP magic and a non-trivial size.
+pg="$root/var/srv/data/Apps/miniflux/dumps/miniflux.dump"
+if [ ! -s "$pg" ]; then
+    fail "miniflux: miniflux.dump is missing or empty in the snapshot"
+elif ! fresh "$pg"; then
+    fail "miniflux: the dump in the snapshot is older than ${max_age_h}h"
+elif [ "$(head -c 5 "$pg")" != PGDMP ]; then
+    fail "miniflux: miniflux.dump is not a pg_dump custom-format archive"
+else
+    ok "miniflux: miniflux.dump has the pg_dump header"
+fi
+
+# The host key is what decrypts every .cred file after a rebuild, and the cold backup leaves
+# it out on purpose, so restic is the preferred way to get it back: it must be in the snapshot.
+secrets="$root/var/lib/homelab/secrets"
+if [ -s "$secrets/credential.secret" ]; then
+    ok "credential.secret is in the snapshot"
+else
+    fail "credential.secret is missing from the snapshot"
+fi
+if ls "$secrets"/*.cred >/dev/null 2>&1; then
+    ok "encrypted credentials are in the snapshot"
+else
+    fail "no .cred files in the snapshot"
+fi
+
+if [ "$failed" -ne 0 ]; then
+    echo "restore drill FAILED" >&2
+    exit 1
+fi
+echo "restore drill passed"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the restic restore drill on the second of each month
+
+[Timer]
+# 06:30, after the nightly backup (02:00, capped at 90 minutes) and clear of the Sunday check at 05:00.
+OnCalendar=*-*-02 06:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

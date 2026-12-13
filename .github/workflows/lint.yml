@@ -55,6 +55,22 @@ jobs:
             git ls-files 'rootfs/etc/greenboot/**'
           } | xargs -r shellcheck
 
+      - name: Greenboot checks
+        # Checks the required boot checks and the boot-OK hook, with systemctl, curl and mountpoint stubbed.
+        run: scripts/test-greenboot.sh
+
+      - name: Cloudflared access gating
+        # Checks that the Access-gated tunnel rule is rendered only with valid settings and dropped otherwise.
+        run: scripts/test-cloudflared-prepare.sh
+
+      - name: Caddy config preparation
+        # Checks the fail-closed LAN and photos-login files are created and never overwritten.
+        run: scripts/test-caddy-prepare.sh
+
+      - name: Restic check rotation and restore drill
+        # Checks the rotating read-data subset, the drill's restore command and its verifier.
+        run: scripts/test-restic-drill.sh
+
       - name: Photo intake rules
         # Runs photos-ingest on a temporary inbox and checks where each file ends up.
         run: scripts/test-photos-ingest.sh
@@ -131,10 +147,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/caddy-etc"
           printf '(home_networks) {\n\t@home remote_ip 127.0.0.1/32\n}\n' > "$RUNNER_TEMP/caddy-etc/allowed.caddyfile"
+          printf '(lan_networks) {\n\t@lan remote_ip 127.0.0.1/32\n}\n' > "$RUNNER_TEMP/caddy-etc/lan.caddyfile"
+          printf '(photos_auth) {\n\trespond "no login" 403\n}\n' > "$RUNNER_TEMP/caddy-etc/photos-auth.caddyfile"
           printf 'ci00000000000000000000000000000000000000' > "$RUNNER_TEMP/caddy-etc/cloudflare_token"
           docker run --rm \
             -v "$PWD/rootfs/usr/share/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             -v "$RUNNER_TEMP/caddy-etc/allowed.caddyfile:/etc/caddy/allowed.caddyfile:ro" \
+            -v "$RUNNER_TEMP/caddy-etc/lan.caddyfile:/etc/caddy/lan.caddyfile:ro" \
+            -v "$RUNNER_TEMP/caddy-etc/photos-auth.caddyfile:/etc/caddy/photos-auth.caddyfile:ro" \
             -v "$RUNNER_TEMP/caddy-etc/cloudflare_token:/run/secrets/cloudflare_token:ro" \
             "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/caddy-cloudflare:latest" \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
