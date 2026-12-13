@@ -113,4 +113,17 @@ FAILED_UNITS="smartd.service foo.service" PATH="$work/bin:$PATH" HOMELAB_CONSOLE
 grep -qx 'HOMELAB-OS-BOOT-OK failed_units=2 (smartd.service,foo.service)' "$work/console" \
     || fail "wrong console marker with failures: $(cat "$work/console")"
 
+# 8b. With journalctl available, each failed unit's log follows the marker on its own lines.
+cat > "$work/bin/journalctl" <<'STUB'
+#!/bin/bash
+echo "boom from $3"
+STUB
+chmod +x "$work/bin/journalctl"
+: > "$work/console"
+FAILED_UNITS="foo.service" PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
+grep -qx 'HOMELAB-OS-BOOT-OK failed_units=1 (foo.service)' "$work/console" || fail "marker missing with journal detail: $(cat "$work/console")"
+grep -qx 'HOMELAB-OS-FAILED-UNIT foo.service' "$work/console" || fail "failed-unit line missing"
+grep -q '^HOMELAB-OS-UNIT-LOG boom from' "$work/console" || fail "unit log line missing: $(cat "$work/console")"
+rm -f "$work/bin/journalctl"
+
 echo "PASS greenboot required check"
