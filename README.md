@@ -151,7 +151,6 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
 ├── backups/        # 0755: routers/<alias>/<stamp>
 └── config/         # 0755: caddy-allowed.caddyfile, caddy.env, beszel-agent.env,
                     #       oracle-backup.env, firewall-local.nft (empty by default),
-                    #       caddy-lan.caddyfile, caddy-photos-auth.caddyfile (0600),
                     #       cloudflared-access.env (opt), photos-review.env (opt), discovery.env (opt)
 ```
 
@@ -471,7 +470,7 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 
 Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`).
 
-- **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`). The router, AP and `photos-review` pages are narrower still: only the networks in `caddy-lan.caddyfile` (`@lan`, normally the main VLAN and VPN clients, not guest or IoT networks), and `photos.shiva.co` also asks for a basic-auth login (`caddy-photos-auth.caddyfile`), since `photos-review` has none of its own. **Both host files fail closed:** until you set them, those three pages return 403.
+- **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`).
 - **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`), `keep.shiva.co` API-key client endpoints (`/api/*`, `/assets*`, with `/api/auth/*`, `/api/oauth/*`, password-exchange, signup, key management, and `Cookie` headers blocked), `read.shiva.co` Miniflux API-key client endpoints (`/v1/*`, `/proxy/*`, `/healthcheck`, with user/API-key management—except `mark-all-as-read`—plus `Cookie` and `Authorization` headers blocked), and `dashboard.shiva.co`'s read-only, log-stripped Beszel dashboard view (gated by Cloudflare Access at the edge).
 
 | Site | Upstream | Notes |
@@ -509,27 +508,7 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
    ROUTER_ADDRESS=<router-address>
    AP_ADDRESS=<ap-address>
    ```
-3. Set the admin-page networks and the photos login (both created fail-closed). Generate the bcrypt hash with `sudo systemd-run --user -M caddy@ --wait --pipe --quiet /usr/bin/podman exec -it caddy caddy hash-password` and paste it where shown:
-   ```bash
-   sudoedit /var/lib/homelab/config/caddy-lan.caddyfile
-   sudoedit /var/lib/homelab/config/caddy-photos-auth.caddyfile
-   ```
-   ```caddyfile
-   # caddy-lan.caddyfile
-   (lan_networks) {
-       @lan remote_ip <main-vlan>/24 <vpn-client-subnet>/24
-   }
-   ```
-   ```caddyfile
-   # caddy-photos-auth.caddyfile
-   # TODO: Securely load this value from an environment variable or secrets vault. Do not hardcode.
-   (photos_auth) {
-       basic_auth {
-           shiva <bcrypt-hash>
-       }
-   }
-   ```
-4. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns the three `caddy-*.caddyfile` files for `:ro,z` relabelling), then restart and verify Caddy:
+3. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns `caddy-allowed.caddyfile` for `:ro,z` relabelling), then restart and verify Caddy:
    ```bash
    sudo systemctl restart homelab-caddy-config.service
    sudo systemctl --user -M caddy@ restart caddy.service && sudo systemctl --user -M caddy@ status caddy.service
