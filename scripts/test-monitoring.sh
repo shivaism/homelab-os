@@ -206,6 +206,58 @@ HOMELAB_DATA_ROOT="$work/data" \
 grep -q 'Miniflux PostgreSQL major upgrade failed' "$NOTIFY_LOG" || fail "blocked pg upgrade did not alert: $(cat "$NOTIFY_LOG")"
 rm -f "$work/data/Apps/miniflux/postgres/upgrade-blocked"
 
+# --- Test 1d: the weekly container update outcome ---
+# A run with a failed update alerts with the container name, a clean run is only a summary line,
+# and a last run more than 9 days ago alerts that the updates stopped.
+cat > "$work/bin/journalctl" <<'EOF'
+#!/bin/bash
+case "$*" in
+    *_UID=901*podman-auto-update.service*) cat "$STUB_UPDATE_LOG" ;;
+esac
+EOF
+chmod +x "$work/bin/journalctl"
+health_update_run() {
+    : > "$NOTIFY_LOG"
+    rm -rf "$work/health-state/alerts"
+    PATH="$work/bin:$PATH" \
+    NOTIFY_LOG="$NOTIFY_LOG" \
+    CURL_LOG="$CURL_LOG" \
+    STUB_UPDATE_LOG="$work/update.log" \
+    HOMELAB_LIB="$libexec/lib.sh" \
+    HOMELAB_HEALTH_STATE="$work/health-state" \
+    HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" \
+    HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" \
+    HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" \
+        "$libexec/homelab-health"
+}
+# update_log <age in seconds> <status of caddy>: a journal as `journalctl -o short-unix` prints it
+update_log() {
+    local t=$(($(date +%s) - $1))
+    {
+        printf '%s.100000 homelab podman[10]: UNIT             CONTAINER             IMAGE                      POLICY    UPDATED\n' "$t"
+        printf '%s.100001 homelab podman[10]: caddy.service    1234abcd (caddy)      ghcr.io/example/caddy      registry  %s\n' "$t" "$2"
+        printf '%s.100002 homelab podman[10]: other.service    5678ef01 (other)      docker.io/example/other    registry  false\n' "$t"
+    } > "$work/update.log"
+}
+update_log 3600 failed
+health_update_run
+grep -q 'container update failed and was rolled back (caddy): caddy.service' "$NOTIFY_LOG" || fail "failed update did not alert: $(cat "$NOTIFY_LOG")"
+update_log 3600 true
+health_update_run
+grep -q 'container update' "$NOTIFY_LOG" && fail "a clean update alerted: $(cat "$NOTIFY_LOG")"
+grep -qF '✅ container updates (caddy): 1 updated in the last run' "$work/health-state/status.txt" || fail "missing update summary: $(cat "$work/health-state/status.txt")"
+update_log $((10 * 86400)) true
+health_update_run
+grep -q 'Container updates have not run for 10 days (caddy)' "$NOTIFY_LOG" || fail "stale updates did not alert: $(cat "$NOTIFY_LOG")"
+: > "$work/update.log"
+health_update_run
+grep -qi 'container update' "$NOTIFY_LOG" && fail "an empty journal alerted: $(cat "$NOTIFY_LOG")"
+printf '#!/bin/bash\nexit 0\n' > "$work/bin/journalctl"
+chmod +x "$work/bin/journalctl"
+
 # --- Test 1b: activating gotohp with last week's "done" status does not fire a false stall alert ---
 printf '{"state":"done","ok":true,"started":"2026-01-01T00:00:00","finished":"2026-01-01T00:05:00","files_total":0,"archive_total":24,"confirmed":24,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"0"}\n' > "$gotohp_json"
 : > "$NOTIFY_LOG"
