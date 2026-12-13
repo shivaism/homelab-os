@@ -122,6 +122,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             if "Fail Entry" in req_body["messages"][1]["content"]:
+                fail_count = work / "fail.count"
+                fail_count.write_text(
+                    str((int(fail_count.read_text()) if fail_count.exists() else 0) + 1),
+                    encoding="utf-8",
+                )
                 self.send_response(200)
                 self.send_header("Content-Length", "999")
                 self.end_headers()
@@ -268,5 +273,53 @@ grep -qx 'miniflux-summarise: summarised=0 skipped=3 failed=1' <<< "$out" \
     || fail "unexpected 401 summary: $out"
 grep -q 'HTTP 401' "$work/401.err" || fail "missing HTTP 401 log"
 rm -f "$work/always_401.flag"
+
+# --- 9. Retry budget: two attempts per entry, then skipped as exhausted until age-out ---
+rm -f "$work/paged.flag" "$work/fail.count"
+touch "$work/paged.flag"
+
+: > "$work/puts.jsonl"
+out="$(MINIFLUX_AI_ENV="$work/ai.env" MINIFLUX_SUMMARY_STATE="$work/state/retries.json" "$script" 2> "$work/r1.err")"
+grep -qx 'miniflux-summarise: summarised=1 skipped=52 failed=1' <<<"$out" \
+    || fail "unexpected first-attempt summary: $out"
+grep -q 'entry 998 failed' "$work/r1.err" || fail "missing failure log on first attempt"
+! grep -q 'exhausted retry budget' "$work/r1.err" || fail "budget exhausted too early"
+
+python3 - "$work/state/retries.json" "$work/fail.count" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert set(state) == {"998"} and state["998"]["n"] == 1, state
+assert Path(sys.argv[2]).read_text(encoding="utf-8") == "1"
+PY
+
+out="$(MINIFLUX_AI_ENV="$work/ai.env" MINIFLUX_SUMMARY_STATE="$work/state/retries.json" "$script" 2> "$work/r2.err")"
+grep -qx 'miniflux-summarise: summarised=1 skipped=52 failed=1' <<<"$out" \
+    || fail "unexpected retry summary: $out"
+grep -q 'entry 998 exhausted retry budget (2 attempts)' "$work/r2.err" \
+    || fail "missing exhaustion log on retry"
+
+: > "$work/puts.jsonl"
+out="$(MINIFLUX_AI_ENV="$work/ai.env" MINIFLUX_SUMMARY_STATE="$work/state/retries.json" "$script" 2> "$work/r3.err")"
+grep -qx 'miniflux-summarise: summarised=1 skipped=53 failed=0' <<<"$out" \
+    || fail "unexpected exhausted-skip summary: $out"
+grep -qx 'miniflux-summarise: exhausted=1' <<<"$out" || fail "missing exhausted counter line"
+
+python3 - "$work/state/retries.json" "$work/fail.count" "$work/puts.jsonl" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert set(state) == {"998"} and state["998"]["n"] == 2, state
+# The exhausted entry must not have reached Gemini a third time.
+assert Path(sys.argv[2]).read_text(encoding="utf-8") == "2"
+puts = [json.loads(line) for line in Path(sys.argv[3]).read_text(encoding="utf-8").splitlines()]
+assert [p["id"] for p in puts] == ["999"], puts
+PY
+
+rm -f "$work/paged.flag"
 
 echo "PASS: all miniflux-summarise checks passed"

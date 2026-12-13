@@ -207,13 +207,22 @@ class Handler(BaseHTTPRequestHandler):
             assert "Karakeep Unlisted" not in prompt, prompt
             assert "Indian politics" in prompt, prompt
             self._record("POST", self.path, {"prompt": prompt})
+
+            def pick(marker):
+                for line in prompt.splitlines():
+                    if marker in line:
+                        return int(line.split("]")[0][1:])
+                raise AssertionError(f"marker {marker!r} missing from prompt: {prompt}")
+
             if "[5]" in prompt:
                 picks = [
-                    {"id": 1, "reason": "Matches homelabbing & ZFS <infra>."},
-                    {"id": 5, "reason": "Matches longevity & VO2max."},
+                    {"id": pick("blog.example"), "reason": "Matches homelabbing & ZFS <infra>."},
+                    {"id": pick("fit.example"), "reason": "Matches longevity & VO2max."},
                 ]
+            elif "seoul.example" in prompt:
+                picks = [{"id": pick("seoul.example"), "reason": "Matches living in Korea."}]
             else:
-                picks = [{"id": 3, "reason": "Matches living in Korea."}]
+                picks = [{"id": 1, "reason": "Fits interests."}]
             reply = json.dumps({"picks": picks})
             body = json.dumps({"choices": [{"message": {"content": reply}}]}).encode("utf-8")
             self.send_response(200)
@@ -306,6 +315,12 @@ assert "&lt;infra&gt;" in content0, content0
 
 reqs = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()]
 assert any(r["method"] == "PUT" and r["path"] == "/v1/feeds/42/refresh" for r in reqs), reqs
+prompts = [r["body"]["prompt"] for r in reqs if r["method"] == "POST"]
+assert prompts, "no Gemini prompt recorded"
+candidate_lines = [line for line in prompts[0].splitlines() if line.startswith("[")]
+# Round-robin: the second feed's item is interleaved as candidate 2, not appended last.
+assert "blog.example" in candidate_lines[0], candidate_lines
+assert "fit.example" in candidate_lines[1], candidate_lines
 PY
 
 # --- 3. Immediate re-run skips previously seen URLs and appends new pick ---
@@ -323,5 +338,69 @@ printf '%s\n' "$out" | grep -qxF '' || true
 grep -q 'deferred (transient Gemini error)' "$work/503.err" || fail "missing deferred warning on 503"
 [ "$(cat "$DISCOVERY_OUTPUT")" = "$before_xml" ] || fail "503 run altered existing Atom XML"
 rm -f "$work/always_503.flag"
+
+# --- 5. Unpicked candidates accrue one strike per presentation and drop out after 3 ---
+python3 - "$work/state/attempts.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+attempts = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+# Picked URLs (zfs, vo2, seoul) were removed; rome and cats were presented twice.
+assert attempts == {
+    "https://history.example/rome": {"n": 2, "ts": 10003600},
+    "https://cats.example/pic": {"n": 2, "ts": 10003600},
+}, attempts
+PY
+
+python3 - "$work/state/attempts.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+attempts = json.loads(path.read_text(encoding="utf-8"))
+attempts["https://cats.example/pic"]["n"] = 3
+path.write_text(json.dumps(attempts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+
+: > "$work/reqs.jsonl"
+out="$(DISCOVERY_NOW=10010800 "$script")"
+printf '%s\n' "$out" | grep -qxF 'miniflux-discovery: candidates=1 picked=1 kept=4' \
+    || fail "unexpected third-strike summary: $out"
+
+python3 - "$work/state/attempts.json" "$work/reqs.jsonl" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+attempts = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert attempts == {"https://cats.example/pic": {"n": 3, "ts": 10003600}}, attempts
+reqs = [json.loads(line) for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()]
+prompt = next(r["body"]["prompt"] for r in reqs if r["method"] == "POST")
+assert "history.example" in prompt, prompt
+assert "cats.example" not in prompt, prompt
+PY
+grep -q 'history.example/rome' "$DISCOVERY_OUTPUT" || fail "rome missing from Atom after third-strike run"
+
+# --- 6. Candidate cap is shared round-robin, so a large first feed cannot starve the rest ---
+rm -rf "$work/state"
+printf 'DISCOVERY_FEEDS=http://127.0.0.1:%s/smallweb.xml,http://127.0.0.1:%s/extra.rss\nDISCOVERY_MAX_ITEMS=2\nDISCOVERY_MAX_CANDIDATES=3\n' "$port" "$port" \
+    > "$work/discovery.env"
+: > "$work/reqs.jsonl"
+out="$(DISCOVERY_NOW=10020000 "$script")"
+printf '%s\n' "$out" | grep -qxF 'miniflux-discovery: candidates=3 picked=1 kept=1' \
+    || fail "unexpected starved-cap summary: $out"
+
+python3 - "$work/reqs.jsonl" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+reqs = [json.loads(line) for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()]
+prompt = next(r["body"]["prompt"] for r in reqs if r["method"] == "POST")
+assert "fit.example" in prompt, prompt
+assert "cats.example" not in prompt, prompt
+PY
 
 echo "PASS: all miniflux-discovery checks passed"

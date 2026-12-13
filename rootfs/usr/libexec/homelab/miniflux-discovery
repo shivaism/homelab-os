@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Curate a daily Gemini-ranked Atom discovery feed from Kagi Small Web.
 
-Fetches unseen candidates from DISCOVERY_FEEDS (default: Kagi Small Web), loads
-unarchived Karakeep bookmarks and subscribed Miniflux feeds for taste context,
-asks Gemini in one batch call to pick the top DISCOVERY_MAX_ITEMS (default 20), writes a rolling Atom 1.0 feed
-to DISCOVERY_OUTPUT for Caddy :2020 / Miniflux, and triggers a feed refresh.
+Fetches unseen candidates round-robin across DISCOVERY_FEEDS (default: Kagi Small
+Web) so no single feed can fill the quota and starve the rest, skips URLs picked
+within DISCOVERY_SEEN_DAYS (default 30) or rejected by Gemini DISCOVERY_MAX_ATTEMPTS
+(default 3) times, loads unarchived Karakeep bookmarks and subscribed Miniflux feeds
+for taste context, asks Gemini in one batch call to pick the top DISCOVERY_MAX_ITEMS
+(default 20), writes a rolling Atom 1.0 feed to DISCOVERY_OUTPUT for Caddy :443
+(LAN/VPN-only) / Miniflux, and triggers a feed refresh.
 
 Usage: miniflux-discovery [--dry-run]
 """
@@ -101,6 +104,7 @@ def load_config() -> dict[str, str]:
         "DISCOVERY_FEEDS",
         "DISCOVERY_MAX_ITEMS",
         "DISCOVERY_MAX_CANDIDATES",
+        "DISCOVERY_MAX_ATTEMPTS",
         "DISCOVERY_KEEP_DAYS",
         "DISCOVERY_SEEN_DAYS",
         "DISCOVERY_INTERESTS",
@@ -181,9 +185,15 @@ def parse_feed_xml(raw: str) -> list[dict[str, str]]:
 
 
 def fetch_candidates(
-    feed_urls: list[str], seen_urls: dict[str, int], max_candidates: int
+    feed_urls: list[str],
+    seen_urls: dict[str, int],
+    attempts: dict[str, dict],
+    max_candidates: int,
+    max_attempts: int,
 ) -> list[dict[str, str]]:
-    candidates: list[dict[str, str]] = []
+    """Unseen candidates interleaved round-robin across feeds, so a large first
+    feed cannot fill the whole quota and starve the rest."""
+    per_feed: list[list[dict[str, str]]] = []
     batch_seen: set[str] = set()
     headers = {"User-Agent": "homelab-miniflux-discovery/1.0"}
     for feed_url in feed_urls:
@@ -193,14 +203,30 @@ def fetch_candidates(
         except (RuntimeError, ET.ParseError) as exc:
             print(f"miniflux-discovery: feed {feed_url} failed: {exc}", file=sys.stderr)
             continue
+        feed_items: list[dict[str, str]] = []
         for item in parsed:
             url = item["url"]
             if url in seen_urls or url in batch_seen:
                 continue
+            record = attempts.get(url)
+            if record is not None and record.get("n", 0) >= max_attempts:
+                continue
             batch_seen.add(url)
-            candidates.append(item)
-            if len(candidates) >= max_candidates:
-                return candidates
+            feed_items.append(item)
+        per_feed.append(feed_items)
+    candidates: list[dict[str, str]] = []
+    index = 0
+    while len(candidates) < max_candidates:
+        added = False
+        for items in per_feed:
+            if index < len(items):
+                candidates.append(items[index])
+                added = True
+                if len(candidates) >= max_candidates:
+                    break
+        if not added:
+            break
+        index += 1
     return candidates
 
 
@@ -477,6 +503,9 @@ def main() -> int:
     max_candidates = parse_positive_int(
         "DISCOVERY_MAX_CANDIDATES", cfg.get("DISCOVERY_MAX_CANDIDATES", "120")
     )
+    max_attempts = parse_positive_int(
+        "DISCOVERY_MAX_ATTEMPTS", cfg.get("DISCOVERY_MAX_ATTEMPTS", "3")
+    )
     keep_days = parse_positive_int("DISCOVERY_KEEP_DAYS", cfg.get("DISCOVERY_KEEP_DAYS", "7"))
     seen_days = parse_positive_int("DISCOVERY_SEEN_DAYS", cfg.get("DISCOVERY_SEEN_DAYS", "30"))
     now = parse_nonneg_int("DISCOVERY_NOW", cfg.get("DISCOVERY_NOW", str(int(time.time()))))
@@ -485,6 +514,7 @@ def main() -> int:
     state_dir = Path(cfg["DISCOVERY_STATE_DIR"])
 
     seen_path = state_dir / "seen-urls.json"
+    attempts_path = state_dir / "attempts.json"
     entries_path = state_dir / "entries.json"
     seen_cutoff = now - seen_days * 86400
     keep_cutoff = now - keep_days * 86400
@@ -498,6 +528,21 @@ def main() -> int:
         if isinstance(raw_seen, dict)
         else {}
     )
+    raw_attempts = load_json_state(attempts_path, {})
+    attempts: dict[str, dict] = (
+        {
+            k: v for k, v in raw_attempts.items()
+            if isinstance(k, str)
+            and isinstance(v, dict)
+            and isinstance(v.get("n"), int)
+            and not isinstance(v["n"], bool)
+            and v["n"] >= 0
+            and isinstance(v.get("ts"), int)
+            and not isinstance(v["ts"], bool)
+        }
+        if isinstance(raw_attempts, dict)
+        else {}
+    )
     raw_entries = load_json_state(entries_path, [])
     kept_entries: list[dict] = (
         [
@@ -508,7 +553,7 @@ def main() -> int:
         else []
     )
 
-    candidates = fetch_candidates(feed_urls, seen_urls, max_candidates)
+    candidates = fetch_candidates(feed_urls, seen_urls, attempts, max_candidates, max_attempts)
     if not candidates:
         if not args.dry_run and not output_path.exists():
             atomic_write(output_path, render_atom(kept_entries, now), mode=0o644)
@@ -547,8 +592,11 @@ def main() -> int:
         return 0
 
     existing_urls = {e["url"] for e in kept_entries}
+    picked_urls: set[str] = set()
     for idx, (item, reason) in enumerate(picks):
+        picked_urls.add(item["url"])
         seen_urls[item["url"]] = now
+        attempts.pop(item["url"], None)
         if item["url"] not in existing_urls:
             kept_entries.append(
                 {
@@ -561,8 +609,21 @@ def main() -> int:
                 }
             )
             existing_urls.add(item["url"])
+    # Every presented candidate that Gemini did not pick earns one strike; after
+    # DISCOVERY_MAX_ATTEMPTS strikes it stops being offered (and re-ranked) entirely.
+    for item in candidates:
+        url = item["url"]
+        if url in picked_urls:
+            continue
+        record = attempts.get(url)
+        prior_n = record["n"] if isinstance(record, dict) and isinstance(record.get("n"), int) else 0
+        attempts[url] = {"n": prior_n + 1, "ts": now}
+    stale_attempts = [url for url, rec in attempts.items() if rec.get("ts", 0) <= seen_cutoff]
+    for url in stale_attempts:
+        del attempts[url]
 
     atomic_write(seen_path, json.dumps(seen_urls, indent=2, sort_keys=True) + "\n")
+    atomic_write(attempts_path, json.dumps(attempts, indent=2, sort_keys=True) + "\n")
     atomic_write(entries_path, json.dumps(kept_entries, indent=2) + "\n")
     atomic_write(output_path, render_atom(kept_entries, now), mode=0o644)
     refresh_miniflux_feed(cfg["MINIFLUX_URL"], miniflux_key, miniflux_feeds, f"/{output_path.name}")

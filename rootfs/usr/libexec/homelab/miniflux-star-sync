@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
-"""Sync starred Miniflux articles into Karakeep favourites with a 30-day Miniflux TTL.
+"""Sync Miniflux reading state into Karakeep.
 
-Polls Miniflux's GET /v1/entries?starred=true endpoint, creates/fetches new starred
-entries in Karakeep with favourited=True and archived=False, records their sync
-timestamp in synced-stars.json, unstars entries in Miniflux once older than
-MINIFLUX_STAR_TTL_DAYS (default 30), and prunes manually unstarred entries from state.
+Phase 1 — stars: polls Miniflux's GET /v1/entries?starred=true endpoint, creates
+new starred entries in Karakeep with favourited=True and archived=False (Karakeep's
+POST is idempotent by URL, so pre-existing bookmarks come back and get PATCHed
+instead of duplicated), records their sync timestamp in synced-stars.json, unstars
+entries in Miniflux once older than MINIFLUX_STAR_TTL_DAYS (default 30), and prunes
+manually unstarred entries from state.
+
+Phase 2 — read state: finds the Karakeep RSS feeds subscribed in Miniflux (feeds
+whose host is in KARAKEEP_FEED_HOSTS, default keep.shiva.co), collects their read
+entries, and archives the matching unarchived Karakeep bookmarks, looked up scoped
+to the feed's Karakeep list (parsed from the feed URL) with a whole-library fallback.
+Idempotent with no persistent state: archived bookmarks drop out of the lookup. A
+failure in this phase is logged and skipped without failing the star phase.
 
 Usage: miniflux-star-sync [--dry-run]
 """
@@ -23,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "homelab"))
 from ai_common import api_request, parse_env_file  # noqa: E402
 
 VALID_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+KARAKEEP_LIST_RE = re.compile(r"/rss/lists/([A-Za-z0-9_-]+)")
 
 
 def parse_positive_int(name: str, raw: str) -> int:
@@ -139,6 +149,216 @@ def save_synced_stars(path: Path, synced: dict[int, int]) -> None:
 def is_valid_http_url(url: str) -> bool:
     parsed = urllib.parse.urlsplit(url)
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def normalize_url(url: str) -> str:
+    """Lower-case the scheme/host, drop default ports and trailing slashes."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+        path = parsed.path.rstrip("/")
+    except ValueError:
+        return url
+    if not host:
+        return url
+    netloc = f"{host}:{port}" if port else host
+    return f"{parsed.scheme.lower()}://{netloc}{path}"
+
+
+def bookmark_url(bm: dict) -> str:
+    """Karakeep carries the URL in content.url for link bookmarks (top-level url is null)."""
+    content = bm.get("content") if isinstance(bm.get("content"), dict) else {}
+    url = bm.get("url") or content.get("url")
+    return url.strip() if isinstance(url, str) else ""
+
+
+def fetch_karakeep_feeds(
+    miniflux_url: str, mf_headers: dict[str, str], feed_hosts: list[str]
+) -> list[dict]:
+    """Miniflux feeds whose feed_url host is one of the Karakeep RSS feeds, each with
+    the Karakeep list id parsed from the feed URL when present."""
+    if not feed_hosts:
+        return []
+    try:
+        _, raw = api_request(
+            "GET", f"{miniflux_url}/v1/feeds", headers=mf_headers, timeout=30, ok_statuses=(200,)
+        )
+        feeds = json.loads(raw)
+    except (RuntimeError, ValueError) as exc:
+        print(f"miniflux-star-sync: read-state skipped: feed lookup failed: {exc}", file=sys.stderr)
+        return []
+    if not isinstance(feeds, list):
+        print("miniflux-star-sync: read-state skipped: unexpected /v1/feeds response", file=sys.stderr)
+        return []
+    result: list[dict] = []
+    for feed in feeds:
+        if not isinstance(feed, dict):
+            continue
+        feed_id = feed.get("id")
+        feed_url = str(feed.get("feed_url") or "")
+        host = urllib.parse.urlsplit(feed_url).hostname
+        valid_id = isinstance(feed_id, int) and not isinstance(feed_id, bool)
+        if not (valid_id and (host or "").lower() in feed_hosts):
+            continue
+        list_match = KARAKEEP_LIST_RE.search(feed_url)
+        result.append({"id": feed_id, "list_id": list_match.group(1) if list_match else None})
+    return result
+
+
+def fetch_read_urls(
+    miniflux_url: str, mf_headers: dict[str, str], feed_ids: list[int], max_entries: int
+) -> list[str]:
+    """Recent read entry URLs from the given Miniflux feeds, newest first."""
+    urls: list[str] = []
+    for feed_id in feed_ids:
+        offset = 0
+        while len(urls) < max_entries:
+            entries_url = (
+                f"{miniflux_url}/v1/entries?feed_id={feed_id}&status=read"
+                f"&order=published_at&direction=desc&limit=50&offset={offset}"
+            )
+            try:
+                _, raw = api_request(
+                    "GET", entries_url, headers=mf_headers, timeout=30, ok_statuses=(200,)
+                )
+                data = json.loads(raw)
+            except (RuntimeError, ValueError) as exc:
+                print(
+                    f"miniflux-star-sync: read-state skipped: entries for feed {feed_id}: {exc}",
+                    file=sys.stderr,
+                )
+                return urls
+            entries = data.get("entries") if isinstance(data, dict) else None
+            if not isinstance(entries, list):
+                print(
+                    f"miniflux-star-sync: read-state skipped: unexpected entries response for feed {feed_id}",
+                    file=sys.stderr,
+                )
+                return urls
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                url = str(entry.get("url") or "").strip()
+                if is_valid_http_url(url) and url not in urls:
+                    urls.append(url)
+            if len(entries) < 50:
+                break
+            offset += len(entries)
+    return urls[:max_entries]
+
+
+def fetch_unarchived_bookmarks(
+    api_url: str, token: str, max_bookmarks: int, list_ids: list[str]
+) -> dict[str, dict]:
+    """Map raw and normalised bookmark URLs to unarchived Karakeep bookmarks.
+
+    With list_ids (parsed from the Karakeep RSS feed URLs), each list is fetched
+    scoped via ?listId= so a large library cannot push feed members past the cap;
+    otherwise the whole unarchived library is paged. Each bookmark occupies two
+    map slots (raw and normalised URL), so the cap bounds API paging, not dict size.
+    """
+    mapping: dict[str, dict] = {}
+    base_urls = [
+        f"{api_url}/bookmarks?archived=false&listId={urllib.parse.quote(list_id, safe='')}"
+        for list_id in list_ids
+    ] or [f"{api_url}/bookmarks?archived=false"]
+    for base_url in base_urls:
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        while len(mapping) < max_bookmarks:
+            url = f"{base_url}&limit=100"
+            if cursor:
+                url += f"&cursor={urllib.parse.quote(cursor, safe='')}"
+            try:
+                _, raw = api_request("GET", url, token=token, timeout=15, ok_statuses=(200,))
+                data = json.loads(raw)
+            except (RuntimeError, ValueError) as exc:
+                print(
+                    f"miniflux-star-sync: read-state skipped: bookmark lookup failed: {exc}",
+                    file=sys.stderr,
+                )
+                return mapping
+            bookmarks = data.get("bookmarks") if isinstance(data, dict) else None
+            if not isinstance(bookmarks, list) or not bookmarks:
+                break
+            for bm in bookmarks:
+                if not isinstance(bm, dict):
+                    continue
+                bm_url = bookmark_url(bm)
+                if not bm_url:
+                    continue
+                mapping.setdefault(bm_url, bm)
+                mapping.setdefault(normalize_url(bm_url), bm)
+                if len(mapping) >= max_bookmarks:
+                    break
+            next_cursor = data.get("nextCursor") if isinstance(data, dict) else None
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+    return mapping
+
+
+def archive_bookmark(api_url: str, token: str, bookmark_id: str) -> None:
+    api_request(
+        "PATCH",
+        f"{api_url}/bookmarks/{bookmark_id}",
+        token=token,
+        payload={"archived": True},
+        timeout=30,
+        ok_statuses=(200, 204),
+    )
+
+
+def sync_read_state(
+    miniflux_url: str,
+    mf_headers: dict[str, str],
+    karakeep_api_url: str,
+    karakeep_token: str,
+    feed_hosts: list[str],
+    max_entries: int,
+    max_bookmarks: int,
+    dry_run: bool,
+) -> tuple[int, int] | None:
+    """Archive unarchived Karakeep bookmarks whose feed entries were read in Miniflux.
+
+    Returns (archived, read entries considered), or None when there are no Karakeep
+    feeds to process (a reason is logged by the lookup helpers in that case).
+    """
+    feeds = fetch_karakeep_feeds(miniflux_url, mf_headers, feed_hosts)
+    if not feeds:
+        return None
+    feed_ids = [feed["id"] for feed in feeds]
+    read_urls = fetch_read_urls(miniflux_url, mf_headers, feed_ids, max_entries)
+    if not read_urls:
+        return 0, 0
+    list_ids: list[str] = []
+    for feed in feeds:
+        if feed["list_id"] and feed["list_id"] not in list_ids:
+            list_ids.append(feed["list_id"])
+    bookmarks = fetch_unarchived_bookmarks(karakeep_api_url, karakeep_token, max_bookmarks, list_ids)
+    archived = 0
+    for url in read_urls:
+        bm = bookmarks.get(url) or bookmarks.get(normalize_url(url))
+        if bm is None:
+            continue
+        bookmark_id = bm.get("id")
+        if not isinstance(bookmark_id, str) or not VALID_ID_RE.match(bookmark_id):
+            continue
+        if dry_run:
+            print(f"dry-run: archive {bookmark_id} <- {url}")
+        else:
+            try:
+                archive_bookmark(karakeep_api_url, karakeep_token, bookmark_id)
+            except RuntimeError as exc:
+                print(f"miniflux-star-sync: archive {bookmark_id} failed: {exc}", file=sys.stderr)
+                continue
+        # Two feed entries can share one bookmark URL; archive it once.
+        bookmarks.pop(url, None)
+        bookmarks.pop(normalize_url(url), None)
+        archived += 1
+    return archived, len(read_urls)
 
 
 def fetch_starred_entries(miniflux_url: str, mf_headers: dict[str, str]) -> list[dict]:
@@ -287,8 +507,43 @@ def main() -> int:
         if dirty and not args.dry_run:
             save_synced_stars(state_path, synced_stars)
 
+    # Phase 2 — read state: archive Karakeep bookmarks whose feed entries were read.
+    # Failures here are logged and skipped so they never fail the star phase above.
+    feed_hosts = [
+        h.strip().lower()
+        for h in os.environ.get("KARAKEEP_FEED_HOSTS", "keep.shiva.co").split(",")
+        if h.strip()
+    ]
+    read_line = ""
+    if feed_hosts:
+        read_max_entries = parse_positive_int(
+            "MINIFLUX_READ_MAX_ENTRIES", os.environ.get("MINIFLUX_READ_MAX_ENTRIES", "100")
+        )
+        read_max_bookmarks = parse_positive_int(
+            "KARAKEEP_READ_MAX_BOOKMARKS", os.environ.get("KARAKEEP_READ_MAX_BOOKMARKS", "300")
+        )
+        try:
+            read_result = sync_read_state(
+                miniflux_url,
+                mf_headers,
+                karakeep_api_url,
+                karakeep_token,
+                feed_hosts,
+                read_max_entries,
+                read_max_bookmarks,
+                args.dry_run,
+            )
+        except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+            print(f"miniflux-star-sync: read-state skipped: {exc}", file=sys.stderr)
+        else:
+            if read_result is not None:
+                archived, considered = read_result
+                read_line = f"read-state archived={archived} of {considered} read entries"
+
     prefix = "miniflux-star-sync (dry-run)" if args.dry_run else "miniflux-star-sync"
     print(f"{prefix}: synced={synced} unstarred={unstarred} skipped={skipped} failed={failed}")
+    if read_line:
+        print(f"{prefix}: {read_line}")
     return 1 if failed > 0 else 0
 
 

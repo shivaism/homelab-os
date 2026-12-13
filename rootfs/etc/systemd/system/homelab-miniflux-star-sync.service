@@ -1,5 +1,5 @@
 [Unit]
-Description=Sync starred Miniflux articles into Karakeep favourites
+Description=Sync Miniflux stars into Karakeep favourites and archive read Karakeep-feed items
 Requires=var-srv-data.mount
 After=var-srv-data.mount homelab-data-dirs.service user@905.service user@907.service
 Before=homelab-karakeep-organise.service

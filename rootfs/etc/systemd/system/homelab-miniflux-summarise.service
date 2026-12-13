@@ -11,6 +11,7 @@ ConditionPathExists=/var/srv/data/Apps/miniflux/postgres/pgdata/PG_VERSION
 Type=oneshot
 User=miniflux
 Group=miniflux
+StateDirectory=homelab-miniflux-summarise
 LoadCredentialEncrypted=miniflux_ai.env:/var/lib/homelab/secrets/miniflux_ai.env.cred
 ExecStart=/usr/libexec/homelab/miniflux-summarise
 TimeoutStartSec=5min

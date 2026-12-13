@@ -116,7 +116,6 @@ Marked as candidates: none of these is built, and the placement below is the pol
 | Candidate | Placement | Reasoning |
 |---|---|---|
 | Home Assistant | Server | A patient with LAN latency to devices and (likely) USB radios. See the tension note below. |
-| FreshRSS | Server | Patient with a small database; declare a dump route per invariant 1; adopt the Vaultwarden shape only if off-VPN reading is genuinely wanted. (Karakeep filled the bookmark/read-it-later slot.) |
 | \*arr stack (Sonarr, Radarr, Prowlarr, and friends) | Server | Data gravity dominates: downloads land on the server's disks and are organised there. Indexer and metadata traffic is chatter, not transit. Schedule bulk pulls so new arrivals get same-night restic protection (before `02:00`). |
 | Usenet downloader | Server | Same gravity; bulk inbound on the household link, so shape it into quiet hours. |
 | AIOStreams | Server | Control-plane passenger: it resolves streams and hands the client a URL — media bytes flow client-to-CDN directly and never pass through it. Tiny traffic; publish at the edge only if off-VPN playback is wanted. |

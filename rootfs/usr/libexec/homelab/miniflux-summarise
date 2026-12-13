@@ -7,6 +7,13 @@ than MINIFLUX_SUMMARY_MIN_CHARS, generates a brief overview + bullet points via
 Gemini's OpenAI-compatible API, and writes the sanitized blockquote back via
 PUT /v1/entries/{id} so mobile and desktop clients cache summaries offline.
 
+Permanent per-entry failures (bad Gemini JSON, unexpected responses) count against
+a retry budget: each entry is attempted at most MINIFLUX_SUMMARY_MAX_ATTEMPTS
+(default 2, i.e. the initial attempt plus one retry) before it is skipped as
+exhausted until it ages out. Transient HTTP errors are deferred and never consume
+budget. The budget lives in retries.json under the unit's StateDirectory; without
+a state directory the budget is disabled and behaviour matches unlimited retries.
+
 Usage: miniflux-summarise [--dry-run]
 """
 
@@ -16,6 +23,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -36,6 +44,16 @@ def parse_positive_int(name: str, raw: str) -> int:
     except ValueError as exc:
         raise SystemExit(f"miniflux-summarise: invalid {name}: {raw}") from exc
     if val <= 0:
+        raise SystemExit(f"miniflux-summarise: invalid {name}: {raw}")
+    return val
+
+
+def parse_nonneg_int(name: str, raw: str) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"miniflux-summarise: invalid {name}: {raw}") from exc
+    if val < 0:
         raise SystemExit(f"miniflux-summarise: invalid {name}: {raw}")
     return val
 
@@ -156,6 +174,8 @@ def load_config() -> dict[str, str]:
         "MINIFLUX_SUMMARY_MAX_ENTRIES",
         "MINIFLUX_SUMMARY_MIN_CHARS",
         "MINIFLUX_SUMMARY_MAX_AGE_HOURS",
+        "MINIFLUX_SUMMARY_MAX_ATTEMPTS",
+        "MINIFLUX_SUMMARY_STATE",
     ):
         if key in os.environ and os.environ[key].strip():
             cfg[key] = os.environ[key].strip()
@@ -179,6 +199,47 @@ def load_config() -> dict[str, str]:
     return cfg
 
 
+def load_retry_state(path: Path | None) -> dict[str, dict]:
+    if path is None or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    state: dict[str, dict] = {}
+    for key, rec in data.items():
+        if not isinstance(key, str) or not key.isdigit():
+            continue
+        if not isinstance(rec, dict):
+            continue
+        attempts, ts = rec.get("n"), rec.get("ts")
+        if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1:
+            continue
+        if not isinstance(ts, int) or isinstance(ts, bool):
+            continue
+        state[key] = {"n": attempts, "ts": ts}
+    return state
+
+
+def save_retry_state(path: Path, state: dict[str, dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = {key: state[key] for key in sorted(state, key=int)}
+    body = json.dumps(ordered, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".retries.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Summarise unread Miniflux articles via Gemini.")
     parser.add_argument("--dry-run", action="store_true", help="Do not write summaries back to Miniflux.")
@@ -199,9 +260,31 @@ def main() -> int:
     max_age_hours = parse_positive_int(
         "MINIFLUX_SUMMARY_MAX_AGE_HOURS", cfg.get("MINIFLUX_SUMMARY_MAX_AGE_HOURS", "48")
     )
+    max_attempts = parse_nonneg_int(
+        "MINIFLUX_SUMMARY_MAX_ATTEMPTS", cfg.get("MINIFLUX_SUMMARY_MAX_ATTEMPTS", "2")
+    )
+    state_raw = cfg.get("MINIFLUX_SUMMARY_STATE", "")
+    state_path: Path | None = Path(state_raw) if state_raw else None
+    if state_path is None and os.environ.get("STATE_DIRECTORY", "").strip():
+        state_path = Path(os.environ["STATE_DIRECTORY"]) / "retries.json"
+    if max_attempts == 0:
+        print(
+            "miniflux-summarise: retry budget disabled (MINIFLUX_SUMMARY_MAX_ATTEMPTS=0)",
+            file=sys.stderr,
+        )
+    elif state_path is None:
+        print(
+            "miniflux-summarise: no state directory; retry budget disabled"
+            " (unit StateDirectory or MINIFLUX_SUMMARY_STATE required)",
+            file=sys.stderr,
+        )
+    retry_state = load_retry_state(state_path)
+    state_writable = state_path is not None and max_attempts > 0 and not args.dry_run
+    state_dirty = False
 
     mf_headers = {"X-Auth-Token": miniflux_key}
     now = datetime.now(timezone.utc)
+    now_ts = int(now.timestamp())
     cutoff_ts = int((now - timedelta(hours=max_age_hours)).timestamp())
     page_size = 50
     offset = 0
@@ -209,6 +292,7 @@ def main() -> int:
     skipped = 0
     failed = 0
     transient_failed = 0
+    exhausted = 0
 
     while summarised < max_entries:
         entries_url = (
@@ -249,6 +333,11 @@ def main() -> int:
             if len(plain_text) < min_chars:
                 skipped += 1
                 continue
+            prior = retry_state.get(str(entry_id))
+            if prior is not None and prior["n"] >= max_attempts:
+                exhausted += 1
+                skipped += 1
+                continue
             if summarised >= max_entries:
                 skipped += 1
                 continue
@@ -268,6 +357,9 @@ def main() -> int:
                         ok_statuses=(200, 201, 204),
                     )
                 summarised += 1
+                if state_writable and prior is not None:
+                    retry_state.pop(str(entry_id), None)
+                    state_dirty = True
             except TransientHttpError as exc:
                 transient_failed += 1
                 print(
@@ -276,14 +368,35 @@ def main() -> int:
                 )
             except (RuntimeError, ValueError, KeyError, TypeError) as exc:
                 failed += 1
+                if state_writable:
+                    prior_n = prior["n"] if prior is not None else 0
+                    retry_state[str(entry_id)] = {"n": prior_n + 1, "ts": now_ts}
+                    state_dirty = True
+                    if prior_n + 1 >= max_attempts:
+                        print(
+                            f"miniflux-summarise: entry {entry_id} exhausted retry budget"
+                            f" ({max_attempts} attempts)",
+                            file=sys.stderr,
+                        )
                 print(f"miniflux-summarise: entry {entry_id} failed: {exc}", file=sys.stderr)
 
         if len(entries) < page_size:
             break
         offset += len(entries)
 
+    if state_writable and retry_state:
+        stale = [key for key, rec in retry_state.items() if rec["ts"] < now_ts - 7 * 86400]
+        for key in stale:
+            del retry_state[key]
+        if stale:
+            state_dirty = True
+    if state_writable and state_dirty and state_path is not None:
+        save_retry_state(state_path, retry_state)
+
     suffix = f" deferred={transient_failed}" if transient_failed else ""
     print(f"miniflux-summarise: summarised={summarised} skipped={skipped} failed={failed}{suffix}")
+    if exhausted:
+        print(f"miniflux-summarise: exhausted={exhausted}")
     if failed > 0 and summarised == 0:
         return 1
     return 0

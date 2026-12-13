@@ -42,6 +42,29 @@ BASE_ENTRIES = [
     {"id": 3, "title": "Non HTTP", "url": "ftp://example.com/file"},
 ]
 
+# Read-state fixtures (enabled by readstate.flag): entry 501 matches bm_read only
+# after trailing-slash normalisation; 502 has no bookmark; 503 is not HTTP.
+READ_ENTRIES = [
+    {"id": 501, "url": "https://article.example/read-one/"},
+    {"id": 502, "url": "https://unknown.example/not-saved"},
+    {"id": 503, "url": "ftp://example.invalid/file"},
+]
+BOOKMARKS = [
+    {
+        "id": "bm_read",
+        "content": {"url": "https://article.example/read-one"},
+        "archived": False,
+        "favourited": False,
+    },
+    {
+        "id": "bm_done",
+        "content": {"url": "https://done.example/already"},
+        "archived": False,
+        "favourited": True,
+    },
+]
+archived_ids = set()
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):  # noqa: A002
@@ -65,6 +88,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             qs = parse_qs(parsed.query)
             if qs.get("starred") != ["true"]:
+                if (
+                    (work / "readstate.flag").exists()
+                    and qs.get("status") == ["read"]
+                    and qs.get("feed_id") == ["42"]
+                ):
+                    body = json.dumps({"total": len(READ_ENTRIES), "entries": READ_ENTRIES}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 self.send_response(400)
                 self.end_headers()
                 return
@@ -84,6 +119,48 @@ class Handler(BaseHTTPRequestHandler):
                 ]
             page = source[offset : offset + limit]
             body = json.dumps({"total": len(source), "entries": page}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path == "/v1/feeds":
+            if self.headers.get("X-Auth-Token") != "test-mf-key":
+                self.send_response(401)
+                self.end_headers()
+                return
+            feeds = []
+            if (work / "readstate.flag").exists():
+                feeds = [
+                    {
+                        "id": 42,
+                        "title": "Read Later",
+                        "feed_url": "https://keep.shiva.co/api/v1/rss/lists/abc?token=x",
+                    },
+                    {
+                        "id": 43,
+                        "title": "Blog",
+                        "feed_url": "https://www.strongerbyscience.com/feed/",
+                    },
+                ]
+            body = json.dumps(feeds).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path == "/api/v1/bookmarks":
+            if self.headers.get("Authorization") != "Bearer test-kk-token":
+                self.send_response(401)
+                self.end_headers()
+                return
+            qs = parse_qs(parsed.query)
+            assert qs.get("archived") == ["false"], qs
+            assert qs.get("listId") == ["abc"], qs
+            visible = [bm for bm in BOOKMARKS if bm["id"] not in archived_ids]
+            body = json.dumps({"bookmarks": visible, "nextCursor": None}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -132,6 +209,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             payload = self._read_json()
             self._record("PATCH", self.path, payload)
+            if payload.get("archived") is True:
+                archived_ids.add(self.path.rsplit("/", 1)[-1])
             body = json.dumps({"id": self.path.rsplit("/", 1)[-1], **payload}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -279,5 +358,47 @@ from pathlib import Path
 state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 assert state == {"1": 12600000, "2": 12600000, "999": 12600000}, state
 PY
+
+# --- 6. Read-state phase archives unarchived Karakeep bookmarks for read feed entries ---
+rm -f "$work/paged.flag"
+touch "$work/readstate.flag"
+
+# Dry-run plans the archive without PATCHing.
+: > "$work/reqs.jsonl"
+out="$(MINIFLUX_NOW=13000000 "$script" --dry-run)"
+grep -qF 'dry-run: archive bm_read <- https://article.example/read-one/' <<<"$out" \
+    || fail "read-state dry-run did not plan the archive: $out"
+grep -qxF 'miniflux-star-sync (dry-run): read-state archived=1 of 2 read entries' <<<"$out" \
+    || fail "unexpected read-state dry-run summary: $out"
+[ ! -s "$work/reqs.jsonl" ] || fail "read-state --dry-run sent writes: $(cat "$work/reqs.jsonl")"
+
+# Live run archives bm_read (matched via trailing-slash normalisation) and nothing else.
+: > "$work/reqs.jsonl"
+out="$(MINIFLUX_NOW=13000000 "$script")"
+grep -qxF 'miniflux-star-sync: synced=0 unstarred=0 skipped=3 failed=0' <<<"$out" \
+    || fail "unexpected star summary in read-state run: $out"
+grep -qxF 'miniflux-star-sync: read-state archived=1 of 2 read entries' <<<"$out" \
+    || fail "unexpected read-state summary: $out"
+
+python3 - "$work/reqs.jsonl" "$MINIFLUX_STAR_STATE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+reqs = [json.loads(line) for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()]
+patches = [(r["path"], r["body"]) for r in reqs if r["method"] == "PATCH"]
+assert ("/api/v1/bookmarks/bm_read", {"archived": True}) in patches, patches
+assert all(path != "/api/v1/bookmarks/bm_done" for path, _ in patches), patches
+
+state = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+assert state == {"1": 12600000, "2": 12600000}, state
+PY
+
+# Re-run is idempotent: the archived bookmark drops out of the unarchived lookup.
+: > "$work/reqs.jsonl"
+out="$(MINIFLUX_NOW=13000000 "$script")"
+grep -qxF 'miniflux-star-sync: read-state archived=0 of 2 read entries' <<<"$out" \
+    || fail "read-state re-run was not idempotent: $out"
+! grep -q 'bm_read' "$work/reqs.jsonl" || fail "re-run re-archived bm_read"
 
 echo "PASS: all miniflux-star-sync checks passed"

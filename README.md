@@ -585,7 +585,7 @@ Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generati
 
 ### Miniflux
 
-Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3010:8080`) bundling `miniflux` (hardened read-only Go binary) and `postgres:16-alpine` (pinned to PostgreSQL 16). State lives in `/var/srv/data/Apps/miniflux` (`postgres/` and nightly `dumps/miniflux.dump`). Web and Android clients sync off-VPN using **`X-Auth-Token` API keys only** (`/v1/*`, `/proxy/*`, `/healthcheck`, with `Cookie` and HTTP Basic `Authorization` stripped) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the Miniflux web UI, password login, and user/API-key management stay restricted to LAN or WireGuard at `https://read.shiva.co`. Includes built-in full-text scraping (`Fetch original content`), native Karakeep integration and local Karakeep RSS feed (`INTEGRATION_ALLOW_PRIVATE_NETWORKS=1`, `FETCHER_ALLOW_PRIVATE_NETWORKS=1`), and optional Gemini AI summaries (`homelab-miniflux-summarise.timer`, hourly at `:05`) prepended directly into unread entries so mobile and web clients cache them offline, plus twice-daily syncing of starred Miniflux articles into Karakeep as unarchived favourites and unstarring them in Miniflux after 30 days (`homelab-miniflux-star-sync.timer`, `06:00`/`18:00`, reuses `miniflux_ai.env.cred` and `karakeep_prune_token.cred`), and a daily Gemini-curated Small Web discovery feed (`homelab-miniflux-discovery.timer`, `05:50`, serving `https://read.shiva.co/discovery/smallweb.xml` via Caddy `:443` (LAN/VPN-only), configurable via `/var/lib/homelab/config/discovery.env`).
+Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3010:8080`) bundling `miniflux` (hardened read-only Go binary) and `postgres:16-alpine` (pinned to PostgreSQL 16). State lives in `/var/srv/data/Apps/miniflux` (`postgres/` and nightly `dumps/miniflux.dump`). Web and Android clients sync off-VPN using **`X-Auth-Token` API keys only** (`/v1/*`, `/proxy/*`, `/healthcheck`, with `Cookie` and HTTP Basic `Authorization` stripped) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the Miniflux web UI, password login, and user/API-key management stay restricted to LAN or WireGuard at `https://read.shiva.co`. Includes built-in full-text scraping (`Fetch original content`), native Karakeep integration and local Karakeep RSS feed (`INTEGRATION_ALLOW_PRIVATE_NETWORKS=1`, `FETCHER_ALLOW_PRIVATE_NETWORKS=1`), and optional Gemini AI summaries (`homelab-miniflux-summarise.timer`, hourly at `:05`) prepended directly into unread entries so mobile and web clients cache them offline (permanent per-entry failures consume a retry budget — 2 attempts by default — before the entry is skipped until it ages out), plus twice-daily Karakeep sync (`homelab-miniflux-star-sync.timer`, `06:00`/`18:00`, reuses `miniflux_ai.env.cred` and `karakeep_prune_token.cred`): starred Miniflux articles become unarchived Karakeep favourites (unstarred in Miniflux after 30 days), and entries read in Miniflux from the Karakeep RSS feed archive their matching unarchived bookmarks, closing the read-later loop, and a daily Gemini-curated Small Web discovery feed (`homelab-miniflux-discovery.timer`, `05:50`, runs as the `miniflux` user; candidates are drawn round-robin across `DISCOVERY_FEEDS`, and URLs Gemini repeatedly rejects are skipped after `DISCOVERY_MAX_ATTEMPTS` presentations, default 3), serving `https://read.shiva.co/discovery/smallweb.xml` via Caddy `:443` (LAN/VPN-only), configurable via `/var/lib/homelab/config/discovery.env`.
 
 <details>
 <summary>One-time setup</summary>
@@ -623,10 +623,11 @@ Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3
      } | sudo systemd-creds encrypt --with-key=host --name=miniflux_ai.env - /var/lib/homelab/secrets/miniflux_ai.env.cred
    '
    sudo systemd-run --wait --pipe -p User=miniflux \
+     -p StateDirectory=homelab-miniflux-summarise \
      -p LoadCredentialEncrypted=miniflux_ai.env:/var/lib/homelab/secrets/miniflux_ai.env.cred \
      /usr/libexec/homelab/miniflux-summarise --dry-run
    ```
-6. Connect web/Android clients (**ReactFlux**, **Capy Reader**, **ReadYou**, or **FeedMe**) to `https://read.shiva.co` using an `X-Auth-Token` API key from **Settings → API Keys** (works both on LAN/VPN and off-VPN via the tunnel).
+6. Connect web/Android clients (**ReactFlux**, **Capy Reader**, or **ReadYou**) to `https://read.shiva.co` using an `X-Auth-Token` API key from **Settings → API Keys** (works both on LAN/VPN and off-VPN via the tunnel).
 
 </details>
 
@@ -823,7 +824,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 |---|---|---|
 | Hourly (+5m post-boot) | `homelab-health.timer` | Health checks, alerts, status snapshot, heartbeat |
 | Daily 05:50 | `homelab-miniflux-discovery.timer` | Curates daily Small Web discovery Atom feed via Gemini (20/day default) |
-| Twice daily (06:00, 18:00) | `homelab-miniflux-star-sync.timer` | Syncs starred Miniflux articles into Karakeep favourites; unstars in Miniflux after 30d |
+| Twice daily (06:00, 18:00) | `homelab-miniflux-star-sync.timer` | Syncs starred Miniflux articles into Karakeep favourites; archives Read Later items read in Miniflux; unstars in Miniflux after 30d |
 | Twice daily (06:00, 18:00) | `homelab-karakeep-organise.timer` | Seeds list→tag rules, archives unlisted items, and files `Bookmarks` items via Gemini |
 | Hourly (:05) | `homelab-miniflux-summarise.timer` | Prepends Gemini AI summaries to recent unread Miniflux articles |
 | Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
