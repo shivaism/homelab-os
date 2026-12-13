@@ -35,7 +35,7 @@ detail=""
 if command -v journalctl >/dev/null 2>&1; then
     for u in ${units[@]+"${units[@]}"}; do
         detail="$detail$(printf 'HOMELAB-OS-FAILED-UNIT %s\n' "$u")
-$(journalctl -b -u "$u" -n 15 --no-pager -o cat 2>/dev/null | sed 's/^/HOMELAB-OS-UNIT-LOG /')
+$(journalctl -b -u "$u" -n 30 --no-pager -o cat 2>/dev/null | sed 's/^/HOMELAB-OS-UNIT-LOG /')
 "
     done
 fi
