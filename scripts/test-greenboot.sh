@@ -114,7 +114,10 @@ grep -qx 'HOMELAB-OS-BOOT-OK failed_units=2 (smartd.service,foo.service)' "$work
     || fail "wrong console marker with failures: $(cat "$work/console")"
 
 # 8b. With journalctl available, each failed unit's log follows the marker on its own lines.
-printf '#!/bin/bash\necho "boom from $3"\n' > "$work/bin/journalctl"
+cat > "$work/bin/journalctl" <<'STUB'
+#!/bin/bash
+echo "boom from $3"
+STUB
 chmod +x "$work/bin/journalctl"
 : > "$work/console"
 FAILED_UNITS="foo.service" PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
