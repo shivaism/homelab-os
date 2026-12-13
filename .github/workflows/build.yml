@@ -10,6 +10,7 @@ on:
       - "containers/caddy/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/build-caddy.yml"
+      - ".github/workflows/boot-test.yml"
       - ".github/dependabot.yml"
       - ".github/lint/**"
   push:
@@ -22,6 +23,7 @@ on:
       - "containers/caddy/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/build-caddy.yml"
+      - ".github/workflows/boot-test.yml"
       - ".github/dependabot.yml"
       - ".github/lint/**"
   # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC). It publishes only
@@ -36,6 +38,10 @@ on:
         description: "Publish even if the image contents are unchanged"
         type: boolean
         default: false
+      skip_boot_test:
+        description: "Promote :stable without the QEMU boot test (emergency use only, requires force)"
+        type: boolean
+        default: false
 
 # Read-only by default. The build job opts in to package writes.
 permissions:
@@ -48,7 +54,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -230,7 +236,9 @@ jobs:
         with:
           cosign-release: ${{ steps.cosign-version.outputs.version }}
 
-      - name: Label and publish image
+      # The candidate is pushed and signed under its version tag only. :stable moves after the
+      # boot test below, so an image that builds but does not boot is never what the server follows.
+      - name: Label, push, and sign the candidate
         if: steps.decide.outputs.publish == 'true'
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
@@ -240,7 +248,66 @@ jobs:
           # and contents stay the same as the image that was fingerprinted.
           printf 'FROM homelab-os:candidate\nLABEL org.homelab.image-fingerprint=%s\n' "$FINGERPRINT" \
             | docker build -t homelab-os:labelled -
-          scripts/publish-image.sh homelab-os:labelled "$IMAGE" "$VERSION_TAG" stable
+          scripts/publish-image.sh homelab-os:labelled "$IMAGE" "$VERSION_TAG"
+
+      - name: Install QEMU and podman for the boot test
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        run: |
+          sudo apt-get update -q
+          # skopeo is required by promote-image.sh below; do not rely on the runner image
+          # happening to ship it.
+          sudo apt-get install -y -q podman qemu-system-x86 qemu-utils ovmf e2fsprogs skopeo
+
+      - name: Build the boot-test disk from the pushed candidate
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The candidate is already in the local Docker store: copy it into podman's from
+          # there instead of round-tripping it through GHCR. The builder is then given the
+          # plain registry ref, which it resolves from the shared containers-storage.
+          src="docker-daemon:$IMAGE:$VERSION_TAG"
+          if ! sudo podman pull --arch=amd64 "$src" 2>/dev/null; then
+            echo "docker-daemon pull failed; falling back to GHCR"
+            printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          fi
+          scripts/build-qcow2.sh "$IMAGE:$VERSION_TAG" "$RUNNER_TEMP/boot-test" "homelab.boot_test=1 systemd.mask=systemd-hwdb-update.service"
+
+      - name: Boot the candidate under QEMU
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        env:
+          BOOT_TEST_LOG: ${{ runner.temp }}/boot-console.log
+        # 50-minute budget inside the 90-minute job, which keeps a margin for build, smoke and
+        # promotion; the test shrinks later attempts or refuses rather than being killed mid-boot.
+        run: scripts/boot-test.sh "$RUNNER_TEMP/boot-test/qcow2/disk.qcow2" 900 3000
+
+      - name: Upload the boot-test console log
+        if: always() && steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: boot-console-${{ env.SHORT_SHA }}
+          path: ${{ runner.temp }}/boot-console.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Refuse to skip the boot test without force
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test == true
+        run: |
+          if [ "${{ inputs.force }}" != "true" ]; then
+            echo "::error::skip_boot_test requires force=true; an untested image must be an explicit decision"
+            exit 1
+          fi
+          echo "skip_boot_test is force-backed; promoting without the boot test"
+
+      - name: Install skopeo for promotion
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test == true
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q skopeo
+
+      - name: Promote the candidate to :stable
+        if: steps.decide.outputs.publish == 'true'
+        run: scripts/promote-image.sh "$IMAGE" "$VERSION_TAG" stable rootfs/etc/containers/homelab-image-signing.pub
 
       - name: Notify on publish
         # Optional. Set the NTFY_TOPIC secret to a hard-to-guess ntfy.sh topic

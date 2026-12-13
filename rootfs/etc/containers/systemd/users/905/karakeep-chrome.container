@@ -9,6 +9,12 @@ Image=ghcr.io/karakeep-app/karakeep-chrome:release
 AutoUpdate=registry
 Pod=karakeep.pod
 RunInit=true
+# Renders pages from arbitrary sites, so it gets the least privilege that still works: no
+# capabilities (the entrypoint runs Chromium with --no-sandbox, which needs none) and no way
+# to gain any. Not ReadOnly: Chromium writes its profile and crash dumps under the home
+# directory and /tmp, and the image does not say where.
+NoNewPrivileges=true
+DropCapability=ALL
 # karakeep-chrome's entrypoint manages --no-sandbox and port 9222 forwarding internally.
 Exec=--disable-gpu --disable-dev-shm-usage --hide-scrollbars --disable-blink-features=AutomationControlled --disable-features=OptimizationGuideModelDownloading,OptimizationHintsFetching,Translate,MediaRouter --window-size=1440,900
 PidsLimit=512

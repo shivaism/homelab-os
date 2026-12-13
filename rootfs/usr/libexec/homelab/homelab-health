@@ -191,9 +191,12 @@ check_exports() {
 # Backups listed in expected-backups. Each built-in backup gates on the same condition as
 # its systemd unit so unconfigured targets do not raise urgent alerts during staggered setup.
 check_backups() {
-    local name label stamp mtime age_h
-    while read -r name _; do
+    local name max_h label stamp mtime age_h
+    # A line is "<name> [max-age-hours]": the age after which a missing success alerts,
+    # 26 unless the line says otherwise.
+    while read -r name max_h _; do
         case "$name" in ''|'#'*) continue ;; esac
+        case "$max_h" in ''|*[!0-9]*) max_h=26 ;; esac
         label="$name"
         case "$name" in
             github-export)
@@ -213,6 +216,19 @@ check_backups() {
             restic)
                 if [ ! -e "$SECRETS_DIR/restic_password.cred" ] || [ ! -e "$SECRETS_DIR/rclone.conf.cred" ]; then
                     note "ℹ️ restic: setup not done"
+                    continue
+                fi
+                ;;
+            restore-drill)
+                label="restore drill"
+                if [ ! -e "$SECRETS_DIR/restic_password.cred" ] || [ ! -e "$SECRETS_DIR/rclone.conf.cred" ]; then
+                    note "ℹ️ restore drill: restic setup not done"
+                    continue
+                fi
+                # Monthly, so a host that has not reached its first run yet is not an alert;
+                # a drill that runs and fails is reported by the failed unit instead.
+                if [ ! -f "$STATE/backups/$name" ]; then
+                    note "ℹ️ restore drill: not run yet"
                     continue
                 fi
                 ;;
@@ -265,7 +281,7 @@ check_backups() {
             ;;
         esac
         age_h=$(( (now - mtime) / 3600 ))
-        if [ "$age_h" -gt 26 ]; then
+        if [ "$age_h" -gt "$max_h" ]; then
             raise "backup-$name" urgent "Backup $label last succeeded ${age_h}h ago"
             note "❌ $label: last success ${age_h}h ago"
         else
@@ -549,6 +565,19 @@ write_status() {
     mv "$STATE/status.txt.tmp" "$STATE/status.txt"
 }
 
+# The host firewall table (rootfs/etc/sysconfig/nftables.conf). It is missing when
+# nftables.service failed to load, for instance on a syntax error in the host-only
+# firewall-local.nft, which fails the whole ruleset and leaves the host unfiltered.
+check_firewall() {
+    command -v nft >/dev/null 2>&1 || return 0
+    if nft list table inet homelab >/dev/null 2>&1; then
+        note "host firewall: loaded"
+    else
+        raise firewall-missing high "The host firewall table (inet homelab) is not loaded; check 'systemctl status nftables.service'"
+        note "host firewall: NOT loaded"
+    fi
+}
+
 # The checks are independent; the order only sets the summary's section grouping.
 section Storage
 check_disks
@@ -560,6 +589,7 @@ check_photos
 check_gotohp
 section Services
 check_units
+check_firewall
 check_probes
 check_cert
 check_security

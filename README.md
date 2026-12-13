@@ -13,7 +13,7 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 - [SSH Access](#ssh-access) — [Admin Keys](#admin-keys) · [Router Key](#router-key) · [Automation Account](#automation-account)
 - [Monitoring](#monitoring) — [Alerts](#alerts) · [Drive Health](#drive-health) · [Scheduled Tasks](#scheduled-tasks)
 - [Maintenance](#maintenance) — [Upgrades](#upgrades) · [Image Builds](#image-builds)
-- [Network](#network) — [Topology](#topology) · [DNS](#dns) · [Runbooks](#runbooks)
+- [Network](#network) — [Topology](#topology) · [DNS](#dns) · [Host Firewall](#host-firewall) · [Runbooks](#runbooks)
 
 ---
 
@@ -23,8 +23,8 @@ Immutable operating system for my homelab server, built as a [bootc](https://con
 
 Building the host as an immutable `bootc` container image eliminates configuration drift and makes rebuilds predictable:
 
-- **Declarative, tested changes:** Every OS and service change goes through git, CI linting, container smoke tests, and Cosign signing before reaching the server.
-- **Atomic upgrades and rollback:** Weekly updates stage and apply as whole OSTree deployments, and `greenboot` automatically rolls back to the previous image if a boot check fails.
+- **Declarative, tested changes:** Every OS and service change goes through git, CI linting, container smoke tests, a QEMU boot test, and Cosign signing before reaching the server.
+- **Atomic upgrades and rollback:** Weekly updates stage and apply as whole OSTree deployments, and `greenboot` automatically rolls back to the previous image if a boot check fails (including Vaultwarden and Caddy not answering).
 - **Clean state separation:** Because the OS itself is stateless, recovering from a failed boot drive only requires installing `:stable` and restoring `/var/lib/homelab/` and `/var/srv/data/`.
 
 Because this repository and its published image are **public**, neither contains secrets, passwords, private keys, or real IP addresses. Real LAN and WAN addresses live in the private `network-topology` repository.
@@ -46,14 +46,15 @@ On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin
 | `rootfs/etc/ssh/`, `rootfs/usr/share/homelab/ssh/authorised_keys/` | `sshd` policy and per-user public keys |
 | `rootfs/etc/sudoers.d/` | Passwordless admin sudo (`shiva`) and read-only automation rules (`agent`) |
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and rootless quadlets (`caddy`, `vaultwarden`, `beszel`, `cloudflared`, `karakeep`, `miniflux`) |
-| `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades |
+| `rootfs/etc/greenboot/` | Boot health checks that roll back failed upgrades, and the boot-OK marker hook the CI boot test waits for |
+| `rootfs/etc/sysconfig/nftables.conf` | Host input firewall (`table inet homelab`): second layer behind the router |
 | `rootfs/etc/systemd/system/` | All units, timers, path triggers, `var-srv-data.mount`, and masked `boot.automount` |
 | `rootfs/etc/samba/smb.conf` | SMB3 shares (`Photos`, `Scratch`, `Outbox`) |
 | `rootfs/usr/libexec/homelab/` | Unit helper scripts for backups, sync, photos, monitoring, credentials, and upgrades (`lib.sh`, `agent-*`, `homelab-*`, etc.) |
 | `rootfs/usr/bin/` | Interactive CLIs: `cold-backup`, `photos-ingest`, `photos-index` |
 | `rootfs/usr/lib/homelab/photos_common.py` | Shared photo rules, EXIF batching, and JSONL helpers |
 | `rootfs/usr/share/homelab/` | `caddy/Caddyfile`, `cloudflared/ingress.yml`, `excludes/`, `health/`, `mail/msmtprc.example`, `photos-review/` UI |
-| `.github/workflows/`, `scripts/` | CI build, lint, and Caddy workflows, fingerprinting, package diffs, smoke tests, and unit tests |
+| `.github/workflows/`, `scripts/` | CI build, lint, Caddy, and manual boot-test workflows, fingerprinting, package diffs, smoke and QEMU boot tests, image promotion, and unit tests |
 
 ---
 
@@ -149,7 +150,9 @@ Root-owned host configuration and secrets created by `rootfs/usr/lib/tmpfiles.d/
 ├── alerting/       # 0700: ntfy-topic, healthchecks-url, alert-email, msmtprc
 ├── backups/        # 0755: routers/<alias>/<stamp>
 └── config/         # 0755: caddy-allowed.caddyfile, caddy.env, beszel-agent.env,
-                    #       oracle-backup.env, photos-review.env (opt), discovery.env (opt)
+                    #       oracle-backup.env, firewall-local.nft (empty by default),
+                    #       caddy-lan.caddyfile, caddy-photos-auth.caddyfile (0600),
+                    #       cloudflared-access.env (opt), photos-review.env (opt), discovery.env (opt)
 ```
 
 `homelab-creds-sync.service` runs early in boot (before `sysinit.target`) to keep `/var/lib/systemd/credential.secret` and its backup copy `/var/lib/homelab/secrets/credential.secret` in sync. It uses plain `0400` copies (not links, which `systemd-creds` rejects) and fails loudly if the two ever diverge—resolve by hand using the Vaultwarden attachment copy as tiebreaker.
@@ -247,13 +250,13 @@ Nightly jobs run in sequence so external changes are staged locally before backu
 
 ### Nightly Backups
 
-These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-karakeep-dump.timer`, `homelab-miniflux-dump.timer`, `homelab-router-backup.timer`, `homelab-oracle-backup.timer`, `homelab-restic-backup.timer`, and `homelab-restic-check.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic and the oracle pull gate on their encrypted credentials and, for the oracle pull, `/var/lib/homelab/config/oracle-backup.env`).
+These backup timers (`homelab-vaultwarden-dump.timer`, `homelab-karakeep-dump.timer`, `homelab-miniflux-dump.timer`, `homelab-router-backup.timer`, `homelab-oracle-backup.timer`, `homelab-restic-backup.timer`, `homelab-restic-check.timer`, and `homelab-restic-drill.timer`) ship enabled and skip cleanly until configured (`homelab-router-backup.service` gates on `/root/.ssh/config`; restic and the oracle pull gate on their encrypted credentials and, for the oracle pull, `/var/lib/homelab/config/oracle-backup.env`).
 
 - **Vaultwarden dump (`homelab-vaultwarden-dump.timer`, 01:30):** Runs `sqlite3 .backup` as `vaultwarden` into `Apps/vaultwarden/dumps/db.sqlite3`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
 - **Karakeep dump (`homelab-karakeep-dump.timer`, 01:32):** Runs `sqlite3 .backup` as `karakeep` into `Apps/karakeep/dumps/db.db`, verifies `PRAGMA integrity_check`, and stamps `backup-succeeded`.
 - **Miniflux dump (`homelab-miniflux-dump.timer`, 01:33):** Runs `pg_dump -Fc` inside `miniflux-postgres` into `Apps/miniflux/dumps/miniflux.dump`, verifies the archive TOC with `pg_restore --list`, and stamps `backup-succeeded`.
 - **Router backups (`homelab-router-backup.timer`, 01:45):** SSHes to the router and AP (root's SSH aliases `router` and `wifi`), collects `sysupgrade -b` archives plus release, board, and package metadata into `/var/lib/homelab/backups/routers/<alias>/<stamp>` (keeping 3 locally), and alerts **urgent** if `nft list tables` lacks `inet fw4`. Unreachable devices are skipped; devices without a firewall package (the AP, which bridges into the router) are skipped by design ("does not apply" in the journal). Custom files must be listed in `/etc/sysupgrade.conf`; restore on a reflashed device with `sysupgrade -r`.
-- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*`, `karakeep/data/db.db*`, and `miniflux/postgres` in favour of their dumps, plus the rebuildable `karakeep/meili/` index while keeping `karakeep/data/assets/`; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes.
+- **Restic (`homelab-restic-backup.timer`, 02:00; `homelab-restic-check.timer`, Sunday 05:00; `homelab-restic-drill.timer`, 2nd of the month 06:30):** Backs up `/var/srv/data/Apps`, `/var/srv/data/Documents`, and `/var/lib/homelab` to the Backup Account's Drive (`Backups/`). Excludes caches and `/usr/share/homelab/excludes/restic` (skipping live `vaultwarden/db.sqlite3*`, `karakeep/data/db.db*`, and `miniflux/postgres` in favour of their dumps, plus the rebuildable `karakeep/meili/` index while keeping `karakeep/data/assets/`; Beszel's DB is snapshotted live). Keeps 7 daily, 4 weekly, and 6 monthly snapshots; runs are capped at 90 minutes. The weekly check verifies the repository structure and re-reads a rotating twelfth of the data packs (`--read-data-subset=n/12`, `n` from the ISO week), so every pack is read within twelve weeks. The monthly **restore drill** restores the latest snapshot's database dumps and `/var/lib/homelab/secrets` into tmpfs and verifies them (`restic-restore-drill`: SQLite `integrity_check` and tables for Vaultwarden and Karakeep, the `PGDMP` header for Miniflux, dumps newer than 48 h, `credential.secret` and the `*.cred` files present); only a pass records `restore-drill`, and `homelab-health` alerts if that stamp is older than 35 days (`expected-backups` lines take an optional max age in hours, default 26).
 - **Oracle pull (`homelab-oracle-backup.timer`, 01:35 KST / 16:35 UTC):** Streams the VM's staged backup over `wg-home` (`vm-backup-stream` on the VM, staged nightly at 16:05 UTC), verifies every manifest checksum plus the stage's freshness (<26 h) and its required baseline trees, then swaps it into `/var/lib/homelab/backups/oracle/` under the exclusive stage lock (cold-backup holds it shared). Runs before restic, so the night's pull rides the same night's off-site snapshot. One-time setup: the pull key as `oracle_backup_ed25519.cred` and `oracle-backup.env` with `ORACLE_BACKUP_HOST=<vm-tunnel-address>`.
 
 <details>
@@ -468,7 +471,7 @@ Core web services run as rootless Podman quadlets (auto-updated daily with `Noti
 
 Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) serving `*.shiva.co` with a Cloudflare DNS-01 wildcard cert, HSTS/security headers, and `admin off` (read-only health endpoint on `127.0.0.1:2020/health`).
 
-- **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`).
+- **Access policy:** All external sites below are restricted to LAN and VPN clients (`@home`). The router, AP and `photos-review` pages are narrower still: only the networks in `caddy-lan.caddyfile` (`@lan`, normally the main VLAN and VPN clients, not guest or IoT networks), and `photos.shiva.co` also asks for a basic-auth login (`caddy-photos-auth.caddyfile`), since `photos-review` has none of its own. **Both host files fail closed:** until you set them, those three pages return 403.
 - **Tunnel origin:** Caddy's loopback origin (`http://127.0.0.1:8081`) serves only explicitly allowed paths to the local [Cloudflare Tunnel](#cloudflare-tunnel)—currently `vault.shiva.co` client API endpoints (`/api/*`, `/identity/*`, `/notifications/*`, `/icons/*`, `/attachments/*`, `/sends/*`, `/events/*`, `/.well-known/*`, `/alive`), `keep.shiva.co` API-key client endpoints (`/api/*`, `/assets*`, with `/api/auth/*`, `/api/oauth/*`, password-exchange, signup, key management, and `Cookie` headers blocked), `read.shiva.co` Miniflux API-key client endpoints (`/v1/*`, `/proxy/*`, `/healthcheck`, with user/API-key management—except `mark-all-as-read`—plus `Cookie` and `Authorization` headers blocked), and `dashboard.shiva.co`'s read-only, log-stripped Beszel dashboard view (gated by Cloudflare Access at the edge).
 
 | Site | Upstream | Notes |
@@ -506,7 +509,27 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
    ROUTER_ADDRESS=<router-address>
    AP_ADDRESS=<ap-address>
    ```
-3. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns `caddy-allowed.caddyfile` for `:ro,z` relabelling), then restart and verify Caddy:
+3. Set the admin-page networks and the photos login (both created fail-closed). Generate the bcrypt hash with `sudo systemd-run --user -M caddy@ --wait --pipe --quiet /usr/bin/podman exec -it caddy caddy hash-password` and paste it where shown:
+   ```bash
+   sudoedit /var/lib/homelab/config/caddy-lan.caddyfile
+   sudoedit /var/lib/homelab/config/caddy-photos-auth.caddyfile
+   ```
+   ```caddyfile
+   # caddy-lan.caddyfile
+   (lan_networks) {
+       @lan remote_ip <main-vlan>/24 <vpn-client-subnet>/24
+   }
+   ```
+   ```caddyfile
+   # caddy-photos-auth.caddyfile
+   # TODO: Securely load this value from an environment variable or secrets vault. Do not hardcode.
+   (photos_auth) {
+       basic_auth {
+           shiva <bcrypt-hash>
+       }
+   }
+   ```
+4. Re-run `homelab-caddy-config.service` (ensures `caddy` UID 901 owns the three `caddy-*.caddyfile` files for `:ro,z` relabelling), then restart and verify Caddy:
    ```bash
    sudo systemctl restart homelab-caddy-config.service
    sudo systemctl --user -M caddy@ restart caddy.service && sudo systemctl --user -M caddy@ status caddy.service
@@ -657,7 +680,31 @@ Host metrics and systemd service monitoring for the server, router, and AP along
 
 ### Cloudflare Tunnel
 
-Rootless container (`cloudflared`, UID 904, `Network=host`) making an outbound connection to Cloudflare edge using decrypted credentials prepared by `homelab-cloudflared-creds.service` (`cloudflared-prepare`) and routing allowed paths from `/usr/share/homelab/cloudflared/ingress.yml` to Caddy's loopback origin (`http://127.0.0.1:8081`). Nothing runs until `/var/lib/homelab/secrets/cloudflared.json.cred` is enrolled; once enrolled, `homelab-health` probes `https://vault.shiva.co/alive` through Cloudflare's edge every hour.
+Rootless container (`cloudflared`, UID 904, `Network=host`) making an outbound connection to Cloudflare edge using decrypted credentials prepared by `homelab-cloudflared-creds.service` (`cloudflared-prepare`) and routing allowed paths from `/usr/share/homelab/cloudflared/ingress.yml` to Caddy's loopback origin (`http://127.0.0.1:8081`). The `dashboard.shiva.co` rule also has cloudflared validate the Cloudflare Access JWT itself (`originRequest.access`), so a removed or misconfigured Access policy at the edge cannot expose Beszel's login; `cloudflared-prepare` fills the team name and application AUD tag from the host-only `/var/lib/homelab/config/cloudflared-access.env` and **drops the rule (the hostname answers 404) when that file is missing or invalid**. Nothing runs until `/var/lib/homelab/secrets/cloudflared.json.cred` is enrolled; once enrolled, `homelab-health` probes `https://vault.shiva.co/alive` through Cloudflare's edge every hour.
+
+<details>
+<summary>Cloudflare Access enforcement and edge rate limiting for the public Beszel view</summary>
+
+1. In Cloudflare Zero Trust, open the self-hosted Access application for `dashboard.shiva.co` and note the **Application Audience (AUD) Tag** (64 hex characters) and your team name (`<team>` in `<team>.cloudflareaccess.com`).
+2. On the server, create the host-only file and restart the credentials unit and the tunnel:
+   ```bash
+   sudo tee /var/lib/homelab/config/cloudflared-access.env >/dev/null <<'EOF'
+   ACCESS_TEAM_NAME=<team>
+   ACCESS_AUD_TAG=<64-hex-aud-tag>
+   EOF
+   sudo systemctl restart homelab-cloudflared-creds.service
+   sudo systemctl --user -M cloudflared@ restart cloudflared.service
+   ```
+   Verify the rule is present and the dashboard still loads through Access: `sudo grep -c audTag /run/cloudflared/config.yml` (expect `1`). A request that reaches the tunnel without a valid Access token now gets a 403 from cloudflared before it touches Caddy.
+3. **Rate-limit the login endpoints at the edge** (Cloudflare dashboard → *Security → WAF → Rate limiting rules*; the Free plan allows one rule, period 10 s). Create a rule named `homelab-login-limit` on the `shiva.co` zone, with *Custom filter expression*:
+   ```text
+   (http.request.method eq "POST" and (
+       http.request.uri.path eq "/identity/connect/token" or
+       http.request.uri.path eq "/api/collections/users/auth-with-password"))
+   ```
+   Characteristic **IP**, **5** requests per **10 seconds**, action **Block**, duration **10 seconds** (the Free plan's maximum). This sits in front of Vaultwarden's own per-IP login limiter (`LOGIN_RATELIMIT_*`, which sees the visitor through `CF-Connecting-IP`) and Beszel's PocketBase login. Test it: ten rapid `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://vault.shiva.co/identity/connect/token` calls should turn from `400` to `429` or `403`.
+
+</details>
 
 <details>
 <summary>Exposing another service through the tunnel</summary>
@@ -782,7 +829,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 |---|---|---|
 | Backup missing/stale (>26h), SMART health failed, unit failed, probe down 3h, upgrade failed | `urgent` | `homelab-health`, `homelab-upgrade-verify` |
 | Router firewall (`inet fw4`) missing; greenboot failed (reported next boot) | `urgent` | `router-backup`, `/etc/greenboot/red.d` |
-| SMART warning; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h; ≥5 Vaultwarden or ≥3 local auth failures in 1h | `high` | `smartd`, `homelab-health` |
+| SMART warning; host firewall table not loaded; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h; ≥5 Vaultwarden or ≥3 local auth failures in 1h | `high` | `smartd`, `homelab-health` |
 | Photo upload failed; cold backup failed | `high` | `gotohp-upload` / `gotohp-upload-notify`, `cold-backup` |
 | Booted image changed, upgrade applied, weekly digest (`Weekly Report (dd-mmm)`) | `default` | `homelab-boot-report`, `homelab-upgrade-verify`, `homelab-digest` |
 | Photo upload finished; `gotohp` updated / update failed; cold backup finished (ntfy only) | `low` | `gotohp-upload`, `gotohp-update`, `cold-backup` |
@@ -839,7 +886,8 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Daily 02:00 | `homelab-restic-backup.timer` | Restic backup + prune (90m cap, finishes by 03:30) |
 | Daily 04:00 | `smartd.service` | SMART self-tests (short Mon–Sat, long Sun) |
 | Sun 00:45 | `homelab-karakeep-prune.timer` | Deletes archived unlisted items >30d old (skips favourited and listed bookmarks) |
-| Sun 05:00 | `homelab-restic-check.timer` | Weekly restic repository integrity verify |
+| Sun 05:00 | `homelab-restic-check.timer` | Weekly restic integrity check plus a rotating 1/12 read of the data packs |
+| 2nd 06:30 | `homelab-restic-drill.timer` | Monthly restore drill: restores the dumps and secrets from the latest snapshot and verifies them |
 | Mon ~01:00 | `fstrim.timer` | Weekly SSD trim |
 | Tue 05:00 | `homelab-gotohp-update.timer` | Weekly `gotohp-cli` update check |
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
@@ -865,7 +913,7 @@ sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-
 
 - `rootfs/etc/systemd/system/bootc-fetch-apply-updates.timer` (full timer unit replacement — don't add a drop-in `OnCalendar=`) triggers updates every Thursday at 04:00 KST, while `rootfs/etc/systemd/system/bootc-fetch-apply-updates.service.d/homelab.conf` overrides `ExecStart=` to run `homelab-upgrade --unattended` (reboots only if `:stable` changed).
 - **`boot.automount` is masked** (`/dev/null`) to prevent idle unmounts from breaking OSTree `/boot` remounts ([upstream issue #86](https://github.com/cgwalters-forge/tracker/issues/86)). Verify with `findmnt /boot` (ext4, not autofs).
-- **Greenboot rollback:** `rootfs/etc/greenboot/check/required.d/` checks `sshd`, `chronyd`, and `photos-review` (when data disk mounted), rolling back automatically on persistent boot failure. Pause auto-upgrades with `sudo systemctl disable --now bootc-fetch-apply-updates.timer`.
+- **Greenboot rollback:** `rootfs/etc/greenboot/check/required.d/` requires `sshd` and `chronyd`, and, when the data disk is mounted, `photos-review`, Vaultwarden (`127.0.0.1:8000/alive`) and, once the Cloudflare token is enrolled, Caddy (`127.0.0.1:2020/health`), rolling back automatically on persistent boot failure. The container endpoints are what catch an image whose rootless Podman, quadlet generator or SELinux policy is broken while `sshd` is fine; each gets 90 s, so the check unit has a 420 s start budget (`greenboot-healthcheck.service.d/homelab.conf`). Pause auto-upgrades with `sudo systemctl disable --now bootc-fetch-apply-updates.timer`.
 
 ### Image Builds
 
@@ -880,6 +928,7 @@ Published tags on `ghcr.io/shivaism/homelab-os`:
 - **OS builds (`build.yml`):** Tracks `quay.io/fedora/fedora-bootc:latest` (weekly rebuild Wed 17:00 UTC) and checks out `shivaism/client-setup` via `CLIENT_SETUP_DEPLOY_KEY` for Fish, vendored Tide v6, and `xterm-ghostty` terminfo. `scripts/image-fingerprint.sh` hashes files, modes, ownership, symlinks, and RPMs against `org.homelab.image-fingerprint` on `:stable` and skips publishing unchanged images (override via `workflow_dispatch` `force=true`). Docs, tests, and lint-only changes skip OS builds.
 - **Caddy & lint (`build-caddy.yml`, `lint.yml`):** `Caddyfile` is validated in `lint.yml`; `build-caddy.yml` rebuilds `caddy-cloudflare` monthly or on `containers/caddy/**` changes.
 - **Gates & notifications:** `scripts/smoke-test.sh` gates every publish, and `scripts/package-diff.sh` prints package diffs in the job summary. Optional `NTFY_TOPIC` repo secret sends publish notifications.
+- **Boot test and promotion:** A publish is two-stage. The candidate is pushed and signed as `:sha-<short>`, `scripts/build-qcow2.sh` turns it into an amd64 disk with `bootc-image-builder`, and `scripts/boot-test.sh` boots it under QEMU (KVM if the runner has it, otherwise TCG) with a blank `data`-labelled volume attached. It passes only if `greenboot` went green (the `50-homelab-boot-ok` hook prints a `HOMELAB-OS-BOOT-OK` marker on the console), no unit other than `smartd.service` (no SMART drive in a VM; `BOOT_TEST_IGNORE_UNITS`) had failed, and `sshd` answered. The boot runs with `homelab.boot_test=1`, which makes the greenboot check skip the rootless container endpoints (CI cannot pull and start those images). Only then does `scripts/promote-image.sh` verify the signature and move `:stable`. The `skip_boot_test` dispatch input (requires `force`) bypasses it in an emergency; the `boot-test.yml` dispatch workflow re-runs the boot test against any published tag, and the console log is uploaded as an artifact either way.
 - **Scheduled workflow note:** GitHub Actions auto-disables scheduled workflows after 60 days without commits; re-enable from the Actions tab or push a commit.
 - **Signing:** Both `homelab-os` and `caddy-cloudflare` are signed by digest with legacy cosign `.sig` attachments (`--new-bundle-format=false --use-signing-config=false` for `containers/image` compatibility; `COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets; public key at `rootfs/etc/containers/homelab-image-signing.pub`). `rootfs/etc/containers/policy.json` rejects unlisted images, requires signatures for our images, and explicitly allows unsigned official `vaultwarden/server`, `henrygd/beszel`, `cloudflare/cloudflared`, `karakeep-app/karakeep`, `karakeep-app/karakeep-chrome`, `getmeili/meilisearch`, `miniflux/miniflux`, and `library/postgres`.
   ```bash
@@ -957,7 +1006,7 @@ flowchart TB
     VM -. "One-way Drive, Gmail & Contacts mirrors (Main to Mirror)" .-> MirrorG
 ```
 
-- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server has no host firewall). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync, `keep.shiva.co` API-key client sync, `read.shiva.co` API-key client sync, and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
+- **OpenWrt router** handles VLAN routing (`main`, `homelab`, `IoT`, `guest`, `ap-mgmt`), DHCP/DNS, and firewalling (the server adds its own input filter, see [Host Firewall](#host-firewall)). No inbound WAN ports are opened on the home router; interactive VPN remote access enters through the Oracle VM over `wg-home`, while allowed public service endpoints (`vault.shiva.co` client API sync, `keep.shiva.co` API-key client sync, `read.shiva.co` API-key client sync, and `dashboard.shiva.co`'s Access-gated read-only/no-logs Beszel view) connect outbound from the homelab server via its Cloudflare Tunnel.
 - **WireGuard VPN** terminates on the Oracle VM and tunnels into the router (`vpn` interface, with `route_allowed_ips` set). Clients keep `<vpn-client-subnet>` source IPs; router allows VPN → homelab only for DNS, HTTPS, Samba (TCP 445), and laptop SSH.
 - **Wi-Fi AP** sits on its management VLAN, reachable by the server via the router (`AP_ADDRESS`).
 
@@ -974,6 +1023,20 @@ flowchart TB
 | Other public names | Router `server=` → Cloudflare | Public record |
 
 Every public `shiva.co` name that should bypass `<server-address>` locally needs **both** a Cloudflare record and a `server=/<name>/127.0.0.1#5453` line on the router (`127.0.0.1#5453` is `https-dns-proxy`, the router's DNS-over-HTTPS upstream; without the `server=` line, `address='/shiva.co/...'` routes it to the server). Do **not** add `server=/vault.shiva.co/...`, `server=/keep.shiva.co/...`, `server=/read.shiva.co/...`, or `server=/dashboard.shiva.co/...` lines on the router so LAN and VPN clients (and local Beszel agents) hit `<server-address>` directly.
+
+### Host Firewall
+
+`rootfs/etc/sysconfig/nftables.conf` loads `table inet homelab` through `nftables.service`: a second layer behind the router, which still decides which VLANs reach the server. Input policy is `drop`; established traffic, loopback, ICMP and DHCP/DHCPv6 replies are accepted, and TCP `22`, `80`, `443`, `445` plus UDP `443` (HTTP/3) are accepted only from the `allowed4`/`allowed6` sets. Outbound traffic is not filtered, and everything else that listens (Vaultwarden, Karakeep, Miniflux, Beszel, `photos-review`) is bound to loopback.
+
+The sets start as the private ranges (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`, `fe80::/10`), which already drops any public source address. To narrow them to the real VLAN and VPN subnets (use the same ones as `caddy-allowed.caddyfile`), put this in the host-only `/var/lib/homelab/config/firewall-local.nft` (created empty at boot), then `sudo systemctl restart nftables.service`:
+
+```nft
+flush set inet homelab allowed4
+add element inet homelab allowed4 { <main-vlan>/24, <homelab-vlan>/24, <vpn-client-subnet>/24 }
+```
+
+> [!WARNING]
+> The ISP offers no IPv6, so there is normally nothing to allow-list for it; if that ever changes, check `ip -6 addr show scope global` on the server first. If the LAN hands out a delegated IPv6 prefix and clients reach the server over it (Samba by hostname on macOS often does), add that prefix to `allowed6` the same way, or those clients are dropped. A syntax error in `firewall-local.nft` fails the *whole* ruleset load and leaves the host unfiltered, and `homelab-health` raises a `high` alert while the table is missing. Dropped packets are logged at a low rate: `journalctl -k -g HOMELAB-DROP`. To switch the filter off in an emergency: `sudo nft delete table inet homelab` (until the next reload or boot).
 
 ### Runbooks
 

@@ -11,3 +11,16 @@ ReadWritePaths=/var/lib/homelab-health
 InaccessiblePaths=-/home -/var/home
 PrivateTmp=yes
 NoNewPrivileges=yes
+
+# Hardening (probes, nft, smartctl and journalctl need devices, capabilities and namespaces, so only the kernel, address-family and personality limits apply)
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK

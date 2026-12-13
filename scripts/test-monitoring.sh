@@ -506,8 +506,13 @@ rm -rf "$work/health-state/alerts"
 mkdir -p "$work/cf-creds" "$work/cf-run"
 printf '{"AccountTag":"acct","TunnelSecret":"sec","TunnelID":"11111111-2222-3333-4444-555555555555"}\n' \
     > "$work/cf-creds/cloudflared.json"
+# The dashboard rule is only rendered with valid Cloudflare Access settings
+# (scripts/test-cloudflared-prepare.sh covers the fail-closed cases).
+printf 'ACCESS_TEAM_NAME=testteam\nACCESS_AUD_TAG=%s\n' \
+    "$(printf 'ab%.0s' $(seq 1 32))" > "$work/cf-access.env"
 CLOUDFLARED_RUN_DIR="$work/cf-run" \
     CLOUDFLARED_INGRESS_FILE="$repo/rootfs/usr/share/homelab/cloudflared/ingress.yml" \
+    CLOUDFLARED_ACCESS_ENV="$work/cf-access.env" \
     CREDENTIALS_DIRECTORY="$work/cf-creds" \
     "$libexec/cloudflared-prepare"
 cmp -s "$work/cf-creds/cloudflared.json" "$work/cf-run/credentials.json" \

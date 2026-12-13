@@ -12,3 +12,18 @@ ProtectSystem=strict
 InaccessiblePaths=-/home -/var/home
 PrivateTmp=yes
 NoNewPrivileges=yes
+
+# Hardening (journalctl, ssh and mail: network and local sockets. Capabilities stay: it reads the rootless users' journals)
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service

@@ -6,9 +6,22 @@ ingress:
   - hostname: vault.shiva.co
     path: ^/(api|identity|notifications|icons|attachments|sends|events|\.well-known)/|^/alive$
     service: http://127.0.0.1:8081
-  # Beszel: read-only, log-stripped dashboard view (pair with Cloudflare Access); full admin/logs stay on Caddy :443.
+  # Beszel: read-only, log-stripped dashboard view; full admin/logs stay on Caddy :443.
+  # cloudflared itself validates the Cloudflare Access JWT (originRequest.access), so a
+  # misconfigured or removed Access policy at the edge cannot expose the PocketBase login.
+  # The team name and application AUD tag are host-only values: cloudflared-prepare fills them
+  # in from /var/lib/homelab/config/cloudflared-access.env, and drops this whole rule (the
+  # hostname then answers 404) when that file is missing or invalid.
+  # BEGIN access-gated
   - hostname: dashboard.shiva.co
     service: http://127.0.0.1:8081
+    originRequest:
+      access:
+        required: true
+        teamName: "@ACCESS_TEAM_NAME@"
+        audTag:
+          - "@ACCESS_AUD_TAG@"
+  # END access-gated
   # Karakeep: API-key client sync and assets only; web UI and password login stay LAN/VPN-only on Caddy :443.
   - hostname: keep.shiva.co
     path: ^/(api|assets)(/|$)

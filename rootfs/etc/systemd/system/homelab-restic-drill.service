@@ -1,0 +1,52 @@
+[Unit]
+Description=Restore drill: restore the newest dumps from the restic repository and verify them
+After=network-online.target homelab-restic-backup.service homelab-restic-check.service
+Wants=network-online.target
+# Skips, cleanly, until the restic setup has created the credentials (see
+# homelab-restic-backup.service).
+ConditionPathExists=/var/lib/homelab/secrets/restic_password.cred
+ConditionPathExists=/var/lib/homelab/secrets/rclone.conf.cred
+
+[Service]
+Type=oneshot
+LoadCredentialEncrypted=restic_password:/var/lib/homelab/secrets/restic_password.cred
+LoadCredentialEncrypted=rclone.conf:/var/lib/homelab/secrets/rclone.conf.cred
+# Its own cache and runtime directories, like the check. The restore lands in the runtime
+# directory (tmpfs), so the plaintext dumps and the host key never touch a disk, and systemd
+# removes them when the job ends.
+CacheDirectory=restic-drill
+CacheDirectoryMode=0700
+RuntimeDirectory=restic-drill
+RuntimeDirectoryMode=0700
+# One restic process at a time, as with the check: wait for a running backup or check.
+ExecStartPre=/bin/bash -c '. /usr/libexec/homelab/lib.sh; while unit_busy homelab-restic-backup.service || unit_busy homelab-restic-check.service; do sleep 60; done'
+ExecStart=/usr/libexec/homelab/restic-backup drill
+# Record the success for the monitoring. The + runs this step as root, which owns the record.
+ExecStartPost=+/usr/libexec/homelab/backup-succeeded restore-drill
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+
+# Sandboxing, as with the check. Restoring recreates the owners and modes the dumps had, so
+# the ownership capabilities stay; nothing else does. Writes go to the cache and runtime
+# directories and to the backup record the post step makes.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/homelab-health
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_FSETID
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

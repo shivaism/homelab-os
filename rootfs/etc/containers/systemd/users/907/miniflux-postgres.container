@@ -11,6 +11,14 @@ AutoUpdate=registry
 ContainerName=miniflux-postgres
 Pod=miniflux.pod
 NoNewPrivileges=true
+# The image entrypoint starts as root, chowns the data directory and drops to the postgres
+# user, so keep only the capabilities that needs.
+DropCapability=ALL
+AddCapability=CHOWN
+AddCapability=DAC_OVERRIDE
+AddCapability=FOWNER
+AddCapability=SETGID
+AddCapability=SETUID
 PidsLimit=256
 # Probe TCP 127.0.0.1:5432 so Notify=healthy waits until initdb's temporary socket-only server finishes.
 HealthCmd=pg_isready -h 127.0.0.1 -p 5432 -U miniflux -d miniflux

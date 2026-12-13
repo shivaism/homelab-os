@@ -1,7 +1,8 @@
 #!/bin/bash
 # Backs up the homelab to Google Drive with restic. Usage:
 #   restic-backup [backup]   nightly backup, then prune old snapshots (the default)
-#   restic-backup check      weekly integrity check
+#   restic-backup check      weekly integrity check, reading one twelfth of the data
+#   restic-backup drill      monthly restore drill: restore the latest dumps and verify them
 #   restic-backup <command>  any other restic command, for setup: init, snapshots, restore
 # The secrets come from systemd credentials, so run it through systemd, not directly. See
 # the README, "Setting up restic".
@@ -44,7 +45,27 @@ case "${1:-backup}" in
         restic --retry-lock 10m forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6
         ;;
     check)
-        restic --retry-lock 10m check
+        # Structure alone would miss a damaged pack file, so each week also reads a twelfth of
+        # the data, rotating by ISO week: every pack is read back within twelve weeks, without
+        # downloading the whole repository from Drive each Sunday. RESTIC_CHECK_WEEK exists for
+        # the tests.
+        week="$(( 10#${RESTIC_CHECK_WEEK:-$(date +%V)} ))"
+        restic --retry-lock 10m check --read-data-subset="$(( week % 12 + 1 ))/12"
+        ;;
+    drill)
+        # Restores the newest snapshot's database dumps and the credential files into tmpfs and
+        # checks them (restic-restore-drill). Proves the whole chain: the repository opens with
+        # the stored password, the dumps are in the snapshot and readable, and they are fresh.
+        # The plaintext restore lives only in the unit's RuntimeDirectory and is removed on exit.
+        drill_dir="$runtime/drill"
+        trap 'rm -f "$RCLONE_CONFIG"; rm -rf "$drill_dir"; [ -n "$tmp_runtime" ] && rm -rf "$tmp_runtime"' EXIT
+        install -d -m 0700 "$drill_dir"
+        restic --retry-lock 10m restore latest --target "$drill_dir" \
+            --include /var/srv/data/Apps/vaultwarden/dumps \
+            --include /var/srv/data/Apps/karakeep/dumps \
+            --include /var/srv/data/Apps/miniflux/dumps \
+            --include /var/lib/homelab/secrets
+        "${RESTIC_DRILL_VERIFY:-/usr/libexec/homelab/restic-restore-drill}" "$drill_dir"
         ;;
     *)
         restic "$@"

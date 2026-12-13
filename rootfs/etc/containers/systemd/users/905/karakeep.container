@@ -10,6 +10,9 @@ Image=ghcr.io/karakeep-app/karakeep:release
 AutoUpdate=registry
 Pod=karakeep.pod
 NoNewPrivileges=true
+# Not DropCapability=ALL or ReadOnly: the image's s6-overlay init chowns, switches users and
+# writes under /run and /etc at start, and a drop that breaks it only shows as a crash loop. The
+# crawler that renders untrusted pages is the separate karakeep-chrome container, which is locked down.
 PidsLimit=512
 # s6-overlay sets HOSTNAME=systemd-karakeep from the pod UTS name, so Next.js binds that address rather than 127.0.0.1.
 HealthCmd=curl -fsS http://systemd-karakeep:3000/api/health

@@ -35,7 +35,7 @@ check() {
 
 # Every tool the server or the photo workflow runs.
 for tool in sshd fish tic chronyd exiftool vipsthumbnail ffmpegthumbnailer restic rclone \
-            sqlite3 podman sudo setpriv python3 jq git curl tar bootc msmtp gotohp-cli mkfs.exfat; do
+            sqlite3 nft podman sudo setpriv python3 jq git curl tar bootc msmtp gotohp-cli mkfs.exfat; do
     check "tool $tool" command -v "$tool"
 done
 
@@ -46,6 +46,19 @@ check_sshd() {
     sshd -t -o HostKey=/tmp/smoke_hostkey
 }
 check "sshd config" check_sshd
+
+# The host firewall parses. Its include of the host-only override file needs the (empty)
+# file the tmpfiles rule creates at boot, so make that here.
+check_firewall() {
+    grep -q '^f /var/lib/homelab/config/firewall-local.nft ' /usr/lib/tmpfiles.d/homelab-dirs.conf
+    mkdir -p /var/lib/homelab/config
+    : > /var/lib/homelab/config/firewall-local.nft
+    nft -c -f /etc/sysconfig/nftables.conf
+    # The rules the server depends on to stay reachable.
+    grep -q 'tcp dport { 22, 80, 443, 445 }' /etc/sysconfig/nftables.conf
+    systemctl is-enabled nftables.service
+}
+check "host firewall" check_firewall
 
 # Interactive Fish shell, vendored Tide v6, and Ghostty terminfo from client-setup.
 check_shell() {
@@ -179,6 +192,10 @@ check_greenboot() {
     # The drop-in gives the checks the start budget their waits need; without it the
     # stock 90s limit kills them mid-run on a slow boot.
     test -f /etc/systemd/system/greenboot-healthcheck.service.d/homelab.conf
+    # The green.d hook prints the marker that scripts/boot-test.sh waits for.
+    test -x /etc/greenboot/green.d/50-homelab-boot-ok
+    bash -n /etc/greenboot/green.d/50-homelab-boot-ok
+    grep -q 'HOMELAB-OS-BOOT-OK' /etc/greenboot/green.d/50-homelab-boot-ok
 }
 check "greenboot checks" check_greenboot
 
