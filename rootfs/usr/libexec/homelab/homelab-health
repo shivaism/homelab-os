@@ -566,8 +566,8 @@ write_status() {
 }
 
 # The host firewall table (rootfs/etc/sysconfig/nftables.conf). It is missing when
-# nftables.service failed to load, for instance on a syntax error in the host-only
-# firewall-local.nft, which fails the whole ruleset and leaves the host unfiltered.
+# nftables.service failed to load the shipped rules (a broken host-only firewall-local.nft is
+# skipped by firewall-load and only logged).
 check_firewall() {
     command -v nft >/dev/null 2>&1 || return 0
     if nft list table inet homelab >/dev/null 2>&1; then

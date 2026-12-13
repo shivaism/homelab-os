@@ -1016,7 +1016,7 @@ add element inet homelab allowed4 { <main-vlan>/24, <homelab-vlan>/24, <vpn-clie
 ```
 
 > [!WARNING]
-> The ISP offers no IPv6, so there is normally nothing to allow-list for it; if that ever changes, check `ip -6 addr show scope global` on the server first. If the LAN hands out a delegated IPv6 prefix and clients reach the server over it (Samba by hostname on macOS often does), add that prefix to `allowed6` the same way, or those clients are dropped. A syntax error in `firewall-local.nft` fails the *whole* ruleset load and leaves the host unfiltered, and `homelab-health` raises a `high` alert while the table is missing. Dropped packets are logged at a low rate: `journalctl -k -g HOMELAB-DROP`. To switch the filter off in an emergency: `sudo nft delete table inet homelab` (until the next reload or boot).
+> The ISP offers no IPv6, so there is normally nothing to allow-list for it; if that ever changes, check `ip -6 addr show scope global` on the server first. If the LAN hands out a delegated IPv6 prefix and clients reach the server over it (Samba by hostname on macOS often does), add that prefix to `allowed6` the same way, or those clients are dropped. `nftables.service` applies the shipped rules and then `firewall-local.nft` through `/usr/libexec/homelab/firewall-load` (not an `include`, which `nft` cannot read under SELinux); a syntax error in `firewall-local.nft` is logged (`journalctl -u nftables.service`) and the file is skipped, while the shipped rules stay loaded. `homelab-health` raises a `high` alert if the table is missing altogether. Dropped packets are logged at a low rate: `journalctl -k -g HOMELAB-DROP`. To switch the filter off in an emergency: `sudo nft delete table inet homelab` (until the next reload or boot).
 
 ### Runbooks
 
