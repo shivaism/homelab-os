@@ -464,7 +464,7 @@ Uploads `/var/srv/data/Photos/` weekly to the Mirror Account using [gotohp-cli](
 
 ## Services
 
-Core web services run as rootless Podman quadlets (auto-updated weekly, Saturday 04:30, with `Notify=healthy` rollback protection) behind Caddy, alongside the native `photos-review` systemd service.
+Core web services run as rootless Podman quadlets (auto-updated weekly, Tuesday 04:30, with `Notify=healthy` rollback protection) behind Caddy, alongside the native `photos-review` systemd service.
 
 ### Caddy
 
@@ -872,7 +872,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
 | Thu 04:00 (+0–10m) | `bootc-fetch-apply-updates.timer` | Weekly unattended OS upgrade (~2h after Wed 17:00 UTC CI rebuild) |
 | Thu 19:00 | `homelab-digest.timer` | Emails weekly status summary |
-| Sat 04:30 (+0–30m) | `podman-auto-update.timer` | Global user auto-update (weekly) for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
+| Tue 04:30 (+0–30m) | `podman-auto-update.timer` | Global user auto-update (weekly) for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
 
 ---
 

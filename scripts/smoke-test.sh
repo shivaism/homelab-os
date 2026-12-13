@@ -98,8 +98,8 @@ check "unit files" check_units
 check_auto_update_schedule() {
     conf=/etc/systemd/user/podman-auto-update.timer.d/homelab.conf
     grep -qx 'OnCalendar=' "$conf"
-    grep -qx 'OnCalendar=Sat \*-\*-\* 04:30:00' "$conf"
-    systemd-analyze calendar 'Sat *-*-* 04:30:00' > /dev/null
+    grep -qx 'OnCalendar=Tue \*-\*-\* 04:30:00' "$conf"
+    systemd-analyze calendar 'Tue *-*-* 04:30:00' > /dev/null
 }
 check "container update schedule" check_auto_update_schedule
 
