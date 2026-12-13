@@ -63,6 +63,14 @@ jobs:
         # Checks the shipped rules load first and the host-only overrides go through stdin.
         run: scripts/test-firewall-load.sh
 
+      - name: Miniflux Postgres upgrade wrapper
+        # Checks the wrapper's decisions (upgrade, refusals, undo, rollback) with stubs.
+        run: scripts/test-miniflux-pg-entrypoint.sh
+
+      - name: Miniflux Postgres major upgrade (real images)
+        # Runs the wrapper against real postgres images: 16 to 17 to the newest, and the failure paths.
+        run: scripts/test-miniflux-pg-upgrade.sh
+
       - name: Cloudflared access gating
         # Checks that the Access-gated tunnel rule is rendered only with valid settings and dropped otherwise.
         run: scripts/test-cloudflared-prepare.sh

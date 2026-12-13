@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes a consistent custom-format PostgreSQL dump of Miniflux for restic and cold backups.
-# Runs pg_dump inside miniflux-postgres so the client matches PostgreSQL 16 cleanly.
+# Runs pg_dump inside miniflux-postgres so the client matches the running PostgreSQL major version.
 set -euo pipefail
 umask 077
 

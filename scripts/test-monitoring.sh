@@ -186,6 +186,26 @@ HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -q 'host firewall table (inet homelab) is not loaded' "$NOTIFY_LOG" || fail "missing firewall did not alert: $(cat "$NOTIFY_LOG")"
 
+# --- Test 1c: a blocked Miniflux PostgreSQL upgrade raises an alert ---
+: > "$NOTIFY_LOG"
+rm -rf "$work/health-state/alerts"
+mkdir -p "$work/data/Apps/miniflux/postgres"
+printf '18 1\n' > "$work/data/Apps/miniflux/postgres/upgrade-blocked"
+PATH="$work/bin:$PATH" \
+NOTIFY_LOG="$NOTIFY_LOG" \
+CURL_LOG="$CURL_LOG" \
+HOMELAB_LIB="$libexec/lib.sh" \
+HOMELAB_HEALTH_STATE="$work/health-state" \
+HOMELAB_NOTIFY="$work/bin/notify-stub" \
+HOMELAB_HEALTH_DIR="$work/health-dir" \
+HOMELAB_ALERTING_DIR="$work/alerting" \
+HOMELAB_SECRETS_DIR="$work/secrets" \
+HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+HOMELAB_DATA_ROOT="$work/data" \
+    "$libexec/homelab-health"
+grep -q 'Miniflux PostgreSQL major upgrade failed' "$NOTIFY_LOG" || fail "blocked pg upgrade did not alert: $(cat "$NOTIFY_LOG")"
+rm -f "$work/data/Apps/miniflux/postgres/upgrade-blocked"
+
 # --- Test 1b: activating gotohp with last week's "done" status does not fire a false stall alert ---
 printf '{"state":"done","ok":true,"started":"2026-01-01T00:00:00","finished":"2026-01-01T00:05:00","files_total":0,"archive_total":24,"confirmed":24,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"0"}\n' > "$gotohp_json"
 : > "$NOTIFY_LOG"

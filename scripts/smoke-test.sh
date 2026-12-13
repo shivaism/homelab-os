@@ -327,6 +327,12 @@ check_miniflux() {
     test -s /etc/containers/systemd/users/907/miniflux-postgres.container
     test -s /etc/containers/systemd/users/907/miniflux.container
     ! grep -q '^EnvironmentFile=-' /etc/containers/systemd/users/907/*.container
+    # The upgrade wrapper and restore step the postgres quadlet mounts must exist and parse.
+    test -s /usr/share/homelab/miniflux-postgres/entrypoint.sh
+    test -s /usr/share/homelab/miniflux-postgres/restore.sh
+    sh -n /usr/share/homelab/miniflux-postgres/entrypoint.sh
+    sh -n /usr/share/homelab/miniflux-postgres/restore.sh
+    grep -q '^Entrypoint=/bin/sh$' /etc/containers/systemd/users/907/miniflux-postgres.container
     check_quadlet_for 907 miniflux-postgres.container
     check_quadlet_for 907 miniflux.container
 }

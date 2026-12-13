@@ -578,6 +578,16 @@ check_firewall() {
     fi
 }
 
+# A failed or rolled-back Miniflux PostgreSQL major upgrade leaves upgrade-blocked in the data
+# directory (see /usr/share/homelab/miniflux-postgres/entrypoint.sh). Miniflux keeps running on the
+# old major, so this is a note to look, not an emergency. It clears itself once an upgrade works.
+check_miniflux_postgres() {
+    local marker="$DATA_ROOT/Apps/miniflux/postgres/upgrade-blocked"
+    [ -e "$marker" ] || return 0
+    raise miniflux-pg-upgrade default "The Miniflux PostgreSQL major upgrade failed or was rolled back; Miniflux is on the old version. Check 'journalctl --user -M miniflux@ -u miniflux-postgres'"
+    note "miniflux postgres: major upgrade blocked"
+}
+
 # The checks are independent; the order only sets the summary's section grouping.
 section Storage
 check_disks
@@ -590,6 +600,7 @@ check_gotohp
 section Services
 check_units
 check_firewall
+check_miniflux_postgres
 check_probes
 check_cert
 check_security
