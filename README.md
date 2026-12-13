@@ -593,7 +593,7 @@ Rootless Podman pod (`miniflux`, UID 907, `miniflux.pod` publishing `127.0.0.1:3
 
 1. checks the nightly dump (`dumps/miniflux.dump`: present, no more than 48 h old, readable) and, if any check fails, exits without touching anything, so `podman auto-update` rolls back to the old image;
 2. moves the old data directory aside as `postgres/pgdata.pg<old>.<time>` (kept 35 days, excluded from backups with the rest of `postgres/`);
-3. lets the image `initdb` a fresh cluster and restores the dump into it. Changes since the last dump (at most a day, usually a few hours after the Saturday update window) are lost; feeds refetch on their own.
+3. lets the image `initdb` a fresh cluster and restores the dump into it. Changes since the last dump (at most a day, usually a few hours after the Tuesday update window) are lost; feeds refetch on their own.
 
 If the restore fails, or the new image is rolled back, the next start puts the old data back and refuses to retry for 6 days (`postgres/upgrade-blocked`); `homelab-health` then raises `miniflux-pg-upgrade`. To retry sooner, delete that file. `scripts/test-miniflux-pg-upgrade.sh` proves 16 → 17 → newest and the failure paths against real images in CI.
 
