@@ -2,6 +2,8 @@
 # It updates the SHA pin and the version comment together. Also tracks the
 # Python lint tools pinned in .github/lint/requirements.txt. Fedora releases
 # are tracked automatically via quay.io/fedora/fedora-bootc:latest.
+# Minor and patch PRs merge themselves once the checks pass
+# (.github/workflows/dependabot-auto-merge.yml). Major updates wait for a review.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
