@@ -76,7 +76,10 @@ fi
 if [ "$cur" -gt "$major" ]; then
     # The image was rolled back to an older major than the data. Use the copy made before
     # the upgrade, if there is one.
-    prev="$(ls -d "$base/$name.pg$major."* 2>/dev/null | sort | tail -n 1)"
+    prev=""
+    for d in "$base/$name.pg$major."*; do
+        [ -d "$d" ] && prev="$d"
+    done
     [ -n "$prev" ] || die "the data is PostgreSQL $cur but the image is $major, and there is no older copy"
     log "image is older than the data; putting the PostgreSQL $major copy back (changes since the upgrade are lost)"
     mv "$PGDATA" "$base/$name.pg$cur.rolledback.$stamp" || die "cannot move the newer data aside"
@@ -99,7 +102,9 @@ fi
 pg_restore --list "$dump" > /dev/null 2>&1 || die "the dump cannot be read; not upgrading PostgreSQL $cur to $major"
 
 # The restore runs as the postgres user, which cannot read the root-owned dump directly.
-cp "$dump" "$stage" && $chown_cmd "$stage" && chmod 0600 "$stage" || die "cannot stage the dump"
+if ! { cp "$dump" "$stage" && $chown_cmd "$stage" && chmod 0600 "$stage"; }; then
+    die "cannot stage the dump"
+fi
 
 old_dir="$name.pg$cur.$stamp"
 printf '%s\n%s\n' "$old_dir" "$major" > "$sentinel" || die "cannot write $sentinel"

@@ -123,7 +123,7 @@ mkdir -p "$work/data/pgdata"; printf '18\n' > "$work/data/pgdata/PG_VERSION"; to
 run 16 || fail "rollback failed: $(cat "$work/err")"
 [ "$(cat "$work/data/pgdata/PG_VERSION")" = 16 ] || fail "older copy not put back after a rollback"
 [ -f "$work/data/pgdata/payload" ] || fail "older payload missing after a rollback"
-ls "$work/data" | grep -q '^pgdata.pg18.rolledback' || fail "newer data not kept"
+compgen -G "$work/data/pgdata.pg18.rolledback*" >/dev/null || fail "newer data not kept"
 # Newer data with no older copy: refuse.
 reset 18
 if run 16; then fail "an older image started on newer data"; fi

@@ -74,7 +74,7 @@ echo "== 2. $FIRST -> $SECOND by dump and restore"
 start "$SECOND-alpine"; ready || fail "$SECOND did not start after the upgrade"
 [ "$(major)" = "$SECOND" ] || fail "not upgraded: $(major)"
 check_data 3
-ls "$data" | grep -q "^pgdata.pg$FIRST\." || fail "the $FIRST data directory was not kept"
+compgen -G "$data/pgdata.pg$FIRST.*" >/dev/null || fail "the $FIRST data directory was not kept"
 sql -c "insert into feeds(url, meta) values ('https://example.com/d', 'k=>v4')"
 dump
 echo "== 2b. restart on $SECOND: finished upgrade, nothing repeated"
