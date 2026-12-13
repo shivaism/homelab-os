@@ -29,7 +29,17 @@ else
     done
     [ -n "$consoles" ] || consoles=/dev/console
 fi
+# For each failed unit, the end of its journal, so a failed CI boot test says why. The marker
+# stays a line of its own; these follow it.
+detail=""
+if command -v journalctl >/dev/null 2>&1; then
+    for u in "${units[@]}"; do
+        detail="$detail$(printf 'HOMELAB-OS-FAILED-UNIT %s\n' "$u")
+$(journalctl -b -u "$u" -n 15 --no-pager -o cat 2>/dev/null | sed 's/^/HOMELAB-OS-UNIT-LOG /')
+"
+    done
+fi
 for c in $consoles; do
-    { printf '%s\n' "$msg" > "$c"; } 2>/dev/null || true
+    { printf '%s\n' "$msg" > "$c"; [ -z "$detail" ] || printf '%s' "$detail" > "$c"; } 2>/dev/null || true
 done
 exit 0
