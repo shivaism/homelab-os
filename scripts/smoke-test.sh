@@ -12,8 +12,10 @@ trap 'rm -f "$results"' EXIT
 
 # The checks run inside the image. Each prints PASS or FAIL, with the last lines
 # of output on failure. HOMELAB_SCOPE is the registry path of the image being
-# built, so the signature policy can be checked against it.
-if ! docker run --rm -i -e HOMELAB_SCOPE="${HOMELAB_SCOPE:-ghcr.io/shivaism/homelab-os}" \
+# built, so the signature policy can be checked against it. NET_ADMIN lets `nft -c` open
+# its netlink socket (the check only parses the rules in the container's own network
+# namespace; it changes nothing).
+if ! docker run --rm -i --cap-add NET_ADMIN -e HOMELAB_SCOPE="${HOMELAB_SCOPE:-ghcr.io/shivaism/homelab-os}" \
     --entrypoint /bin/bash "$image" -s > "$results" 2>&1 <<'CHECKS'
 # A function's result is only its last command's status, so a failing grep or test in
 # the middle of a check is swallowed and the check passes vacuously. The check runs in
