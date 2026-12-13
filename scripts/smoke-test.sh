@@ -93,6 +93,16 @@ check_units() {
 }
 check "unit files" check_units
 
+# Container images are checked weekly, not daily: the drop-in clears the stock daily schedule
+# (the empty OnCalendar=) and sets one, and that schedule parses.
+check_auto_update_schedule() {
+    conf=/etc/systemd/user/podman-auto-update.timer.d/homelab.conf
+    grep -qx 'OnCalendar=' "$conf"
+    grep -qx 'OnCalendar=Sat \*-\*-\* 04:30:00' "$conf"
+    systemd-analyze calendar 'Sat *-*-* 04:30:00' > /dev/null
+}
+check "container update schedule" check_auto_update_schedule
+
 # The photo service user and its group membership are defined. The image's
 # passwd and group files are copied first, so the membership of shiva resolves.
 # The pinned UIDs are asserted too: dynamic users are allocated from the system

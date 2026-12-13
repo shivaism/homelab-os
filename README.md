@@ -464,7 +464,7 @@ Uploads `/var/srv/data/Photos/` weekly to the Mirror Account using [gotohp-cli](
 
 ## Services
 
-Core web services run as rootless Podman quadlets (auto-updated daily with `Notify=healthy` rollback protection) behind Caddy, alongside the native `photos-review` systemd service.
+Core web services run as rootless Podman quadlets (auto-updated weekly, Saturday 04:30, with `Notify=healthy` rollback protection) behind Caddy, alongside the native `photos-review` systemd service.
 
 ### Caddy
 
@@ -853,7 +853,6 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Twice daily (06:00, 18:00) | `homelab-miniflux-star-sync.timer` | Syncs starred Miniflux articles into Karakeep favourites; archives Read Later items read in Miniflux; unstars in Miniflux after 30d |
 | Twice daily (06:00, 18:00) | `homelab-karakeep-organise.timer` | Seeds list→tag rules, archives unlisted items, and files `Bookmarks` items via Gemini |
 | Hourly (:05) | `homelab-miniflux-summarise.timer` | Prepends Gemini AI summaries to recent unread Miniflux articles |
-| Daily | `podman-auto-update.timer` | Global user auto-update for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
 | Daily 00:15 | `github-export.timer` | Direct-to-Drive export of all GitHub repos (ships disabled) |
 | Daily 00:30 | `homelab-photos-ingest.timer` | Ingests dated photos (also triggered on demand via `homelab-photos-ingest.path`) |
 | Daily (~00:30) | `logrotate.timer` | System log rotation (ships with the base image) |
@@ -873,6 +872,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
 | Thu 04:00 (+0–10m) | `bootc-fetch-apply-updates.timer` | Weekly unattended OS upgrade (~2h after Wed 17:00 UTC CI rebuild) |
 | Thu 19:00 | `homelab-digest.timer` | Emails weekly status summary |
+| Sat 04:30 (+0–30m) | `podman-auto-update.timer` | Global user auto-update (weekly) for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
 
 ---
 
