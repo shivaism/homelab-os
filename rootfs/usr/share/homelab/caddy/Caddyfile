@@ -128,23 +128,12 @@ http://:8081 {
 # only loopback is allowed.
 import /etc/caddy/allowed.caddyfile
 
-# Defines the (lan_networks) snippet: the stricter list, home networks only and not the VPN, for the
-# sites below that must not be reachable by a spoofed VPN source address (the VPN enters through
-# an internet-facing VM, and the router trusts the source address it forwards). Host-specific too,
-# and loopback-only until it is set.
-import /etc/caddy/lan.caddyfile
-
-# Defines the (photos_auth) snippet: basic auth for photos-review, whose own page has no login.
-# Host-specific, because it holds a password hash. Until it is set, the snippet answers 403.
-import /etc/caddy/photos-auth.caddyfile
-
 # One site for every shiva.co name, so one certificate covers them all. Each service is a
 # matcher on its host name. Unknown names get a 404.
 *.shiva.co {
 	import public_tls
 	import security_headers
 	import home_networks
-	import lan_networks
 
 	@vault host vault.shiva.co
 	@router host router.shiva.co
@@ -163,11 +152,11 @@ import /etc/caddy/photos-auth.caddyfile
 		respond 403
 	}
 
-	# Only from the LAN allow-list (not the VPN): the router's admin page, on its homelab address. Its
+	# Only from the allow-listed networks (home and VPN): the router's admin page, on its homelab address. Its
 	# certificate is self-signed, so Caddy doesn't verify it on this hop. Closed loopback port 9 fails with a
 	# clean 502 instead of proxying into Caddy's own :443 listener when ROUTER_ADDRESS is unset.
 	handle @router {
-		handle @lan {
+		handle @home {
 			reverse_proxy https://{$ROUTER_ADDRESS:127.0.0.1:9} {
 				transport http {
 					tls_insecure_skip_verify
@@ -177,20 +166,19 @@ import /etc/caddy/photos-auth.caddyfile
 		respond 403
 	}
 
-	# Only from the LAN allow-list (not the VPN): the Wi-Fi access point's admin page, on its main-VLAN
+	# Only from the allow-listed networks (home and VPN): the Wi-Fi access point's admin page, on its main-VLAN
 	# address, reached through the router's rule for the server. The AP serves plain HTTP (default port 80).
 	handle @wifi {
-		handle @lan {
+		handle @home {
 			reverse_proxy http://{$AP_ADDRESS:127.0.0.1:9}
 		}
 		respond 403
 	}
 
-	# Only from the LAN allow-list (not the VPN), and behind a login: the photo review page at
-	# 127.0.0.1:8765, which has no authentication of its own and only listens on loopback.
+	# Only from the allow-listed networks (home and VPN): the photo review page at 127.0.0.1:8765.
+	# The page only listens on loopback.
 	handle @photos {
-		handle @lan {
-			import photos_auth
+		handle @home {
 			reverse_proxy 127.0.0.1:8765
 		}
 		respond 403
