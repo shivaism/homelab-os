@@ -37,6 +37,16 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q podman qemu-system-x86 qemu-utils ovmf e2fsprogs
 
+      - name: Allow bootc-image-builder to use bwrap
+        run: |
+          # Ubuntu 26.04 confines bwrap with an AppArmor profile (unpriv_bwrap) that denies
+          # the capabilities osbuild's mounts need ("mount: ... permission denied"). This is a
+          # throwaway runner, so switch the restriction off and unload the bwrap profiles.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          for f in /etc/apparmor.d/*bwrap*; do
+            [ -e "$f" ] && sudo apparmor_parser -R "$f" || true
+          done
+
       - name: Build the disk
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
