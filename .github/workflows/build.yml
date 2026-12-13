@@ -258,6 +258,17 @@ jobs:
           # happening to ship it.
           sudo apt-get install -y -q podman qemu-system-x86 qemu-utils ovmf e2fsprogs skopeo
 
+      - name: Allow bootc-image-builder to use bwrap
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        run: |
+          # Ubuntu 26.04 confines bwrap with an AppArmor profile (unpriv_bwrap) that denies
+          # the capabilities osbuild's mounts need ("mount: ... permission denied"). This is a
+          # throwaway runner, so switch the restriction off and unload the bwrap profiles.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          for f in /etc/apparmor.d/*bwrap*; do
+            [ -e "$f" ] && sudo apparmor_parser -R "$f" || true
+          done
+
       - name: Build the boot-test disk from the pushed candidate
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
         env:
@@ -272,6 +283,14 @@ jobs:
             printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
           fi
           scripts/build-qcow2.sh "$IMAGE:$VERSION_TAG" "$RUNNER_TEMP/boot-test" "homelab.boot_test=1 systemd.mask=systemd-hwdb-update.service"
+
+      - name: Show kernel security denials if the disk build failed
+        if: failure()
+        run: |
+          # A "permission denied" from the builder's mounts is usually AppArmor or the
+          # kernel; the denial is only in the kernel log.
+          sudo dmesg 2>/dev/null | grep -iE 'apparmor|denied' | tail -n 30 || true
+          sudo aa-status 2>/dev/null | head -n 20 || true
 
       - name: Boot the candidate under QEMU
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
