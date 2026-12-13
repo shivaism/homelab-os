@@ -6,16 +6,16 @@
 # ends the container: entrypoint.sh undoes the upgrade on the next start.
 if [ "${HOMELAB_PG_RESTORE:-}" = 1 ]; then
     echo "homelab-pg: restoring the dump into the new PostgreSQL $PG_MAJOR cluster"
-    (
-        set -eu
-        pg_restore --exit-on-error --no-owner --no-privileges \
-            -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$HOMELAB_PG_RESTORE_FILE"
-        psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'ANALYZE;' > /dev/null
-        touch "$PGDATA/.homelab-restore-complete"
-    ) || {
+    # An explicit && chain: set -e is ignored in a command list that is the left side of ||.
+    if pg_restore --exit-on-error --no-owner --no-privileges \
+            -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$HOMELAB_PG_RESTORE_FILE" \
+        && psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'ANALYZE;' > /dev/null \
+        && touch "$PGDATA/.homelab-restore-complete"; then
+        :
+    else
         echo "homelab-pg: the restore failed" >&2
         rm -f "$HOMELAB_PG_RESTORE_FILE"
         exit 1
-    }
+    fi
     rm -f "$HOMELAB_PG_RESTORE_FILE"
 fi
