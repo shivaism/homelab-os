@@ -28,6 +28,7 @@ grep -q 'respond .* 403' "$work/config/caddy-photos-auth.caddyfile" || fail "pho
 
 # A second run leaves edited files alone.
 printf '(lan_networks) {\n\t@lan remote_ip 192.0.2.0/24\n}\n' > "$work/config/caddy-lan.caddyfile"
+# shellcheck disable=SC2016  # a literal placeholder hash, nothing should expand
 printf '(photos_auth) {\n\tbasic_auth {\n\t\tshiva $2a$14$abc\n\t}\n}\n' > "$work/config/caddy-photos-auth.caddyfile"
 CADDY_CONFIG_DIR="$work/config" bash "$script" config
 grep -q '192.0.2.0/24' "$work/config/caddy-lan.caddyfile" || fail "an edited lan file was overwritten"
