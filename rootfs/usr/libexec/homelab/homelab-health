@@ -24,7 +24,77 @@ ROUTER_SSH_CONFIG="${HOMELAB_ROUTER_SSH_CONFIG:-/root/.ssh/config}"
 SMART_PENDING_DIR="$STATE/smart-pending"
 # uid:name of every rootless container user, each with its own podman-auto-update.service.
 USER_MANAGERS="901:caddy 902:vaultwarden 903:beszel 904:cloudflared 905:karakeep 907:miniflux"
+ETC_ROOT="${HOMELAB_ETC_ROOT:-/etc}"
+ETC_IGNORE_FILE="${HOMELAB_ETC_IGNORE_FILE:-/var/lib/homelab/config/etc-drift-ignore}"
+ETC_BASELINE="$STATE/etc-baseline"
 now="$(date +%s)"
+
+# etc_snapshot: one "<path><TAB><status>:<sha256>" line per file that differs from the image's
+# /etc defaults, sorted. `ostree admin config-diff` lists them (M modified, A added, D deleted,
+# paths relative to /etc); the hash makes a second edit to an already-modified file show up.
+# Volatile files are skipped, plus any extended regex in the host-only etc-drift-ignore file
+# (one per line, matched against the path relative to /etc). Fails if ostree does.
+etc_snapshot() {
+    local diff_out status path full sum extra=""
+    local ignore_re='^(\.updated|\.pwd\.lock|mtab|adjtime|resolv\.conf|ld\.so\.cache)$'
+    diff_out="$(ostree admin config-diff 2>/dev/null)" || return 1
+    if [ -r "$ETC_IGNORE_FILE" ]; then
+        extra="$(grep -vE '^[[:space:]]*(#|$)' "$ETC_IGNORE_FILE" | paste -sd'|' - || true)"
+    fi
+    while read -r status path; do
+        [ -n "$path" ] || continue
+        if printf '%s\n' "$path" | grep -qE "$ignore_re"; then continue; fi
+        # A pattern that is not valid makes grep fail, so the file is kept: fail towards alerting.
+        if [ -n "$extra" ] && printf '%s\n' "$path" | grep -qE "($extra)"; then continue; fi
+        if [ "$status" = D ]; then
+            sum=-
+        else
+            full="$ETC_ROOT/$path"
+            if [ -L "$full" ]; then
+                sum="link:$(readlink "$full")"
+            elif [ -f "$full" ]; then
+                sum="$(sha256sum "$full" | cut -d' ' -f1)"
+            else
+                sum=-
+            fi
+        fi
+        printf '%s\t%s:%s\n' "$path" "$status" "$sum"
+    done <<< "$diff_out" | LC_ALL=C sort
+}
+
+# etc_changes <baseline snapshot> <current snapshot>: prints +path (new), ~path (changed) and
+# -path (gone), one per line, sorted by path.
+etc_changes() {
+    awk -F'\t' '
+        NR == FNR { old[$1] = $2; next }
+        { cur[$1] = $2 }
+        END {
+            for (p in cur) { if (!(p in old)) print "+" p; else if (old[p] != cur[p]) print "~" p }
+            for (p in old) if (!(p in cur)) print "-" p
+        }' "$1" "$2" | LC_ALL=C sort -k1.2
+}
+
+# write_etc_baseline <image digest> <snapshot file>: the baseline is the snapshot under a header
+# naming the booted image, so a new image (whose defaults differ) starts a fresh one.
+write_etc_baseline() {
+    { printf 'image %s\n' "$1"; cat "$2"; } > "$ETC_BASELINE.tmp" && mv "$ETC_BASELINE.tmp" "$ETC_BASELINE"
+}
+
+# homelab-health --accept-etc-drift: after a deliberate /etc change, take the current state as
+# the baseline, so the alert clears. Run as root.
+if [ "${1:-}" = "--accept-etc-drift" ]; then
+    mkdir -p "$STATE"
+    accept_snap="$(mktemp)"
+    if ! etc_snapshot > "$accept_snap"; then
+        rm -f "$accept_snap"
+        echo "homelab-health: 'ostree admin config-diff' failed; baseline unchanged" >&2
+        exit 1
+    fi
+    write_etc_baseline "$(booted_digest)" "$accept_snap"
+    echo "homelab-health: /etc baseline updated ($(wc -l < "$accept_snap" | tr -d ' ') files differ from the image defaults)"
+    rm -f "$accept_snap"
+    exit 0
+fi
 
 ACTIVE_FILE="$(mktemp)"
 STATUS_FILE="$(mktemp)"
@@ -540,6 +610,55 @@ check_security() {
     fi
 }
 
+# Tampering with /etc. The image is immutable, so what a running system changes in /etc is
+# small and mostly deliberate. The first run (and the first run after each new image) records
+# what differs from the image defaults, and any later difference raises an alert; after a
+# deliberate change, 'homelab-health --accept-etc-drift' accepts it. The baseline is trust on
+# first use: it cannot tell if /etc was already altered when it was taken.
+check_config_drift() {
+    command -v ostree >/dev/null 2>&1 || return 0
+    local snap digest changes n shown
+    snap="$(mktemp)"
+    if ! etc_snapshot > "$snap"; then
+        rm -f "$snap"
+        raise etc-drift-unavailable low "'ostree admin config-diff' failed, so /etc is not being checked for changes"
+        note "⚠️ /etc drift: check unavailable"
+        return 0
+    fi
+    digest="$(booted_digest)"
+    if [ ! -r "$ETC_BASELINE" ] || [ "$(head -n 1 "$ETC_BASELINE")" != "image $digest" ]; then
+        write_etc_baseline "$digest" "$snap"
+        rm -f "$snap"
+        note "✅ /etc drift: baseline recorded for this image"
+        return 0
+    fi
+    changes="$(etc_changes <(tail -n +2 "$ETC_BASELINE") "$snap")"
+    rm -f "$snap"
+    if [ -z "$changes" ]; then
+        note "✅ /etc drift: none since the baseline"
+        return 0
+    fi
+    n="$(printf '%s\n' "$changes" | wc -l | tr -d ' ')"
+    shown="$(printf '%s\n' "$changes" | head -n 8 | paste -sd',' - | sed 's/,/, /g')"
+    [ "$n" -le 8 ] || shown="$shown (+$((n - 8)) more)"
+    raise etc-drift high "/etc changed from its baseline ($n): $shown. If you made this change, accept it with 'sudo /usr/libexec/homelab/homelab-health --accept-etc-drift'"
+    note "❌ /etc drift: $n changed"
+}
+
+# 'bootc usr-overlay' makes /usr writable until the next reboot, for the emergency key revoke
+# in the README. Anything written there can change the system's binaries without the image, so a
+# forgotten overlay is worth an alert, as is one an attacker made. Only /usr itself being an
+# overlay mount counts: the composefs root is an overlay too, but it is not mounted at /usr.
+check_usr_overlay() {
+    command -v findmnt >/dev/null 2>&1 || return 0
+    if [ "$(findmnt -n -o FSTYPE /usr 2>/dev/null || true)" = overlay ]; then
+        raise usr-overlay high "/usr is a writable overlay ('bootc usr-overlay'): changes there are lost at reboot. Merge any needed change into the image, then reboot to discard the overlay"
+        note "❌ /usr overlay: active"
+    else
+        note "✅ /usr overlay: none"
+    fi
+}
+
 write_status() {
     # Written to a temp file and renamed: the digest reads this file, and a run
     # overlapping the rewrite would otherwise email a truncated summary.
@@ -643,6 +762,9 @@ check_container_updates
 check_probes
 check_cert
 check_security
+section Integrity
+check_config_drift
+check_usr_overlay
 write_status
 send_alerts
 

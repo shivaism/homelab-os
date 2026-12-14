@@ -89,4 +89,64 @@ fi
 fw4_missing 'table inet banIP' || fail "a missing fw4 table was not noticed"
 fw4_missing '' || fail "an empty table list was not noticed"
 
+# Config drift between settings archives. make_archive <name> <firewall> [authorized_keys]
+# builds an archive shaped like sysupgrade -b output (members without a leading "./").
+make_archive() {
+    local name="$1" root="$work/arc-$1"
+    rm -rf "$root"
+    mkdir -p "$root/etc/config" "$root/etc/dropbear"
+    printf '%s\n' "$2" > "$root/etc/config/firewall"
+    printf 'unrelated %s\n' "$name" > "$root/etc/config/system"
+    printf 'root:x:0:0\n' > "$root/etc/passwd"
+    if [ -n "${3:-}" ]; then printf '%s\n' "$3" > "$root/etc/dropbear/authorized_keys"; fi
+    tar -C "$root" -czf "$work/$name.tar.gz" etc
+}
+
+make_archive same-a "config zone lan" "ssh-ed25519 AAAA test"
+make_archive same-b "config zone lan" "ssh-ed25519 AAAA test"
+[ -z "$(archive_drift "$work/same-a.tar.gz" "$work/same-b.tar.gz")" ] \
+    || fail "identical watched files were reported as changed, or an unwatched file was watched"
+
+make_archive changed "config zone wan" ""
+drift="$(archive_drift "$work/same-a.tar.gz" "$work/changed.tar.gz" | paste -sd' ' -)"
+[ "$drift" = "etc/config/firewall etc/dropbear/authorized_keys" ] \
+    || fail "a changed firewall and a removed key were not both reported: '$drift'"
+
+# End to end: backup_device alerts the night after a change, and not on the first run, nor when
+# nothing changed. ssh and the notifier are stubbed.
+base="$work/backups"
+mkdir -p "$work/meta"
+printf 'DISTRIB_RELEASE=test\n' > "$work/meta/openwrt_release"
+printf '{}\n' > "$work/meta/board.json"
+printf 'base-files\n' > "$work/meta/world"
+printf 'base-files-1\n' > "$work/meta/installed.txt"
+printf 'table inet fw4\n' > "$work/meta/nft-tables"
+printf '0\n' > "$work/meta/nft.rc"
+tar -C "$work/meta" -cf "$work/meta.tar" .
+cat > "$work/notify-stub" <<'EOF'
+#!/bin/bash
+printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$NOTIFY_LOG"
+EOF
+chmod +x "$work/notify-stub"
+export NOTIFY_LOG="$work/notify.log"
+: > "$NOTIFY_LOG"
+notify="$work/notify-stub"
+remote() {
+    case "$*" in
+        *sysupgrade*) cat "$STUB_ARCHIVE" ;;
+        *hb-bundle*) cat "$work/meta.tar" ;;
+    esac
+}
+
+stamp=20260101-0100; STUB_ARCHIVE="$work/same-a.tar.gz" backup_device router >/dev/null
+[ ! -s "$NOTIFY_LOG" ] || fail "the first backup alerted: $(cat "$NOTIFY_LOG")"
+stamp=20260102-0100; STUB_ARCHIVE="$work/same-b.tar.gz" backup_device router >/dev/null
+[ ! -s "$NOTIFY_LOG" ] || fail "an unchanged backup alerted: $(cat "$NOTIFY_LOG")"
+stamp=20260103-0100; STUB_ARCHIVE="$work/changed.tar.gz" backup_device router >/dev/null
+grep -q '^high.*Router config changed: router' "$NOTIFY_LOG" || fail "a config change did not alert: $(cat "$NOTIFY_LOG")"
+grep -q 'etc/config/firewall' "$NOTIFY_LOG" || fail "the alert did not name the changed file"
+if grep -q 'zone wan' "$NOTIFY_LOG"; then fail "the alert included file contents"; fi
+stamp=20260104-0100; STUB_ARCHIVE="$work/changed.tar.gz" backup_device router >/dev/null
+[ "$(wc -l < "$NOTIFY_LOG" | tr -d ' ')" = 1 ] || fail "the same change alerted twice"
+
 echo "router-backup: PASS"

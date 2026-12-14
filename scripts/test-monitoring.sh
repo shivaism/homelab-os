@@ -133,6 +133,22 @@ fi
 exec /usr/bin/stat "$@"
 EOF
 fi
+# ostree: `admin config-diff` prints the file named by STUB_OSTREE_DIFF (empty by default).
+cat > "$work/bin/ostree" <<'EOF'
+#!/bin/bash
+[ "${STUB_OSTREE_RC:-0}" = 0 ] || exit "$STUB_OSTREE_RC"
+[ -z "${STUB_OSTREE_DIFF:-}" ] || cat "$STUB_OSTREE_DIFF"
+EOF
+# findmnt: the filesystem type of /usr, empty when it is not a mount point.
+cat > "$work/bin/findmnt" <<'EOF'
+#!/bin/bash
+printf '%s\n' "${STUB_USR_FSTYPE:-}"
+EOF
+# bootc: only `status --json`, with the booted image digest from STUB_DIGEST.
+cat > "$work/bin/bootc" <<'EOF'
+#!/bin/bash
+printf '{"status":{"booted":{"image":{"imageDigest":"%s"}}}}\n' "${STUB_DIGEST:-sha256:one}"
+EOF
 cat > "$work/bin/journalctl" <<'EOF'
 #!/bin/bash
 exit 0
@@ -185,6 +201,80 @@ HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
 HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -q 'host firewall table (inet homelab) is not loaded' "$NOTIFY_LOG" || fail "missing firewall did not alert: $(cat "$NOTIFY_LOG")"
+
+# --- Test 1e: /etc drift and /usr overlay checks ---
+# The baseline is recorded on the first run, a later change alerts, --accept-etc-drift clears
+# it, a new image starts a new baseline, and a writable /usr overlay alerts.
+mkdir -p "$work/etc/ssh" "$work/etc/cron.d" "$work/etc-state"
+printf 'PermitRootLogin no\n' > "$work/etc/ssh/sshd_config"
+printf 'M    ssh/sshd_config\n' > "$work/diff-1"
+etc_run() {
+    : > "$NOTIFY_LOG"
+    rm -rf "$work/etc-state/alerts"
+    PATH="$work/bin:$PATH" \
+    NOTIFY_LOG="$NOTIFY_LOG" \
+    CURL_LOG="$CURL_LOG" \
+    HOMELAB_LIB="$libexec/lib.sh" \
+    HOMELAB_HEALTH_STATE="$work/etc-state" \
+    HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" \
+    HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" \
+    HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" \
+    HOMELAB_ETC_ROOT="$work/etc" \
+    HOMELAB_ETC_IGNORE_FILE="$work/etc-ignore" \
+        "$libexec/homelab-health" "$@"
+}
+
+STUB_OSTREE_DIFF="$work/diff-1" etc_run
+[ -s "$work/etc-state/etc-baseline" ] || fail "no /etc baseline was recorded"
+grep -q 'baseline recorded' "$work/etc-state/status.txt" || fail "the first run did not say it recorded a baseline"
+if grep -q 'etc-drift\|/etc changed' "$NOTIFY_LOG"; then fail "the first run alerted: $(cat "$NOTIFY_LOG")"; fi
+
+STUB_OSTREE_DIFF="$work/diff-1" etc_run
+grep -q '/etc drift: none' "$work/etc-state/status.txt" || fail "an unchanged /etc was not reported as clean"
+[ ! -s "$NOTIFY_LOG" ] || fail "an unchanged /etc alerted: $(cat "$NOTIFY_LOG")"
+
+# The same listed file with different content, plus a new file.
+printf 'PermitRootLogin yes\n' > "$work/etc/ssh/sshd_config"
+printf 'A    cron.d/evil\n' | cat "$work/diff-1" - > "$work/diff-2"
+printf '* * * * * root x\n' > "$work/etc/cron.d/evil"
+STUB_OSTREE_DIFF="$work/diff-2" etc_run
+grep -q '^high.*~ssh/sshd_config' "$NOTIFY_LOG" || fail "a changed file did not alert: $(cat "$NOTIFY_LOG")"
+grep -q '+cron.d/evil' "$NOTIFY_LOG" || fail "a new file was not named: $(cat "$NOTIFY_LOG")"
+if grep -q 'PermitRootLogin' "$NOTIFY_LOG"; then fail "the alert included file contents"; fi
+
+# A pattern in the ignore file silences a path; a bad pattern does not.
+printf '# comment\n^cron\\.d/\n' > "$work/etc-ignore"
+STUB_OSTREE_DIFF="$work/diff-2" etc_run
+if grep -q 'cron.d/evil' "$NOTIFY_LOG"; then fail "an ignored path was reported: $(cat "$NOTIFY_LOG")"; fi
+grep -q '~ssh/sshd_config' "$NOTIFY_LOG" || fail "ignoring one path hid another"
+printf '[unclosed\n' > "$work/etc-ignore"
+STUB_OSTREE_DIFF="$work/diff-2" etc_run 2>/dev/null
+grep -q '+cron.d/evil' "$NOTIFY_LOG" || fail "an invalid ignore pattern hid a change"
+rm -f "$work/etc-ignore"
+
+# Accepting takes the current state as the baseline.
+STUB_OSTREE_DIFF="$work/diff-2" etc_run --accept-etc-drift >/dev/null
+STUB_OSTREE_DIFF="$work/diff-2" etc_run
+[ ! -s "$NOTIFY_LOG" ] || fail "an accepted change still alerted: $(cat "$NOTIFY_LOG")"
+
+# A change the image caused (a new digest) is a new baseline, not an alert.
+printf 'A    cron.d/other\n' > "$work/diff-3"
+STUB_DIGEST=sha256:two STUB_OSTREE_DIFF="$work/diff-3" etc_run
+[ ! -s "$NOTIFY_LOG" ] || fail "a new image alerted instead of starting a new baseline: $(cat "$NOTIFY_LOG")"
+head -n 1 "$work/etc-state/etc-baseline" | grep -q 'image sha256:two' || fail "the baseline did not move to the new image"
+
+# A failing ostree is said at low priority, not ignored and not urgent.
+STUB_OSTREE_RC=1 etc_run
+grep -q '^low.*config-diff' "$NOTIFY_LOG" || fail "a failing config-diff was not reported: $(cat "$NOTIFY_LOG")"
+
+# A writable /usr overlay alerts; a plain mount does not.
+STUB_USR_FSTYPE=overlay etc_run
+grep -q '^high.*writable overlay' "$NOTIFY_LOG" || fail "a /usr overlay did not alert: $(cat "$NOTIFY_LOG")"
+STUB_USR_FSTYPE=xfs etc_run
+if grep -q 'overlay' "$NOTIFY_LOG"; then fail "a plain /usr alerted"; fi
 
 # --- Test 1c: a blocked Miniflux PostgreSQL upgrade raises an alert ---
 : > "$NOTIFY_LOG"

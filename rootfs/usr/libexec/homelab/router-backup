@@ -50,8 +50,28 @@ fw4_missing() {
     case "$1" in *"table inet fw4"*) return 1 ;; *) return 0 ;; esac
 }
 
+# Files in the settings archive where a change is worth a look: the firewall, DNS and DHCP
+# (dhcp holds the dnsmasq overrides, the obvious place to hijack DNS), the network, the SSH and
+# web logins and the keys they accept, accounts, and the places a script can be set to run at boot
+# or on a schedule. A change alerts once, the night after it is made.
+DRIFT_FILES="etc/config/firewall etc/config/dhcp etc/config/network etc/config/dropbear etc/config/uhttpd etc/config/rpcd etc/dropbear/authorized_keys etc/passwd etc/shadow etc/rc.local etc/crontabs/root"
+
+# archive_member_hash <archive> <member>: the member's SHA-256, or the hash of nothing if the
+# archive does not hold it, so a file added or removed reads as a change.
+archive_member_hash() {
+    tar -xOzf "$1" "$2" 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+
+# archive_drift <old archive> <new archive>: prints each DRIFT_FILES entry that differs.
+archive_drift() {
+    local f
+    for f in $DRIFT_FILES; do
+        [ "$(archive_member_hash "$1" "$f")" = "$(archive_member_hash "$2" "$f")" ] || printf '%s\n' "$f"
+    done
+}
+
 backup_device() {
-    local alias="$1" dir="$base/$1" tmp tables nft_rc
+    local alias="$1" dir="$base/$1" tmp tables nft_rc drift
     mkdir -p "$dir" || return 1
     tmp="$(mktemp -d "$dir/.tmp-XXXXXX")" || return 1
     # The archive is created on the device's /tmp, which is cleaned up on the device either
@@ -131,6 +151,17 @@ backup_device() {
     # A snapshot must be a readable archive and must name packages, or it's not kept.
     tar -tzf "$tmp/settings.tar.gz" >/dev/null || { rm -rf "$tmp"; return 1; }
     [ -s "$tmp/world" ] || { rm -rf "$tmp"; return 1; }
+    # Compared with the last snapshot before this one replaces it (a rerun in the same minute
+    # replaces the stamp that latest points at, which is why this comes first). The first run
+    # has nothing to compare with. The names go in the alert, never the contents.
+    if [ -r "$dir/latest/settings.tar.gz" ]; then
+        drift="$(archive_drift "$dir/latest/settings.tar.gz" "$tmp/settings.tar.gz" | paste -sd' ' -)"
+        if [ -n "$drift" ]; then
+            "$notify" high "Router config changed: $alias" \
+                "Since the last backup these files changed on $alias: $drift. If you made the change, nothing more is needed. If not, treat the device as compromised: compare the snapshots in $dir." \
+                || echo "could not send the config-change alert for $alias" >&2
+        fi
+    fi
     # A second run in the same minute must replace the existing stamp directory, not
     # move this one inside it. mv -T refuses to replace a non-empty directory, so the
     # old stamp is removed first; a run in a new minute never finds one.

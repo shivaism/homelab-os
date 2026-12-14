@@ -29,7 +29,7 @@ Monitoring, remote access, sync, mirrors, and keys are coordination. If coordina
 
 | Role | Platform | Essence | Tenants |
 |---|---|---|---|
-| **Floor** | Router | Must hold before and without everything else | `dnsmasq` (split-horizon DNS, DoH upstream), DHCP, `fw4`, chrony NTP, CrowdSec and banIP at the edge, the `wg-home` peer |
+| **Floor** | Router | Must hold before and without everything else | `dnsmasq` (split-horizon DNS, DoH upstream), DHCP, `fw4`, chrony NTP, banIP at the edge, the `wg-home` peer |
 | **Workhorse** | Server | Holds the data, serves the household at LAN speed | Caddy, Vaultwarden, Karakeep, the photos pipeline, Samba, `drive-sync`, every backup producer, `homelab-health` |
 | **Witness** | VM | Independent of the house; sees the truth when the house cannot | WireGuard entry point, Google account mirrors, `repo-copy`, `vm-health`, and `beszel-agent` (SSH-mode sensor polled over `wg-home`) |
 
@@ -100,7 +100,7 @@ These hold regardless of placement:
 
 | Service | Placement | Deciding question |
 |---|---|---|
-| DNS, DHCP, `fw4`, NTP, edge CrowdSec/banIP | Router | 1 — must run without everything else |
+| DNS, DHCP, `fw4`, NTP, edge banIP | Router | 1 — must run without everything else |
 | Beszel agent on router and AP | Router / AP | 3 — witness's sensors; the satellite carries nothing else |
 | Caddy, Vaultwarden, Karakeep, Beszel hub, photos pipeline, Samba | Server | 4 — data gravity, LAN-speed UI (plus API-key-only `cloudflared` sync for Karakeep and split-horizon read-only/no-logs `cloudflared` + Access view for Beszel), and alerting stays with `healthchecks.io` / `vm-health` |
 | `drive-sync`, restic, cold backup, router backup | Server | 4 — backup producers sit where the data is |
