@@ -22,6 +22,13 @@ AddCapability=DAC_OVERRIDE
 AddCapability=FOWNER
 AddCapability=SETGID
 AddCapability=SETUID
+# Read-only root. Besides the data volume, two paths need to be writable:
+# - the socket directory, a small tmpfs (the image creates it in its own filesystem otherwise);
+# - /tmp, where entrypoint.sh stages the dump during a major upgrade. It is an anonymous volume on
+#   disk, not a tmpfs: a tmpfs is RAM and counts against MemoryMax, and a large dump would not fit.
+ReadOnly=true
+Tmpfs=/var/run/postgresql:rw,size=1m,mode=1777
+Volume=/tmp
 PidsLimit=256
 # Probe TCP 127.0.0.1:5432 so Notify=healthy waits until initdb's temporary socket-only server finishes.
 HealthCmd=pg_isready -h 127.0.0.1 -p 5432 -U miniflux -d miniflux

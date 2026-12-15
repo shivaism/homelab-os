@@ -10,11 +10,15 @@ AutoUpdate=registry
 Pod=karakeep.pod
 RunInit=true
 # Renders pages from arbitrary sites, so it gets the least privilege that still works: no
-# capabilities (the entrypoint runs Chromium with --no-sandbox, which needs none) and no way
-# to gain any. Not ReadOnly: Chromium writes its profile and crash dumps under the home
-# directory and /tmp, and the image does not say where.
+# capabilities (the entrypoint runs Chromium with --no-sandbox, which needs none), no way
+# to gain any, and a read-only root. Everything Chromium writes (its profile, font cache, NSS
+# database and crash dumps) lands under /tmp, so that is the one writable path. It is a RAM-backed
+# tmpfs, capped so a runaway cache cannot eat the memory limit, and it starts empty on every
+# restart, as the writable layer did before.
 NoNewPrivileges=true
 DropCapability=ALL
+ReadOnly=true
+Tmpfs=/tmp:rw,size=256m,mode=1777
 # karakeep-chrome's entrypoint manages --no-sandbox and port 9222 forwarding internally.
 Exec=--disable-gpu --disable-dev-shm-usage --hide-scrollbars --disable-blink-features=AutomationControlled --disable-features=OptimizationGuideModelDownloading,OptimizationHintsFetching,Translate,MediaRouter --window-size=1440,900
 PidsLimit=512
