@@ -27,7 +27,7 @@ AddCapability=SETUID
 # - /tmp, where entrypoint.sh stages the dump during a major upgrade. It is an anonymous volume on
 #   disk, not a tmpfs: a tmpfs is RAM and counts against MemoryMax, and a large dump would not fit.
 ReadOnly=true
-Tmpfs=/var/run/postgresql:rw,size=1m,mode=1777
+Tmpfs=/run/postgresql:rw,size=1m,mode=1777
 Volume=/tmp
 PidsLimit=256
 # Probe TCP 127.0.0.1:5432 so Notify=healthy waits until initdb's temporary socket-only server finishes.
