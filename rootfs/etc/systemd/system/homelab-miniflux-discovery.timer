@@ -2,9 +2,10 @@
 Description=Curate daily Small Web discovery feed with Gemini
 
 [Timer]
-# Daily at 05:50 KST, before 06:00 Karakeep sync and 06:05 Miniflux summarisation.
-# Not Persistent: skips catch-up right at boot while containers are still starting.
-OnCalendar=*-*-* 05:50:00
+# Daily at 17:50 KST, before the 18:00 Karakeep sync, so the day's picks are fresh
+# for evening reading. Not Persistent: skips catch-up right at boot while containers
+# are still starting.
+OnCalendar=*-*-* 17:50:00
 
 [Install]
 WantedBy=timers.target
