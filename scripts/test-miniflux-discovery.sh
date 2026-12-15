@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Unit tests for miniflux-discovery:
 #   - --dry-run writes no output Atom XML, no state files, and triggers no Miniflux refresh
-#   - Live run parses Atom + RSS 2.0 feeds, deduplicates URLs, sends interests + paginated
-#     Karakeep library to Gemini, writes Atom XML, and calls PUT /v1/feeds/{id}/refresh
+#   - Live run parses Atom + RSS 2.0 feeds, deduplicates URLs, sends interests + the
+#     tech cap + paginated Karakeep library to Gemini, writes Atom XML, and calls
+#     PUT /v1/feeds/{id}/refresh
 #   - Re-run skips previously picked URLs via seen-urls.json while preserving rolling feed entries
 #   - Transient Gemini 503 defers cleanly (exit 0) without clobbering existing Atom XML
 #
@@ -206,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             assert "Homelab Small Web Discovery" not in prompt, prompt
             assert "Karakeep Unlisted" not in prompt, prompt
             assert "Indian politics" in prompt, prompt
+            assert "At most 4 of the picks" in prompt, prompt
             self._record("POST", self.path, {"prompt": prompt})
 
             def pick(marker):

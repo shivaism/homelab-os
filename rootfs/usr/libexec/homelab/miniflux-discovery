@@ -6,8 +6,9 @@ Web) so no single feed can fill the quota and starve the rest, skips URLs picked
 within DISCOVERY_SEEN_DAYS (default 30) or rejected by Gemini DISCOVERY_MAX_ATTEMPTS
 (default 3) times, loads unarchived Karakeep bookmarks and subscribed Miniflux feeds
 for taste context, asks Gemini in one batch call to pick the top DISCOVERY_MAX_ITEMS
-(default 20), writes a rolling Atom 1.0 feed to DISCOVERY_OUTPUT for Caddy :443
-(LAN/VPN-only) / Miniflux, and triggers a feed refresh.
+(default 12) while capping technology/software picks at DISCOVERY_TECH_MAX (default 4),
+writes a rolling Atom 1.0 feed to DISCOVERY_OUTPUT for Caddy :443 (LAN/VPN-only) /
+Miniflux, and triggers a feed refresh.
 
 Usage: miniflux-discovery [--dry-run]
 """
@@ -29,8 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "homelab"))
 from ai_common import TransientHttpError, api_request, parse_env_file  # noqa: E402
 
 DEFAULT_INTERESTS = (
-    "tech, homelabbing, self-hosting, history, philosophy, travel, "
-    "fitness, longevity, Indian politics, living in Korea, general knowledge, product management"
+    "history, philosophy, travel, fitness, longevity, Indian politics, "
+    "living in Korea, general knowledge, product management, "
+    "homelabbing, self-hosting"
 )
 TAG_STRIP_RE = re.compile(r"<[^>]+>")
 WS_RE = re.compile(r"\s+")
@@ -105,6 +107,7 @@ def load_config() -> dict[str, str]:
         "DISCOVERY_MAX_ITEMS",
         "DISCOVERY_MAX_CANDIDATES",
         "DISCOVERY_MAX_ATTEMPTS",
+        "DISCOVERY_TECH_MAX",
         "DISCOVERY_KEEP_DAYS",
         "DISCOVERY_SEEN_DAYS",
         "DISCOVERY_INTERESTS",
@@ -331,6 +334,7 @@ def rank_with_gemini(
     library: list[str],
     candidates: list[dict[str, str]],
     max_items: int,
+    max_tech: int,
 ) -> list[tuple[dict[str, str], str]]:
     lines = []
     for idx, item in enumerate(candidates, 1):
@@ -345,7 +349,10 @@ def rank_with_gemini(
         f"Subscribed RSS feeds: {feeds_block}\n\n"
         f"Saved Karakeep library (★ = favourited):\n{lib_block}\n\n"
         f"Select up to {max_items} of the strongest, most substantive articles below "
-        "(skip shallow meta-posts, link-only fluff, or off-topic noise).\n\n"
+        "(skip shallow meta-posts, link-only fluff, or off-topic noise).\n"
+        f"At most {max_tech} of the picks may cover technology, software development, "
+        "or computing (including homelab and self-hosting); when strong candidates "
+        "exceed that, prefer the best non-tech articles.\n\n"
         "Candidates:\n" + "\n".join(lines)
     )
     payload = {
@@ -506,6 +513,7 @@ def main() -> int:
     max_attempts = parse_positive_int(
         "DISCOVERY_MAX_ATTEMPTS", cfg.get("DISCOVERY_MAX_ATTEMPTS", "3")
     )
+    max_tech = parse_nonneg_int("DISCOVERY_TECH_MAX", cfg.get("DISCOVERY_TECH_MAX", "4"))
     keep_days = parse_positive_int("DISCOVERY_KEEP_DAYS", cfg.get("DISCOVERY_KEEP_DAYS", "7"))
     seen_days = parse_positive_int("DISCOVERY_SEEN_DAYS", cfg.get("DISCOVERY_SEEN_DAYS", "30"))
     now = parse_nonneg_int("DISCOVERY_NOW", cfg.get("DISCOVERY_NOW", str(int(time.time()))))
@@ -575,6 +583,7 @@ def main() -> int:
             library,
             candidates,
             max_items,
+            max_tech,
         )
     except TransientHttpError as exc:
         print(f"miniflux-discovery: deferred (transient Gemini error): {exc}", file=sys.stderr)
