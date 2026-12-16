@@ -444,7 +444,8 @@ grep -qE 'picked=[1-9]' "$work/7a.out" || fail "7a: recovered run picked nothing
 printf '2' > "$work/bad_replies"; printf 'badjson' > "$work/bad_mode"
 : > "$work/reqs.jsonl"
 DISCOVERY_NOW=10040000 "$script" > "$work/7b.out" 2> "$work/7b.err" || fail "run did not recover from two malformed replies: $(cat "$work/7b.err")"
-grep -q 'retrying (1/3)' "$work/7b.err" && grep -q 'retrying (2/3)' "$work/7b.err" || fail "7b: missing retry messages: $(cat "$work/7b.err")"
+grep -q 'retrying (1/3)' "$work/7b.err" || fail "7b: missing first retry message: $(cat "$work/7b.err")"
+grep -q 'retrying (2/3)' "$work/7b.err" || fail "7b: missing second retry message: $(cat "$work/7b.err")"
 [ "$(posts)" = 3 ] || fail "7b: expected 3 Gemini calls, saw $(posts)"
 
 # 7c. Three bad replies in a row fail the run, name the finish reason, and leave the Atom alone.
