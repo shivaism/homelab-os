@@ -549,7 +549,7 @@ def main() -> int:
     cfg = load_config()
     raw_feeds = cfg.get("DISCOVERY_FEEDS") or "https://kagi.com/api/v1/smallweb/feed/"
     feed_urls = [u.strip() for u in raw_feeds.split(",") if u.strip()]
-    max_items = parse_positive_int("DISCOVERY_MAX_ITEMS", cfg.get("DISCOVERY_MAX_ITEMS", "20"))
+    max_items = parse_positive_int("DISCOVERY_MAX_ITEMS", cfg.get("DISCOVERY_MAX_ITEMS", "12"))
     max_candidates = parse_positive_int(
         "DISCOVERY_MAX_CANDIDATES", cfg.get("DISCOVERY_MAX_CANDIDATES", "120")
     )

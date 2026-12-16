@@ -462,4 +462,12 @@ grep -q 'gave up after 3 attempts' "$work/7c.err" || fail "7c: missing give-up m
 [ "$(cat "$DISCOVERY_OUTPUT")" = "$before_xml" ] || fail "7c: failed run altered existing Atom XML"
 rm -f "$work/bad_replies" "$work/bad_mode"
 
+# --- 8. With DISCOVERY_MAX_ITEMS unset, Gemini is asked for the documented 12 ---
+printf 'DISCOVERY_FEEDS=http://127.0.0.1:%s/smallweb.xml,http://127.0.0.1:%s/extra.rss\n' "$port" "$port" \
+    > "$work/discovery.env"
+rm -rf "$work/state"
+: > "$work/reqs.jsonl"
+DISCOVERY_NOW=10060000 "$script" --dry-run > /dev/null 2> "$work/8.err" || fail "8: dry-run failed: $(cat "$work/8.err")"
+grep -q 'Select up to 12 of the strongest' "$work/reqs.jsonl" || fail "8: default item cap is not 12"
+
 echo "PASS: all miniflux-discovery checks passed"
