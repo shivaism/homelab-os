@@ -6,6 +6,8 @@
 #     PUT /v1/feeds/{id}/refresh
 #   - Re-run skips previously picked URLs via seen-urls.json while preserving rolling feed entries
 #   - Transient Gemini 503 defers cleanly (exit 0) without clobbering existing Atom XML
+#   - A cut-off or malformed Gemini reply is retried (3 attempts); the run fails only after
+#     the last one, naming the finish reason, and leaves the Atom XML alone
 #
 # Usage: scripts/test-miniflux-discovery.sh
 set -euo pipefail
@@ -210,6 +212,25 @@ class Handler(BaseHTTPRequestHandler):
             assert "At most 4 of the picks" in prompt, prompt
             self._record("POST", self.path, {"prompt": prompt})
 
+            # Unusable replies on demand: bad_replies holds how many are left, bad_mode says how
+            # they fail ("length": cut off with finish_reason=length; "badjson": stops mid-JSON).
+            bad = work / "bad_replies"
+            if bad.exists() and int(bad.read_text() or "0") > 0:
+                bad.write_text(str(int(bad.read_text()) - 1))
+                if (work / "bad_mode").read_text().strip() == "length":
+                    reply, finish = '{"picks": [{"id": 1, "reason": "Fits', "length"
+                else:
+                    reply, finish = '{"picks": [{"id": 1, "reason": "Fits"}', "stop"
+                body = json.dumps(
+                    {"choices": [{"finish_reason": finish, "message": {"content": reply}}]}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             def pick(marker):
                 for line in prompt.splitlines():
                     if marker in line:
@@ -283,6 +304,8 @@ export KARAKEEP_API_URL="http://127.0.0.1:${port}/api/v1"
 export DISCOVERY_OUTPUT="$work/out/smallweb.xml"
 export DISCOVERY_STATE_DIR="$work/state"
 export DISCOVERY_NOW="10000000"
+# No pause between Gemini retries: the tests below force several.
+export DISCOVERY_GEMINI_RETRY_DELAY="0"
 
 # --- 1. --dry-run sends no refresh and creates no output or state files ---
 : > "$work/reqs.jsonl"
@@ -404,5 +427,38 @@ prompt = next(r["body"]["prompt"] for r in reqs if r["method"] == "POST")
 assert "fit.example" in prompt, prompt
 assert "cats.example" not in prompt, prompt
 PY
+
+# --- 7. A cut-off or malformed Gemini reply is retried, and only fails after 3 attempts ---
+posts() { grep -c '"method": "POST"' "$work/reqs.jsonl" || true; }
+
+# 7a. One reply cut off at max_tokens (finish_reason=length), then a good one: the run succeeds.
+printf '1' > "$work/bad_replies"; printf 'length' > "$work/bad_mode"
+: > "$work/reqs.jsonl"
+DISCOVERY_NOW=10030000 "$script" > "$work/7a.out" 2> "$work/7a.err" || fail "run did not recover from one cut-off reply: $(cat "$work/7a.err")"
+grep -q 'unusable Gemini reply, retrying (1/3)' "$work/7a.err" || fail "7a: missing retry message: $(cat "$work/7a.err")"
+grep -q 'cut off at max_tokens=4096' "$work/7a.err" || fail "7a: missing cut-off reason: $(cat "$work/7a.err")"
+[ "$(posts)" = 2 ] || fail "7a: expected 2 Gemini calls, saw $(posts)"
+grep -qE 'picked=[1-9]' "$work/7a.out" || fail "7a: recovered run picked nothing: $(cat "$work/7a.out")"
+
+# 7b. Two malformed replies (valid JSON never closes), then a good one: still succeeds.
+printf '2' > "$work/bad_replies"; printf 'badjson' > "$work/bad_mode"
+: > "$work/reqs.jsonl"
+DISCOVERY_NOW=10040000 "$script" > "$work/7b.out" 2> "$work/7b.err" || fail "run did not recover from two malformed replies: $(cat "$work/7b.err")"
+grep -q 'retrying (1/3)' "$work/7b.err" && grep -q 'retrying (2/3)' "$work/7b.err" || fail "7b: missing retry messages: $(cat "$work/7b.err")"
+[ "$(posts)" = 3 ] || fail "7b: expected 3 Gemini calls, saw $(posts)"
+
+# 7c. Three bad replies in a row fail the run, name the finish reason, and leave the Atom alone.
+printf '3' > "$work/bad_replies"
+: > "$work/reqs.jsonl"
+before_xml="$(cat "$DISCOVERY_OUTPUT")"
+if DISCOVERY_NOW=10050000 "$script" > "$work/7c.out" 2> "$work/7c.err"; then
+    fail "7c: run succeeded with three malformed replies"
+fi
+grep -q 'Gemini ranking failed' "$work/7c.err" || fail "7c: missing failure message: $(cat "$work/7c.err")"
+grep -q 'finish_reason=stop' "$work/7c.err" || fail "7c: failure does not name the finish reason: $(cat "$work/7c.err")"
+grep -q 'gave up after 3 attempts' "$work/7c.err" || fail "7c: missing give-up message: $(cat "$work/7c.err")"
+[ "$(posts)" = 3 ] || fail "7c: expected 3 Gemini calls, saw $(posts)"
+[ "$(cat "$DISCOVERY_OUTPUT")" = "$before_xml" ] || fail "7c: failed run altered existing Atom XML"
+rm -f "$work/bad_replies" "$work/bad_mode"
 
 echo "PASS: all miniflux-discovery checks passed"

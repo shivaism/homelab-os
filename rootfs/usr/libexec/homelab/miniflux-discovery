@@ -39,6 +39,12 @@ WS_RE = re.compile(r"\s+")
 FENCE_START_RE = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
 FENCE_END_RE = re.compile(r"\s*```$")
 
+# Room for the picks plus any reasoning tokens the model spends first: some Gemini models count
+# those against max_tokens, and a reply cut off mid-JSON failed a whole run at 2000.
+GEMINI_MAX_TOKENS = 4096
+# One call plus two retries when the reply cannot be used (cut off, or not valid JSON).
+GEMINI_ATTEMPTS = 3
+
 
 def parse_positive_int(name: str, raw: str) -> int:
     try:
@@ -53,6 +59,16 @@ def parse_positive_int(name: str, raw: str) -> int:
 def parse_nonneg_int(name: str, raw: str) -> int:
     try:
         val = int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"miniflux-discovery: invalid {name}: {raw}") from exc
+    if val < 0:
+        raise SystemExit(f"miniflux-discovery: invalid {name}: {raw}")
+    return val
+
+
+def parse_nonneg_float(name: str, raw: str) -> float:
+    try:
+        val = float(raw)
     except ValueError as exc:
         raise SystemExit(f"miniflux-discovery: invalid {name}: {raw}") from exc
     if val < 0:
@@ -114,6 +130,7 @@ def load_config() -> dict[str, str]:
         "DISCOVERY_OUTPUT",
         "DISCOVERY_STATE_DIR",
         "DISCOVERY_NOW",
+        "DISCOVERY_GEMINI_RETRY_DELAY",
     )
     for key in env_keys:
         if key in os.environ and os.environ[key].strip():
@@ -335,6 +352,7 @@ def rank_with_gemini(
     candidates: list[dict[str, str]],
     max_items: int,
     max_tech: int,
+    retry_delay: float = 3.0,
 ) -> list[tuple[dict[str, str], str]]:
     lines = []
     for idx, item in enumerate(candidates, 1):
@@ -358,7 +376,7 @@ def rank_with_gemini(
     payload = {
         "model": model,
         "temperature": 0.2,
-        "max_tokens": 2000,
+        "max_tokens": GEMINI_MAX_TOKENS,
         "response_format": {"type": "json_object"},
         "messages": [
             {
@@ -373,23 +391,48 @@ def rank_with_gemini(
         ],
     }
     url = f"{base_url.rstrip('/')}/chat/completions"
-    _, raw = api_request(
-        "POST",
-        url,
-        headers={"Authorization": f"Bearer {api_key}"},
-        payload=payload,
-        timeout=90,
-        retry_statuses=(429, 500, 502, 503, 504),
-    )
-    body = json.loads(raw)
-    choices = body.get("choices") or []
-    if not choices or not isinstance(choices[0], dict):
-        raise ValueError("Gemini response missing choices")
-    content = (choices[0].get("message") or {}).get("content")
-    if not isinstance(content, str) or not content.strip():
-        raise ValueError("Gemini response missing message content")
 
-    parsed = parse_picks_json(content, len(candidates), max_items)
+    def attempt() -> list[tuple[int, str]]:
+        _, raw = api_request(
+            "POST",
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            payload=payload,
+            timeout=90,
+            retry_statuses=(429, 500, 502, 503, 504),
+        )
+        body = json.loads(raw)
+        choices = body.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            raise ValueError("Gemini response missing choices")
+        finish = choices[0].get("finish_reason")
+        content = (choices[0].get("message") or {}).get("content")
+        if finish == "length":
+            raise ValueError(f"Gemini reply was cut off at max_tokens={GEMINI_MAX_TOKENS}")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError(f"Gemini response missing message content (finish_reason={finish})")
+        try:
+            return parse_picks_json(content, len(candidates), max_items)
+        except ValueError as exc:
+            # JSONDecodeError is a ValueError; name the finish reason so the journal shows why.
+            raise ValueError(f"{exc} (finish_reason={finish})") from exc
+
+    # A malformed or cut-off reply is usually a one-off, so ask again before failing the run.
+    # HTTP errors are not retried here: api_request already retries 429/5xx, and TransientHttpError
+    # or any other RuntimeError goes straight to the caller.
+    for number in range(1, GEMINI_ATTEMPTS + 1):
+        try:
+            parsed = attempt()
+            break
+        except ValueError as exc:
+            if number == GEMINI_ATTEMPTS:
+                raise ValueError(f"{exc}; gave up after {GEMINI_ATTEMPTS} attempts") from exc
+            print(
+                f"miniflux-discovery: unusable Gemini reply, retrying "
+                f"({number}/{GEMINI_ATTEMPTS}): {exc}",
+                file=sys.stderr,
+            )
+            time.sleep(retry_delay)
     return [(candidates[cid - 1], reason) for cid, reason in parsed]
 
 
@@ -517,6 +560,9 @@ def main() -> int:
     keep_days = parse_positive_int("DISCOVERY_KEEP_DAYS", cfg.get("DISCOVERY_KEEP_DAYS", "7"))
     seen_days = parse_positive_int("DISCOVERY_SEEN_DAYS", cfg.get("DISCOVERY_SEEN_DAYS", "30"))
     now = parse_nonneg_int("DISCOVERY_NOW", cfg.get("DISCOVERY_NOW", str(int(time.time()))))
+    retry_delay = parse_nonneg_float(
+        "DISCOVERY_GEMINI_RETRY_DELAY", cfg.get("DISCOVERY_GEMINI_RETRY_DELAY", "3")
+    )
     interests = cfg.get("DISCOVERY_INTERESTS") or DEFAULT_INTERESTS
     output_path = Path(cfg.get("DISCOVERY_OUTPUT") or "/var/lib/homelab-discovery/smallweb.xml")
     state_dir = Path(cfg["DISCOVERY_STATE_DIR"])
@@ -584,6 +630,7 @@ def main() -> int:
             candidates,
             max_items,
             max_tech,
+            retry_delay,
         )
     except TransientHttpError as exc:
         print(f"miniflux-discovery: deferred (transient Gemini error): {exc}", file=sys.stderr)
