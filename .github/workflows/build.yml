@@ -10,7 +10,6 @@ on:
       - "containers/caddy/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/build-caddy.yml"
-      - ".github/workflows/boot-test.yml"
       - ".github/dependabot.yml"
       - ".github/lint/**"
   push:
@@ -23,7 +22,6 @@ on:
       - "containers/caddy/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/build-caddy.yml"
-      - ".github/workflows/boot-test.yml"
       - ".github/dependabot.yml"
       - ".github/lint/**"
   # Weekly rebuild, Thursday 02:00 KST (Wednesday 17:00 UTC). It publishes only
