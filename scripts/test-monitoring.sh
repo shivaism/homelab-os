@@ -201,6 +201,7 @@ HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
 HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -q 'host firewall table (inet homelab) is not loaded' "$NOTIFY_LOG" || fail "missing firewall did not alert: $(cat "$NOTIFY_LOG")"
+grep -q '^  ❌ host firewall: NOT loaded$' "$work/health-state/status.txt" || fail "missing firewall not shown as ❌: $(cat "$work/health-state/status.txt")"
 
 # --- Test 1e: /etc drift and /usr overlay checks ---
 # The baseline is recorded on the first run, a later change alerts, --accept-etc-drift clears
@@ -734,6 +735,7 @@ grep -q 'https://dashboard.shiva.co/' "$CURL_LOG" || fail "missing beszel-hub HT
 grep -q 'https://read.shiva.co/healthcheck' "$CURL_LOG" || fail "missing miniflux HTTPS probe"
 awk '/failed units:/{fu=NR} /  ✅ internet$/{in_r=NR} /  ✅ vaultwarden$/{vw=NR} /  ✅ karakeep$/{kk=NR} /  ✅ caddy-health$/{ch=NR} /  ✅ beszel-hub$/{bh=NR} /  ✅ miniflux$/{mf=NR} /certificate \*\.example\.com: expires 2099-12-31/{ct=NR} END{exit !(fu && in_r && vw && kk && ch && bh && mf && ct && fu < in_r && in_r < vw && vw < kk && kk < ch && ch < bh && bh < mf && mf < ct)}' \
     "$work/health-state/status.txt" || fail "Services order wrong: $(cat "$work/health-state/status.txt")"
+grep -q '^  ✅ host firewall$' "$work/health-state/status.txt" || fail "loaded firewall not shown as ✅: $(cat "$work/health-state/status.txt")"
 
 touch "$work/secrets/cloudflared.json.cred"
 : > "$CURL_LOG"

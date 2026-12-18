@@ -692,10 +692,10 @@ write_status() {
 check_firewall() {
     command -v nft >/dev/null 2>&1 || return 0
     if nft list table inet homelab >/dev/null 2>&1; then
-        note "host firewall: loaded"
+        note "✅ host firewall"
     else
         raise firewall-missing high "The host firewall table (inet homelab) is not loaded; check 'systemctl status nftables.service'"
-        note "host firewall: NOT loaded"
+        note "❌ host firewall: NOT loaded"
     fi
 }
 
