@@ -1,11 +1,14 @@
 #!/bin/bash
 # Sends one alert, and always writes it to the journal.
-# Usage: homelab-notify <urgent|high|default|low> <title> <message>
+# Usage: homelab-notify <urgent|high|default|low|report> <title> <message>
 #
 # Channels, each used only when configured. Config files are kept out of the image,
 # since the image is public.
-#   ntfy:  /var/lib/homelab/alerting/ntfy-topic. Every priority.
-#   email: /var/lib/homelab/alerting/alert-email and /var/lib/homelab/alerting/msmtprc. urgent, high and default (the weekly digest).
+#   ntfy:  /var/lib/homelab/alerting/ntfy-topic. Every priority except report.
+#   email: /var/lib/homelab/alerting/alert-email and /var/lib/homelab/alerting/msmtprc. urgent, high,
+#          default and report.
+# report is the weekly digest: it lists SSH logins with source addresses, banned IPs and the VM's
+# status, and an ntfy.sh topic is public to anyone who learns its name, so it goes by email only.
 # Exits non-zero if a configured channel fails, so callers can retry. A retry can
 # resend a message that already reached one channel.
 set -u
@@ -33,7 +36,7 @@ esac
 
 logger -t homelab-notify -p user.warning -- "[$priority] $title: $message"
 
-if [ -r "$ALERTING_DIR/ntfy-topic" ]; then
+if [ "$priority" != report ] && [ -r "$ALERTING_DIR/ntfy-topic" ]; then
     topic="$(tr -d '[:space:]' < "$ALERTING_DIR/ntfy-topic")"
     case "$topic" in
         ''|*[!A-Za-z0-9_-]*)
@@ -55,7 +58,7 @@ if [ -r "$ALERTING_DIR/ntfy-topic" ]; then
 fi
 
 case "$priority" in
-    urgent|high|default)
+    urgent|high|default|report)
         if [ -r "$ALERTING_DIR/alert-email" ] && [ -r "$ALERTING_DIR/msmtprc" ]; then
             to="$(tr -d '[:space:]' < "$ALERTING_DIR/alert-email")"
             # The sender's address is the account msmtp sends as, from the msmtprc's from line.

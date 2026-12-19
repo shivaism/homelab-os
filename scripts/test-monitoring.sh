@@ -408,6 +408,12 @@ fi
 grep -q 'url = "https://ntfy.sh/super-secret-topic"' "$CURL_CONFIG_LOG" \
     || fail "curl did not receive ntfy topic URL via -K"
 [ "$(cat "$CURL_STDIN_LOG")" = "Test body" ] || fail "curl did not receive message body on stdin"
+# report (the weekly digest) never goes to ntfy: email only.
+: > "$CURL_LOG"
+PATH="$work/bin:$PATH" CURL_LOG="$CURL_LOG" CURL_CONFIG_LOG="$CURL_CONFIG_LOG" \
+    CURL_STDIN_LOG="$CURL_STDIN_LOG" HOMELAB_ALERTING_DIR="$work/alerting" \
+    "$libexec/homelab-notify" report "Weekly Report" "ssh login from 203.0.113.9"
+[ -s "$CURL_LOG" ] && fail "the weekly report was sent to ntfy"
 : > "$work/alerting/ntfy-topic"
 if PATH="$work/bin:$PATH" CURL_LOG="$CURL_LOG" HOMELAB_ALERTING_DIR="$work/alerting" \
     "$libexec/homelab-notify" low "Test title" "Test body" 2>/dev/null; then
@@ -420,7 +426,7 @@ printf 'Checked not-a-date 00:00 UTC\n  ✅ all good\n' > "$work/digest-status.t
 : > "$NOTIFY_LOG"
 NOTIFY_LOG="$NOTIFY_LOG" HOMELAB_HEALTH_STATUS="$work/digest-status.txt" \
     HOMELAB_NOTIFY="$work/bin/notify-stub" "$libexec/homelab-digest"
-grep -q $'^default\tWeekly Report\t' "$NOTIFY_LOG" || fail "expected undated Weekly Report subject"
+grep -q $'^report\tWeekly Report\t' "$NOTIFY_LOG" || fail "expected undated Weekly Report subject"
 
 # --- Test 4: homelab-boot-report preserves booted-digest when notify fails ---
 cat > "$work/bin/bootc" <<'EOF'

@@ -185,4 +185,6 @@ if [ -n "$sec" ]; then
         END { if (!inserted) { print ""; print "Security"; print ENVIRON["HOMELAB_SEC"] } }
     ')"
 fi
-exec "$notify" default "$subject" "$body"
+# report: email only. The body names SSH logins, source addresses and bans, which do not
+# belong on a public ntfy.sh topic.
+exec "$notify" report "$subject" "$body"
