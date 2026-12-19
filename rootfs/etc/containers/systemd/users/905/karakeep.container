@@ -6,7 +6,7 @@ ConditionPathExists=/run/homelab-creds/karakeep/karakeep.env
 ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
-Image=ghcr.io/karakeep-app/karakeep:release
+Image=ghcr.io/karakeep-app/karakeep:release@sha256:b6edd18580d4db13093fcddc6cd1fafc9787524a265c4060352f34c91ca8c9d2
 Pod=karakeep.pod
 NoNewPrivileges=true
 # Not DropCapability=ALL or ReadOnly: the image's s6-overlay init chowns, switches users and
