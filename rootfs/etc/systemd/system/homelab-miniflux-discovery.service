@@ -21,7 +21,7 @@ LoadCredentialEncrypted=karakeep_prune_token:/var/lib/homelab/secrets/karakeep_p
 ExecStart=/usr/libexec/homelab/miniflux-discovery
 # A run deferred by a transient Gemini error may have written no feed yet: copy only if present.
 # ($$ is systemd's escape for a literal $.)
-ExecStartPost=+/bin/sh -c 'f=%S/homelab-miniflux-discovery/smallweb.xml; d=/var/lib/homelab-discovery; [ ! -e "$$f" ] || { install -o caddy -g caddy -m 0644 "$$f" "$$d/.smallweb.xml.new" && mv -f "$$d/.smallweb.xml.new" "$$d/smallweb.xml"; }'
+ExecStartPost=+/bin/sh -c 'f=%S/homelab-miniflux-discovery/smallweb.xml; d=/var/lib/homelab-discovery; [ ! -e "$$f" ] || { [ -f "$$f" ] && [ ! -L "$$f" ] && install -o caddy -g caddy -m 0644 "$$f" "$$d/.smallweb.xml.new" && mv -f "$$d/.smallweb.xml.new" "$$d/smallweb.xml"; }'
 TimeoutStartSec=5min
 ProtectSystem=strict
 ProtectHome=yes
