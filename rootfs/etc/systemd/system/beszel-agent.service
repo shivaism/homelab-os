@@ -8,9 +8,16 @@ ConditionPathExists=/var/lib/homelab/secrets/beszel_token.cred
 
 [Service]
 Type=simple
-# Runs as root: the SMART and systemd metrics need it. The agent connects out to the hub, so it
-# needs no listening port. Its SSH server, which the agent starts by default on 45876, is bound
-# to loopback here instead of every interface, since the server has no host firewall.
+# A third-party binary that talks to the network, so not root: a throwaway user with no
+# capabilities, in the journal group for the log view. Systemd unit status comes over D-Bus,
+# which needs no privilege. That gives up Beszel's SMART panel (raw disk access is near-root);
+# smartd and homelab-health already watch the drives and alert. The agent connects out to the
+# hub, so it needs no listening port; its SSH server (45876 by default) is bound to loopback.
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=yes
 Environment=LISTEN=127.0.0.1:45876
 ExecStart=/usr/bin/beszel-agent
 # The public key comes from the hub, so it is host configuration, not a secret.
@@ -31,7 +38,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 LockPersonality=yes
 
-# Hardening (it needs devices and capabilities for SMART and systemd metrics, so only the kernel, namespace and address-family limits apply)
+# Hardening
 ProtectKernelTunables=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
