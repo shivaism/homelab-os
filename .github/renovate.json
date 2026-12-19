@@ -7,8 +7,8 @@
   "customManagers": [
     {
       "customType": "regex",
-      "fileMatch": [
-        "^rootfs/etc/containers/systemd/users/[0-9]+/[^/]+\\.container$"
+      "managerFilePatterns": [
+        "/^rootfs/etc/containers/systemd/users/[0-9]+/[^/]+\\.container$/"
       ],
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker",
