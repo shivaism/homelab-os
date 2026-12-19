@@ -1060,7 +1060,8 @@ PATH="$work/bin:$PATH" STUB_BOOTC_TS="$fresh_ts" NOTIFY_RC=0 NOTIFY_LOG="$NOTIFY
     HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -q '✅ OS image: ' "$work/health-state/status.txt" || fail "fresh OS image not noted in status.txt: $(cat "$work/health-state/status.txt")"
-! grep -q 'bootc-stale' "$NOTIFY_LOG" && ! grep -q 'OS image is ' "$NOTIFY_LOG" || fail "fresh OS image unexpectedly alerted: $(cat "$NOTIFY_LOG")"
+! grep -q 'bootc-stale' "$NOTIFY_LOG" || fail "fresh OS image unexpectedly alerted: $(cat "$NOTIFY_LOG")"
+! grep -q 'OS image is ' "$NOTIFY_LOG" || fail "fresh OS image unexpectedly alerted: $(cat "$NOTIFY_LOG")"
 
 rm -rf "$work/health-state/alerts"
 mkdir -p "$work/health-state/alerts"
