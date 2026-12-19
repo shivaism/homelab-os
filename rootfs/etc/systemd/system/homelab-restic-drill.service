@@ -21,16 +21,15 @@ RuntimeDirectoryMode=0700
 # A backup or prune holding the repository lock is waited out by restic itself (--retry-lock 2h).
 ExecStart=/usr/libexec/homelab/restic-backup drill
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
-ExecStartPost=+/usr/libexec/homelab/backup-succeeded restore-drill
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping restore-drill
 TimeoutStartSec=2h
 Nice=10
 IOSchedulingClass=idle
 
 # Sandboxing, as with the check. Restoring recreates the owners and modes the dumps had, so
 # the ownership capabilities stay; nothing else does. Writes go to the cache and runtime
-# directories and to the backup record the post step makes.
+# directories.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/homelab-health
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

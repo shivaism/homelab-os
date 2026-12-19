@@ -2,7 +2,8 @@
 # Runs every hour (homelab-health.timer). Checks the server, and alerts through
 # homelab-notify. A problem alerts when it first appears, then again daily until it
 # clears. Each run also writes the status summary for homelab-digest, and pings the
-# healthchecks.io heartbeat if one is configured (see the README).
+# healthchecks.io heartbeat if one is configured (see the README). Backups are watched by
+# healthchecks.io, not here: each job pings its own check when it succeeds.
 #
 # Monitoring must never roll the OS back, so these checks are not greenboot checks.
 set -u
@@ -14,16 +15,13 @@ STATE="${HOMELAB_HEALTH_STATE:-/var/lib/homelab-health}"
 ALERTS="$STATE/alerts"
 NOTIFY="${HOMELAB_NOTIFY:-/usr/libexec/homelab/homelab-notify}"
 HEALTH_DIR="${HOMELAB_HEALTH_DIR:-/usr/share/homelab/health}"
-ALERTING_DIR="${HOMELAB_ALERTING_DIR:-/var/lib/homelab/alerting}"
 SECRETS_DIR="${HOMELAB_SECRETS_DIR:-/var/lib/homelab/secrets}"
 GOTOHP_STATE="${HOMELAB_GOTOHP_STATE:-/var/lib/gotohp/state}"
 DATA_ROOT="${HOMELAB_DATA_ROOT:-/var/srv/data}"
-GITHUB_EXPORT_STAMP="${HOMELAB_GITHUB_EXPORT_STAMP:-/var/lib/github-export/last-success}"
 USER_RUN_DIR="${HOMELAB_USER_RUN_DIR:-/run/user}"
-ROUTER_SSH_CONFIG="${HOMELAB_ROUTER_SSH_CONFIG:-/root/.ssh/config}"
 SMART_PENDING_DIR="$STATE/smart-pending"
-# uid:name of every rootless container user, each with its own podman-auto-update.service,
-# from the roster (relative to this script, so the repo's tests read the repo's copy).
+# uid:name of every rootless container user, from the roster (relative to this script, so the
+# repo's tests read the repo's copy).
 CONTAINER_USERS="${HOMELAB_CONTAINER_USERS:-$(dirname "${BASH_SOURCE[0]}")/../../share/homelab/container-users}"
 USER_MANAGERS="$(awk '!/^[[:space:]]*(#|$)/ { printf "%s%s:%s", sep, $1, $2; sep = " " }' "$CONTAINER_USERS" 2>/dev/null)"
 ETC_ROOT="${HOMELAB_ETC_ROOT:-/etc}"
@@ -102,7 +100,7 @@ ACTIVE_FILE="$(mktemp)"
 STATUS_FILE="$(mktemp)"
 KEEP_FILE="$(mktemp)"
 trap 'rm -f "$ACTIVE_FILE" "$STATUS_FILE" "$KEEP_FILE"' EXIT
-mkdir -p "$ALERTS" "$STATE/backups" "$STATE/probes" "$SMART_PENDING_DIR"
+mkdir -p "$ALERTS" "$STATE/probes" "$SMART_PENDING_DIR"
 
 # raise <key> <priority> <message>: records a problem that is present now.
 raise() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$ACTIVE_FILE"; }
@@ -231,137 +229,6 @@ check_smart() {
             raise "smart-$dev" urgent "SMART health check did not pass on $dev"
         fi
     done < "$HEALTH_DIR/expected-drives"
-}
-
-# The GitHub repo export. Only checked when its timer is running, since the
-# export stays off until the token is set up (see the README).
-check_exports() {
-    local stamp="$GITHUB_EXPORT_STAMP" mtime age_h
-    if ! systemctl is-active --quiet github-export.timer; then
-        note "ℹ️ github export: timer not enabled"
-        return
-    fi
-    if [ ! -f "$stamp" ]; then
-        raise github-export high "The GitHub export has never succeeded"
-        note "❌ github export: never succeeded"
-        return
-    fi
-    mtime="$(stat -c %Y "$stamp" 2>/dev/null || true)"
-    case "$mtime" in ''|*[!0-9]*)
-        raise github-export high "Could not read timestamp for GitHub export"
-        note "❌ github export: unreadable timestamp"
-        return
-        ;;
-    esac
-    age_h=$(( (now - mtime) / 3600 ))
-    if [ "$age_h" -gt 26 ]; then
-        raise github-export high "The GitHub export last succeeded ${age_h}h ago"
-        note "❌ github export: last success ${age_h}h ago"
-    else
-        note "✅ github export: ${age_h}h ago"
-    fi
-}
-
-# Backups listed in expected-backups. Each built-in backup gates on the same condition as
-# its systemd unit so unconfigured targets do not raise urgent alerts during staggered setup.
-check_backups() {
-    local name max_h label stamp mtime age_h
-    # A line is "<name> [max-age-hours]": the age after which a missing success alerts,
-    # 26 unless the line says otherwise.
-    while read -r name max_h _; do
-        case "$name" in ''|'#'*) continue ;; esac
-        case "$max_h" in ''|*[!0-9]*) max_h=26 ;; esac
-        label="$name"
-        case "$name" in
-            github-export)
-                check_exports
-                continue
-                ;;
-            drive-sync)
-                label="drive sync"
-                if ! systemctl is-active --quiet homelab-drive-sync.timer; then
-                    note "ℹ️ drive sync: timer not enabled"
-                    continue
-                fi
-                if ! mountpoint -q "$DATA_ROOT"; then
-                    continue
-                fi
-                ;;
-            restic)
-                if [ ! -e "$SECRETS_DIR/restic_password.cred" ] || [ ! -e "$SECRETS_DIR/rclone.conf.cred" ]; then
-                    note "ℹ️ restic: setup not done"
-                    continue
-                fi
-                ;;
-            restore-drill)
-                label="restore drill"
-                if [ ! -e "$SECRETS_DIR/restic_password.cred" ] || [ ! -e "$SECRETS_DIR/rclone.conf.cred" ]; then
-                    note "ℹ️ restore drill: restic setup not done"
-                    continue
-                fi
-                # Monthly, so a host that has not reached its first run yet is not an alert;
-                # a drill that runs and fails is reported by the failed unit instead.
-                if [ ! -f "$STATE/backups/$name" ]; then
-                    note "ℹ️ restore drill: not run yet"
-                    continue
-                fi
-                ;;
-            oracle)
-                if [ ! -e "$SECRETS_DIR/oracle_backup_ed25519.cred" ] || \
-                   [ ! -e /var/lib/homelab/config/oracle-backup.env ]; then
-                    note "ℹ️ oracle: setup not done"
-                    continue
-                fi
-                ;;
-            vaultwarden-dump)
-                label="vaultwarden"
-                if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/vaultwarden/db.sqlite3" ]; then
-                    note "ℹ️ vaultwarden: setup not done"
-                    continue
-                fi
-                ;;
-            karakeep-dump)
-                label="karakeep"
-                if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/karakeep/data/db.db" ]; then
-                    note "ℹ️ karakeep: setup not done"
-                    continue
-                fi
-                ;;
-            miniflux-dump)
-                label="miniflux"
-                if ! mountpoint -q "$DATA_ROOT" || [ ! -e "$DATA_ROOT/Apps/miniflux/postgres/pgdata/PG_VERSION" ]; then
-                    note "ℹ️ miniflux: setup not done"
-                    continue
-                fi
-                ;;
-            routers)
-                if [ ! -e "$ROUTER_SSH_CONFIG" ]; then
-                    note "ℹ️ routers: setup not done"
-                    continue
-                fi
-                ;;
-        esac
-        stamp="$STATE/backups/$name"
-        if [ ! -f "$stamp" ]; then
-            raise "backup-$name" urgent "Backup $label has never succeeded"
-            note "❌ $label: never succeeded"
-            continue
-        fi
-        mtime="$(stat -c %Y "$stamp" 2>/dev/null || true)"
-        case "$mtime" in ''|*[!0-9]*)
-            raise "backup-$name" urgent "Could not read timestamp for backup $label"
-            note "❌ $label: unreadable timestamp"
-            continue
-            ;;
-        esac
-        age_h=$(( (now - mtime) / 3600 ))
-        if [ "$age_h" -gt "$max_h" ]; then
-            raise "backup-$name" urgent "Backup $label last succeeded ${age_h}h ago"
-            note "❌ $label: last success ${age_h}h ago"
-        else
-            note "✅ $label: ${age_h}h ago"
-        fi
-    done < "$HEALTH_DIR/expected-backups"
 }
 
 # The certificate Caddy serves on 443. Reading it over the network also catches a
@@ -661,6 +528,23 @@ check_usr_overlay() {
     fi
 }
 
+# Guard against GitHub Actions auto-disabling scheduled builds after 60 idle days.
+check_image_age() {
+    local build_ts build_epoch age_s age_d
+    build_ts="$(booted_timestamp)"
+    [ -n "$build_ts" ] || return 0
+    build_epoch="$(date -d "$build_ts" +%s 2>/dev/null || date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$(printf '%s' "$build_ts" | sed -E 's/\.[0-9]+Z$/Z/')" +%s 2>/dev/null || true)"
+    case "$build_epoch" in ''|*[!0-9]*) return 0 ;; esac
+    age_s=$((now - build_epoch))
+    age_d=$((age_s / 86400))
+    if [ "$age_s" -gt 3888000 ]; then
+        raise bootc-stale high "OS image is ${age_d} days old (built $build_ts); check that GitHub Actions scheduled builds are still enabled"
+        note "❌ OS image: ${age_d}d old"
+    else
+        note "✅ OS image: ${age_d}d old"
+    fi
+}
+
 write_status() {
     # Written to a temp file and renamed: the digest reads this file, and a run
     # overlapping the rewrite would otherwise email a truncated summary.
@@ -715,48 +599,10 @@ check_miniflux_postgres() {
     note "miniflux postgres: major upgrade blocked"
 }
 
-# What the weekly container update did. podman auto-update prints a table (UNIT CONTAINER IMAGE
-# POLICY UPDATED) to the journal, and UPDATED is true, false, failed or pending. A failed update
-# is rolled back and makes the service fail, which the failed-units check already reports at
-# urgent. This adds which container it was, a summary line for the digest, and an alert if the
-# updates have stopped running (the timer is weekly, so more than 9 days is a miss).
-check_container_updates() {
-    command -v journalctl >/dev/null 2>&1 || return 0
-    local entry uid uname out run ts rows updated failed stale_after=$((9 * 86400))
-    for entry in $USER_MANAGERS; do
-        uid="${entry%%:*}"
-        uname="${entry#*:}"
-        out="$(journalctl --no-pager -q -o short-unix --since '-30 days' \
-            "_UID=$uid" _SYSTEMD_USER_UNIT=podman-auto-update.service 2>/dev/null)" || continue
-        # Only the latest run: everything from the last table header on.
-        run="$(printf '%s\n' "$out" | awk '/UNIT +CONTAINER +IMAGE +POLICY +UPDATED/ { buf = ""; found = 1 } found { buf = buf $0 "\n" } END { printf "%s", buf }')"
-        [ -n "$run" ] || continue
-        ts="$(printf '%s\n' "$run" | head -n 1 | cut -d' ' -f1)"
-        ts="${ts%%.*}"
-        case "$ts" in '' | *[!0-9]*) continue ;; esac
-        # Rows: the journal prefix is three fields, then UNIT ... POLICY UPDATED. The status is
-        # the last field, and the policy (registry or local) the one before it.
-        rows="$(printf '%s\n' "$run" | awk 'NR > 1 && ($(NF-1) == "registry" || $(NF-1) == "local") { print $4, $NF }')"
-        updated="$(printf '%s\n' "$rows" | awk '$2 == "true" { n++ } END { print n + 0 }')"
-        failed="$(printf '%s\n' "$rows" | awk '$2 == "failed" { printf "%s%s", sep, $1; sep = ", " }')"
-        if [ -n "$failed" ]; then
-            raise "container-update-$uname" high "A container update failed and was rolled back ($uname): $failed. Check 'journalctl --user -M $uname@ -u podman-auto-update'"
-            note "❌ container updates ($uname): failed: $failed"
-        elif [ $((now - ts)) -gt "$stale_after" ]; then
-            raise "container-update-stale-$uname" high "Container updates have not run for $(((now - ts) / 86400)) days ($uname); check 'systemctl --user -M $uname@ list-timers podman-auto-update.timer'"
-            note "❌ container updates ($uname): last run $(((now - ts) / 86400)) days ago"
-        elif [ "$updated" -gt 0 ]; then
-            note "✅ container updates ($uname): $updated updated in the last run"
-        fi
-    done
-}
-
 # The checks are independent; the order only sets the summary's section grouping.
 section Storage
 check_disks
 check_smart
-section Backups
-check_backups
 section Photos
 check_photos
 check_gotohp
@@ -764,30 +610,17 @@ section Services
 check_units
 check_firewall
 check_miniflux_postgres
-check_container_updates
 check_probes
 check_cert
 check_security
 section Integrity
 check_config_drift
 check_usr_overlay
+check_image_age
 write_status
 send_alerts
 
 # The heartbeat means this check ran, not that everything is healthy. If the server
-# goes down, the pings stop, and healthchecks.io alerts.
-url_file="$ALERTING_DIR/healthchecks-url"
-if [ -r "$url_file" ]; then
-    hb_url="$(tr -d '[:space:]' < "$url_file")"
-    if [ -n "$hb_url" ]; then
-        case "$hb_url" in
-            *\"*|*\\*) logger -t homelab-health -p user.warning -- "invalid healthchecks-url" ;;
-            https://*)
-                printf 'url = "%s"\n' "$hb_url" | curl -fsS -m 10 --retry 2 -o /dev/null -K - \
-                    || logger -t homelab-health -p user.warning -- "heartbeat ping failed"
-                ;;
-            *) logger -t homelab-health -p user.warning -- "invalid healthchecks-url" ;;
-        esac
-    fi
-fi
+# goes down, the pings stop, and healthchecks.io alerts. Each backup job pings its own check.
+"$(dirname "${BASH_SOURCE[0]}")/healthchecks-ping" homelab-health
 exit 0

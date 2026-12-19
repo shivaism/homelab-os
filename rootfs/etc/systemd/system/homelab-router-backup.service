@@ -13,11 +13,11 @@ Nice=10
 IOSchedulingClass=idle
 
 # Sandboxing. Network is needed for SSH, and root's own SSH config is read, so
-# ProtectHome stays off. The only writable places are the backups tree and the backup
-# record. CapabilityBoundingSet= is safe here: root reads only its own files, and ssh
-# needs no capabilities.
+# ProtectHome stays off. The only writable place is the backups tree; the script pings
+# healthchecks.io itself, since it pings only when a device was reached. CapabilityBoundingSet=
+# is safe here: root reads only its own files, and ssh needs no capabilities.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/homelab/backups /var/lib/homelab-health
+ReadWritePaths=/var/lib/homelab/backups
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes

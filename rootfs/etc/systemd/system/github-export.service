@@ -8,6 +8,7 @@ Type=oneshot
 LoadCredentialEncrypted=github_token:/var/lib/homelab/secrets/github_token.cred
 LoadCredentialEncrypted=rclone-personal.conf:/var/lib/homelab/secrets/rclone-personal.conf.cred
 ExecStart=/usr/libexec/homelab/github-export
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping github-export
 TimeoutStartSec=45min
 User=docs-sync
 Group=docs-sync

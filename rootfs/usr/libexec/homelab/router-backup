@@ -210,11 +210,11 @@ main() {
     done
 
     [ "$failed" -eq 0 ] || exit 1
-    # Stamp only when something was actually backed up. If every device is unreachable the
-    # server has lost its network: the run itself is not broken, so it stays green, but the
-    # 26-hour staleness check must fire.
+    # Ping only when something was actually backed up. If every device is unreachable the
+    # server has lost its network: the run itself is not broken, so it stays green, but
+    # healthchecks.io must see the pings stop.
     [ "$backed_up" -ge 1 ] || { echo "no device was reachable, nothing backed up" >&2; exit 0; }
-    /usr/libexec/homelab/backup-succeeded routers
+    /usr/libexec/homelab/healthchecks-ping routers
 }
 
 # Run only when executed. A test that sources this file gets the functions without a backup.

@@ -12,15 +12,15 @@ User=karakeep
 Group=karakeep
 ExecStart=/usr/libexec/homelab/sqlite-dump /var/srv/data/Apps/karakeep/data/db.db /var/srv/data/Apps/karakeep/dumps/db.db
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
-ExecStartPost=+/usr/libexec/homelab/backup-succeeded karakeep-dump
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping karakeep-dump
 TimeoutStartSec=10min
 
-# Sandboxing. The dump is written to dumps/, and the backup record is written as root by the
-# post step. The database is in WAL mode, so reading it needs its -wal and -shm files, which
+# Sandboxing. The dump is written to dumps/; the post step pings healthchecks.io as root,
+# outside this sandbox. The database is in WAL mode, so reading it needs its -wal and -shm files, which
 # sit beside it: the database folder must be writable, though the database isn't written to.
 # No network.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Apps/karakeep /var/lib/homelab-health
+ReadWritePaths=/var/srv/data/Apps/karakeep
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

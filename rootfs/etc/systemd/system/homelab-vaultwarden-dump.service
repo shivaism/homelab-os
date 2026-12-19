@@ -12,15 +12,15 @@ User=vaultwarden
 Group=vaultwarden
 ExecStart=/usr/libexec/homelab/sqlite-dump /var/srv/data/Apps/vaultwarden/db.sqlite3 /var/srv/data/Apps/vaultwarden/dumps/db.sqlite3
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
-ExecStartPost=+/usr/libexec/homelab/backup-succeeded vaultwarden-dump
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping vaultwarden-dump
 TimeoutStartSec=10min
 
-# Sandboxing. The dump is written to dumps/, and the backup record is written as root by the
-# post step. The database is in WAL mode, so reading it needs its -wal and -shm files, which
+# Sandboxing. The dump is written to dumps/; the post step pings healthchecks.io as root,
+# outside this sandbox. The database is in WAL mode, so reading it needs its -wal and -shm files, which
 # sit beside it: the database folder must be writable, though the database isn't written to.
 # No network.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Apps/vaultwarden /var/lib/homelab-health
+ReadWritePaths=/var/srv/data/Apps/vaultwarden
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -93,15 +93,15 @@ check_units() {
 }
 check "unit files" check_units
 
-# Container images are checked weekly, not daily: the drop-in clears the stock daily schedule
-# (the empty OnCalendar=) and sets one, and that schedule parses.
-check_auto_update_schedule() {
-    conf=/etc/systemd/user/podman-auto-update.timer.d/homelab.conf
-    grep -qx 'OnCalendar=' "$conf"
-    grep -qx 'OnCalendar=Tue \*-\*-\* 04:30:00' "$conf"
-    systemd-analyze calendar 'Tue *-*-* 04:30:00' > /dev/null
+# Unused rootless Podman images are pruned weekly (keeping 14 days for rollback), and all
+# container quadlets are digest-pinned via Renovate rather than using podman auto-update.
+check_image_prune_and_quadlets() {
+    test -f /etc/systemd/user/podman-image-prune.service
+    test -f /etc/systemd/user/podman-image-prune.timer
+    systemd-analyze calendar 'Sun *-*-* 05:00:00' > /dev/null
+    ! grep -rn '^AutoUpdate=' /etc/containers/systemd/users/
 }
-check "container update schedule" check_auto_update_schedule
+check "image prune schedule and quadlets" check_image_prune_and_quadlets
 
 # The photo service user and its group membership are defined. The image's
 # passwd and group files are copied first, so the membership of shiva resolves.
@@ -229,7 +229,6 @@ check "smartd config" check_smart
 check_monitoring() {
     test -x /etc/greenboot/red.d/50-homelab-boot-failed
     bash -n /etc/greenboot/red.d/50-homelab-boot-failed
-    test -f /usr/share/homelab/health/expected-backups
     test -f /usr/share/homelab/health/expected-drives
     test -f /usr/share/homelab/health/probes
     test -s /usr/share/homelab/health/cert-host

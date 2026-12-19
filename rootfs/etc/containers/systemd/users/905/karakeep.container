@@ -7,7 +7,6 @@ ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
 Image=ghcr.io/karakeep-app/karakeep:release
-AutoUpdate=registry
 Pod=karakeep.pod
 NoNewPrivileges=true
 # Not DropCapability=ALL or ReadOnly: the image's s6-overlay init chowns, switches users and

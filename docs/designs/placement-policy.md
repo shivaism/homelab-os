@@ -51,7 +51,7 @@ Ask in order. The first question with a decisive answer wins; later questions re
 
 ## Default Placement
 
-**When no question vetoes, a new service lands on the server.** The server is where the plumbing already exists — `lib.sh`, `backup-succeeded` stamps, probes and `expected-backups`, rootless quadlets, the restic and cold-backup chains — and where mistakes are cheapest to undo.
+**When no question vetoes, a new service lands on the server.** The server is where the plumbing already exists — `lib.sh`, `healthchecks-ping`, probes, rootless quadlets, the restic and cold-backup chains — and where mistakes are cheapest to undo.
 
 The VM is **not** the default landing zone. Admission to the VM is deliberate, granted only by questions 2, 3, or 5, because the VM is a single Always Free instance whose loss would hurt in several ways at once; every additional tenant compounds that. The router's admission bar is effectively "are you DNS, DHCP, firewall, NTP, or a WireGuard endpoint?" — otherwise no.
 

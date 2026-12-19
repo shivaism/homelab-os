@@ -26,7 +26,7 @@ RuntimeDirectory=restic
 RuntimeDirectoryMode=0700
 ExecStart=/usr/libexec/homelab/restic-backup backup
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
-ExecStartPost=+/usr/libexec/homelab/backup-succeeded restic
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping restic
 # The backup must end before the upgrade at 04:00. A run that's cut off is retried the
 # next night. The 90 minutes stays: a longer budget would let a slow prune run into the
 # Thursday 04:00 upgrade and be killed by the reboot mid-run.
@@ -35,12 +35,10 @@ Nice=10
 IOSchedulingClass=idle
 
 # Sandboxing. Everything read (the data, the secrets) is readable, since ProtectSystem
-# only takes write access away; writes go to the cache directory and to the backup
-# record the post step makes as root. Network is needed for Google Drive. The one
-# capability kept is read-bypass, so files that aren't readable by "other" — private
-# files of the service users — are still backed up.
+# only takes write access away; writes go to the cache directory. Network is needed for
+# Google Drive. The one capability kept is read-bypass, so files that aren't readable by
+# "other" — private files of the service users — are still backed up.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/homelab-health
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

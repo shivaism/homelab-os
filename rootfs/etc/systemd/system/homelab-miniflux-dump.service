@@ -7,14 +7,17 @@ ConditionPathExists=/var/srv/data/Apps/miniflux/postgres/pgdata/PG_VERSION
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/homelab/miniflux-dump
-ExecStartPost=/usr/libexec/homelab/backup-succeeded miniflux-dump
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping miniflux-dump
 TimeoutStartSec=10min
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Apps/miniflux/dumps /var/lib/homelab-health
+ReadWritePaths=/var/srv/data/Apps/miniflux/dumps
 ProtectHome=yes
 PrivateTmp=yes
 
-# Hardening (talks to the miniflux user manager over its socket and writes one file; no network. Namespace and syscall limits are left off because systemd-run -M enters the user session)
+# Hardening. The dump talks to the miniflux user manager over its socket and writes one
+# file, with no network; the post step's healthchecks.io ping runs as root outside these
+# limits. Namespace and syscall limits are left off because systemd-run -M enters the user
+# session.
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

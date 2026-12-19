@@ -5,12 +5,12 @@ ConditionPathExists=/run/homelab-creds/miniflux/postgres.env
 ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
-# Follows the newest PostgreSQL. A new major version cannot open the old data directory, so the
-# entrypoint wrapper upgrades through the nightly dump (see /usr/share/homelab/miniflux-postgres/
-# entrypoint.sh and the README, "Miniflux"): it refuses and leaves the data alone if the dump is
-# missing or stale, so auto-update rolls back to the old image.
+# Follows the newest PostgreSQL (digest-pinned and updated weekly via Renovate with a
+# 7-day cooldown; see .github/renovate.json). A new major version cannot open the old data
+# directory, so the entrypoint wrapper upgrades through the nightly dump (see
+# /usr/share/homelab/miniflux-postgres/entrypoint.sh and the README, "Miniflux"): it
+# refuses and leaves the data alone if the dump is missing or stale.
 Image=docker.io/library/postgres:alpine
-AutoUpdate=registry
 ContainerName=miniflux-postgres
 Pod=miniflux.pod
 NoNewPrivileges=true

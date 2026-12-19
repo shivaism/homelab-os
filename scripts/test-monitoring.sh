@@ -22,7 +22,6 @@ mkdir -p "$work/bin" "$work/health-dir" "$work/health-state" \
 
 printf 'vault.example.com\n' > "$work/health-dir/cert-host"
 : > "$work/health-dir/expected-drives"
-: > "$work/health-dir/expected-backups"
 : > "$work/health-dir/probes"
 
 # Stubs for homelab-health
@@ -317,58 +316,6 @@ HOMELAB_DATA_ROOT="$work/data" \
 grep -q 'Miniflux PostgreSQL major upgrade failed' "$NOTIFY_LOG" || fail "blocked pg upgrade did not alert: $(cat "$NOTIFY_LOG")"
 rm -f "$work/data/Apps/miniflux/postgres/upgrade-blocked"
 
-# --- Test 1d: the weekly container update outcome ---
-# A run with a failed update alerts with the container name, a clean run is only a summary line,
-# and a last run more than 9 days ago alerts that the updates stopped.
-cat > "$work/bin/journalctl" <<'EOF'
-#!/bin/bash
-case "$*" in
-    *_UID=901*podman-auto-update.service*) cat "$STUB_UPDATE_LOG" ;;
-esac
-EOF
-chmod +x "$work/bin/journalctl"
-health_update_run() {
-    : > "$NOTIFY_LOG"
-    rm -rf "$work/health-state/alerts"
-    PATH="$work/bin:$PATH" \
-    NOTIFY_LOG="$NOTIFY_LOG" \
-    CURL_LOG="$CURL_LOG" \
-    STUB_UPDATE_LOG="$work/update.log" \
-    HOMELAB_LIB="$libexec/lib.sh" \
-    HOMELAB_HEALTH_STATE="$work/health-state" \
-    HOMELAB_NOTIFY="$work/bin/notify-stub" \
-    HOMELAB_HEALTH_DIR="$work/health-dir" \
-    HOMELAB_ALERTING_DIR="$work/alerting" \
-    HOMELAB_SECRETS_DIR="$work/secrets" \
-    HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" \
-        "$libexec/homelab-health"
-}
-# update_log <age in seconds> <status of caddy>: a journal as `journalctl -o short-unix` prints it
-update_log() {
-    local t=$(($(date +%s) - $1))
-    {
-        printf '%s.100000 homelab podman[10]: UNIT             CONTAINER             IMAGE                      POLICY    UPDATED\n' "$t"
-        printf '%s.100001 homelab podman[10]: caddy.service    1234abcd (caddy)      ghcr.io/example/caddy      registry  %s\n' "$t" "$2"
-        printf '%s.100002 homelab podman[10]: other.service    5678ef01 (other)      docker.io/example/other    registry  false\n' "$t"
-    } > "$work/update.log"
-}
-update_log 3600 failed
-health_update_run
-grep -q 'container update failed and was rolled back (caddy): caddy.service' "$NOTIFY_LOG" || fail "failed update did not alert: $(cat "$NOTIFY_LOG")"
-update_log 3600 true
-health_update_run
-grep -q 'container update' "$NOTIFY_LOG" && fail "a clean update alerted: $(cat "$NOTIFY_LOG")"
-grep -qF '✅ container updates (caddy): 1 updated in the last run' "$work/health-state/status.txt" || fail "missing update summary: $(cat "$work/health-state/status.txt")"
-update_log $((10 * 86400)) true
-health_update_run
-grep -q 'Container updates have not run for 10 days (caddy)' "$NOTIFY_LOG" || fail "stale updates did not alert: $(cat "$NOTIFY_LOG")"
-: > "$work/update.log"
-health_update_run
-grep -qi 'container update' "$NOTIFY_LOG" && fail "an empty journal alerted: $(cat "$NOTIFY_LOG")"
-printf '#!/bin/bash\nexit 0\n' > "$work/bin/journalctl"
-chmod +x "$work/bin/journalctl"
-
 # --- Test 1b: activating gotohp with last week's "done" status does not fire a false stall alert ---
 printf '{"state":"done","ok":true,"started":"2026-01-01T00:00:00","finished":"2026-01-01T00:05:00","files_total":0,"archive_total":24,"confirmed":24,"archive_removed":0,"uploaded":"0","skipped":"0","failed":"0"}\n' > "$gotohp_json"
 : > "$NOTIFY_LOG"
@@ -605,11 +552,7 @@ grep -q $'^high\tSMART Temperature\t/dev/sda: 52 Celsius$' "$NOTIFY_LOG" \
 [ "$(find "$work/health-state/smart-pending" -name '*.alert' | wc -l | tr -d ' ')" = 0 ] \
     || fail "homelab-health did not remove delivered pending SMART alert"
 
-# --- Test 8: per-backup gating, ordering, cert formatting, and symlinked expected-drives resolution ---
-cp "$repo/rootfs/usr/share/homelab/health/expected-backups" "$work/health-dir/expected-backups"
-touch "$work/secrets/restic_password.cred" "$work/secrets/rclone.conf.cred"
-mkdir -p "$work/health-state/backups"
-touch "$work/health-state/backups/restic"
+# --- Test 8: cert formatting and symlinked expected-drives resolution ---
 mkdir -p "$work/dev/disk/by-label"
 touch "$work/dev/sdb1" "$work/dev/sdb"
 ln -s "../../sdb1" "$work/dev/disk/by-label/data"
@@ -636,35 +579,13 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
-[ ! -s "$NOTIFY_LOG" ] || fail "unconfigured routers/vaultwarden fired false alerts or by-label SMART failed: $(cat "$NOTIFY_LOG")"
+[ ! -s "$NOTIFY_LOG" ] || fail "false alerts or by-label SMART failed: $(cat "$NOTIFY_LOG")"
 grep -qF '✅ certificate *.example.com: expires 2099-12-31' "$work/health-state/status.txt" \
     || fail "expected wildcard cert expiry in YYYY-MM-DD: $(cat "$work/health-state/status.txt")"
-grep -qF 'ℹ️ drive sync: timer not enabled' "$work/health-state/status.txt" \
-    || fail "drive sync note missing or wrong label: $(cat "$work/health-state/status.txt")"
-grep -qF 'ℹ️ github export: timer not enabled' "$work/health-state/status.txt" \
-    || fail "github export note missing or wrong label"
-grep -qF 'ℹ️ vaultwarden: setup not done' "$work/health-state/status.txt" \
-    || fail "vaultwarden backup was not skipped cleanly"
-grep -qF 'ℹ️ karakeep: setup not done' "$work/health-state/status.txt" \
-    || fail "karakeep backup was not skipped cleanly"
-grep -qF 'ℹ️ miniflux: setup not done' "$work/health-state/status.txt" \
-    || fail "miniflux backup was not skipped cleanly"
-grep -qF 'ℹ️ routers: setup not done' "$work/health-state/status.txt" \
-    || fail "routers was not skipped cleanly"
-awk '/restic:/{r=NR} /drive sync:/{ds=NR} /routers:/{rt=NR} /github export:/{g=NR} /vaultwarden:/{v=NR} /karakeep:/{k=NR} /miniflux:/{mf=NR} END{exit !(r && ds && rt && g && v && k && mf && r < ds && ds < rt && rt < g && g < v && v < k && k < mf)}' \
-    "$work/health-state/status.txt" || fail "Backups order wrong: $(cat "$work/health-state/status.txt")"
 grep -q 'by-label/data: passed' "$work/health-state/status.txt" || fail "by-label drive did not resolve to /dev/sdb"
 
-PATH="$work/bin:$PATH" STUB_MOUNTED=0 NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
-    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
-    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
-    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
-    "$libexec/homelab-health"
-grep -qF 'ℹ️ github export: timer not enabled' "$work/health-state/status.txt" \
-    || fail "check_exports should run even when data disk is unmounted: $(cat "$work/health-state/status.txt")"
 rm -rf "$work/health-state/alerts"
 
 # --- Test 9: cloudflared-prepare config assembly and end-to-end HTTPS probes ---
@@ -703,7 +624,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 if grep -qE 'dns-query|--resolve' "$CURL_LOG"; then
     fail "homelab-health used DoH/--resolve without cloudflared.json.cred: $(cat "$CURL_LOG")"
@@ -723,7 +644,7 @@ PATH="$work/bin:$PATH" STUB_DOH_JSON='{"Answer":[{"type":1,"data":"203.0.113.10"
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -qF 'https://1.1.1.1/dns-query?name=vault.shiva.co&type=A' "$CURL_LOG" \
     || fail "homelab-health did not resolve vault.shiva.co via DoH: $(cat "$CURL_LOG")"
@@ -745,7 +666,7 @@ PATH="$work/bin:$PATH" STUB_DOH_JSON='{}' \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -qF '⚠️ vaultwarden: not responding (1)' "$work/health-state/status.txt" \
     || fail "expected vaultwarden warning on empty DoH response: $(cat "$work/health-state/status.txt")"
@@ -773,7 +694,7 @@ esac
 EOF
 cat > "$work/bin/ssh" <<'EOF'
 #!/bin/bash
-printf '✅ active VPN peers: 1 (laptop)\n✅ oracle SSH logins: 0\n✅ oracle crowdsec SSH bans: 12\n'
+printf '✅ active VPN peers: 1 (laptop)\n✅ oracle SSH logins: 0\n✅ oracle VPN firewall blocks: 0\n'
 EOF
 chmod +x "$work/bin/journalctl" "$work/bin/ssh"
 
@@ -803,7 +724,7 @@ grep -qF '⚠️ router local auth bans: 1 (198.51.100.2)' "$NOTIFY_LOG" \
     || fail "digest missing router local auth bans line: $(cat "$NOTIFY_LOG")"
 grep -qF '✅ active VPN peers: 1 (laptop)' "$NOTIFY_LOG" \
     || fail "digest missing active VPN peers line: $(cat "$NOTIFY_LOG")"
-grep -qF '✅ oracle crowdsec SSH bans: 12' "$NOTIFY_LOG" \
+grep -qF '✅ oracle VPN firewall blocks: 0' "$NOTIFY_LOG" \
     || fail "digest missing oracle VM summary lines: $(cat "$NOTIFY_LOG")"
 awk '/(\t|^)Alerts$/{a=NR} /^Security$/{s=NR} /^Storage$/{st=NR} END{exit !(a && s && st && a < s && s < st)}' "$NOTIFY_LOG" \
     || fail "Digest section ordering wrong (expected Alerts < Security < Storage): $(cat "$NOTIFY_LOG")"
@@ -814,7 +735,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -q $'^high\t.*\tVaultwarden recorded 5 failed auth attempts in the past hour$' "$NOTIFY_LOG" \
     || fail "homelab-health did not alert on 1h Vaultwarden auth spike: $(cat "$NOTIFY_LOG")"
@@ -843,14 +764,14 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -qE '✅ mirror: [0-9]+h ago \(0 uploaded\)$' "$work/health-state/status.txt" \
     || fail "expected compact mirror status hiding zero counts: $(cat "$work/health-state/status.txt")"
 if grep -q 'backup pending:' "$work/health-state/status.txt"; then
     fail "homelab-health should not walk Photos hourly for backup pending"
 fi
-awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Backups$/{b=NR} /^Photos$/{p=NR} /^Services$/{sv=NR} END{exit !(a && s && b && p && sv && a < s && s < b && b < p && p < sv)}' \
+awk '/^Alerts$/{a=NR} /^Storage$/{s=NR} /^Photos$/{p=NR} /^Services$/{sv=NR} END{exit !(a && s && p && sv && a < s && s < p && p < sv)}' \
     "$work/health-state/status.txt" || fail "status.txt section ordering wrong: $(cat "$work/health-state/status.txt")"
 
 : > "$NOTIFY_LOG"
@@ -859,7 +780,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" \
     HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_DATA_ROOT="$work/data" \
     HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    \
     HOMELAB_ROUTER_BACKUP_ARCHIVE="$work/no-router-tar" \
     "$libexec/homelab-digest"
 grep -qF '⏳ backup pending: 2 of 3' "$NOTIFY_LOG" \
@@ -887,7 +808,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" CURL_LOG="$CURL_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -qE '⚠️ mirror: [0-9]+h ago \(139 uploaded, 5 failed, 2 deleted\)$' "$work/health-state/status.txt" \
     || fail "expected warning mirror status with non-zero failed/deleted: $(cat "$work/health-state/status.txt")"
@@ -897,7 +818,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" \
     HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_DATA_ROOT="$work/data" \
     HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    \
     HOMELAB_ROUTER_BACKUP_ARCHIVE="$work/no-router-tar" \
     "$libexec/homelab-digest"
 grep -qF '✅ backup pending: 0 of 3' "$NOTIFY_LOG" \
@@ -967,7 +888,7 @@ PATH="$work/bin:$PATH" CREDENTIALS_DIRECTORY="$work/restic-creds" \
 [ ! -e "$work/restic-run/rclone.conf" ] || fail "restic-backup left rclone.conf after exit"
 grep -qx 'restic snapshots' "$RESTIC_LOG" || fail "restic-backup did not run passthrough command"
 
-# 11d. sqlite-dump & backup-succeeded.
+# 11d. sqlite-dump & healthchecks-ping.
 if command -v sqlite3 >/dev/null 2>&1; then
     sqlite3 "$work/src.sqlite3" 'CREATE TABLE t(x INT); INSERT INTO t VALUES(1);'
     PATH="$work/bin:$PATH" "$libexec/sqlite-dump" "$work/src.sqlite3" "$work/dumps/out.sqlite3" >/dev/null
@@ -980,11 +901,35 @@ if command -v sqlite3 >/dev/null 2>&1; then
     [ ! -e "$work/dumps/out.sqlite3.tmp" ] || fail "sqlite-dump left .tmp behind"
 fi
 
-HOMELAB_HEALTH_STATE="$work/health-state" "$libexec/backup-succeeded" test-job
-[ -f "$work/health-state/backups/test-job" ] || fail "backup-succeeded did not write stamp"
-if HOMELAB_HEALTH_STATE="$work/health-state" "$libexec/backup-succeeded" "../escape" 2>/dev/null; then
-    fail "backup-succeeded accepted path traversal"
-fi
+# healthchecks-ping: silent without a key, the key only on curl's stdin, and a failed
+# ping never fails the job.
+mkdir -p "$work/hc/bin" "$work/hc/alerting"
+cat > "$work/hc/bin/curl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HC_ARGV"
+cat >> "$HC_STDIN"
+exit "${HC_CURL_RC:-0}"
+EOF
+printf '#!/bin/bash\nexit 0\n' > "$work/hc/bin/logger"
+chmod +x "$work/hc/bin/curl" "$work/hc/bin/logger"
+hc() {
+    PATH="$work/hc/bin:$PATH" HC_ARGV="$work/hc/argv" HC_STDIN="$work/hc/stdin" \
+        HOMELAB_ALERTING_DIR="$work/hc/alerting" "$libexec/healthchecks-ping" "$@"
+}
+: > "$work/hc/argv"; : > "$work/hc/stdin"
+hc restic || fail "healthchecks-ping failed without a ping key"
+[ ! -s "$work/hc/argv" ] || fail "healthchecks-ping pinged without a ping key"
+printf 'Key_123-abc\n' > "$work/hc/alerting/healthchecks-ping-key"
+hc restic || fail "healthchecks-ping failed"
+grep -qxF 'url = "https://hc-ping.com/Key_123-abc/restic?create=1"' "$work/hc/stdin" \
+    || fail "healthchecks-ping sent the wrong URL: $(cat "$work/hc/stdin")"
+if grep -q 'Key_123' "$work/hc/argv"; then fail "healthchecks-ping put the ping key in argv"; fi
+HC_CURL_RC=7 hc restic || fail "a failed ping failed the job"
+if hc ../escape 2>/dev/null; then fail "healthchecks-ping accepted a bad slug"; fi
+printf 'bad"key\n' > "$work/hc/alerting/healthchecks-ping-key"
+: > "$work/hc/argv"
+hc restic || fail "healthchecks-ping failed on a bad key"
+[ ! -s "$work/hc/argv" ] || fail "healthchecks-ping pinged with a bad key"
 
 # 11e. homelab-notify email channel + CRLF header stripping.
 cat > "$work/bin/msmtp" <<'EOF'
@@ -1060,7 +1005,6 @@ rm -rf "$work/health-state/alerts" "$work/health-state/probes" "$work/health-sta
 mkdir -p "$work/health-state/alerts" "$work/health-state/probes" "$work/health-state/smart-pending"
 printf 'ping http://127.0.0.1:9/nope\n' > "$work/health-dir/probes"
 : > "$work/health-dir/expected-drives"
-: > "$work/health-dir/expected-backups"
 printf 'SMART A\nbody A\n' > "$work/health-state/smart-pending/1.alert"
 printf 'SMART B\nbody B\n' > "$work/health-state/smart-pending/2.alert"
 
@@ -1070,7 +1014,7 @@ PATH="$work/bin:$PATH" STUB_DF_PCT=85 STUB_FAILED_UNIT="bad.service" STUB_CERT_E
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 [ -f "$work/health-state/status.txt" ] || fail "status.txt was not written"
 grep -q '❌ /var: 85% used' "$work/health-state/status.txt" || fail "disk >80% not flagged"
@@ -1086,16 +1030,50 @@ PATH="$work/bin:$PATH" STUB_DF_PCT=85 STUB_FAILED_UNIT="bad.service" STUB_CERT_E
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 PATH="$work/bin:$PATH" STUB_DF_PCT=79 STUB_FAILED_UNIT="bad.service" STUB_CERT_EXPIRING=1 \
     STUB_CURL_RC=1 NOTIFY_RC=0 NOTIFY_LOG="$NOTIFY_LOG" \
     HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
     HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
     HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
-    HOMELAB_DATA_ROOT="$work/data" HOMELAB_ROUTER_SSH_CONFIG="$work/no-ssh-config" \
+    HOMELAB_DATA_ROOT="$work/data" \
     "$libexec/homelab-health"
 grep -q '❌ /var: 79% used' "$work/health-state/status.txt" || fail "disk hysteresis failed at 79%"
 grep -q 'Service ping has not responded for 3 hours' "$NOTIFY_LOG" || fail "3-hour probe threshold did not alert"
+
+# 11h. homelab-health check_image_age: fresh image notes OK; >45d image raises high bootc-stale alert.
+cat > "$work/bin/bootc" <<'EOF'
+#!/bin/bash
+printf '{"status":{"booted":{"image":{"imageDigest":"sha256:abcdef1234567890","timestamp":"%s"}}}}\n' "$STUB_BOOTC_TS"
+EOF
+chmod +x "$work/bin/bootc"
+
+rm -rf "$work/health-state/alerts"
+mkdir -p "$work/health-state/alerts"
+: > "$NOTIFY_LOG"
+fresh_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+PATH="$work/bin:$PATH" STUB_BOOTC_TS="$fresh_ts" NOTIFY_RC=0 NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" \
+    "$libexec/homelab-health"
+grep -q '✅ OS image: ' "$work/health-state/status.txt" || fail "fresh OS image not noted in status.txt: $(cat "$work/health-state/status.txt")"
+! grep -q 'bootc-stale' "$NOTIFY_LOG" && ! grep -q 'OS image is ' "$NOTIFY_LOG" || fail "fresh OS image unexpectedly alerted: $(cat "$NOTIFY_LOG")"
+
+rm -rf "$work/health-state/alerts"
+mkdir -p "$work/health-state/alerts"
+: > "$NOTIFY_LOG"
+old_epoch="$(( $(date +%s) - 50 * 86400 ))"
+old_ts="$(date -u -d "@$old_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$old_epoch" +%Y-%m-%dT%H:%M:%SZ)"
+PATH="$work/bin:$PATH" STUB_BOOTC_TS="$old_ts" NOTIFY_RC=0 NOTIFY_LOG="$NOTIFY_LOG" \
+    HOMELAB_HEALTH_STATE="$work/health-state" HOMELAB_NOTIFY="$work/bin/notify-stub" \
+    HOMELAB_HEALTH_DIR="$work/health-dir" HOMELAB_ALERTING_DIR="$work/alerting" \
+    HOMELAB_SECRETS_DIR="$work/secrets" HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+    HOMELAB_DATA_ROOT="$work/data" \
+    "$libexec/homelab-health"
+grep -q '❌ OS image: ' "$work/health-state/status.txt" || fail "stale OS image not flagged in status.txt: $(cat "$work/health-state/status.txt")"
+grep -q $'^high\t.*\tOS image is .* days old' "$NOTIFY_LOG" || fail "stale OS image did not raise high bootc-stale alert: $(cat "$NOTIFY_LOG")"
 
 echo "PASS: all monitoring and service helper checks passed"

@@ -21,11 +21,11 @@ StateDirectoryMode=0700
 Environment=HOME=/var/lib/drive-sync
 TimeoutStartSec=55min
 ExecStart=/usr/libexec/homelab/drive-sync
-ExecStartPost=+/usr/libexec/homelab/backup-succeeded drive-sync
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping drive-sync
 
-# Sandboxing. Network is needed for Google; only Documents/ and the backup stamp are writable.
+# Sandboxing. Network is needed for Google; only Documents/ is writable.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Documents /var/lib/homelab-health
+ReadWritePaths=/var/srv/data/Documents
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

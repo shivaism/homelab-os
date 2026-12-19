@@ -178,6 +178,6 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-oracle-backup.timer \
         beszel-agent.service \
     && /usr/libexec/homelab/subuids-sync \
-    && systemctl --global enable podman-auto-update.timer \
+    && systemctl --global enable podman-image-prune.timer \
     && (find /run /tmp -mindepth 1 -delete 2>/dev/null || true) \
     && bootc container lint

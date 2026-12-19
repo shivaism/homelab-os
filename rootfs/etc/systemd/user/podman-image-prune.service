@@ -1,0 +1,7 @@
+[Unit]
+Description=Prune unused rootless Podman images older than 14 days
+ConditionPathExists=/etc/containers/systemd/users/%U
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/podman image prune -af --filter until=336h

@@ -15,7 +15,7 @@ EnvironmentFile=/var/lib/homelab/config/oracle-backup.env
 LoadCredentialEncrypted=oracle_backup_ed25519:/var/lib/homelab/secrets/oracle_backup_ed25519.cred
 ExecStart=/usr/libexec/homelab/oracle-backup-pull
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
-ExecStartPost=+/usr/libexec/homelab/backup-succeeded oracle
+ExecStartPost=+/usr/libexec/homelab/healthchecks-ping oracle
 # The pull must end before the 02:00 KST restic run; a run that is cut off is retried
 # the next night.
 TimeoutStartSec=60min

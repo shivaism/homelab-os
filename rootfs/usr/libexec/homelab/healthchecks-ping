@@ -1,0 +1,32 @@
+#!/bin/bash
+# healthchecks-ping <slug>: tells healthchecks.io that a job succeeded. Jobs call it after
+# they succeed (ExecStartPost=+, so the job's own sandbox does not apply), and
+# homelab-health calls it as the server's heartbeat. healthchecks.io alerts when the pings
+# stop, so it watches each job from outside the server.
+#
+# Checks are addressed by the project's ping key plus the slug, and created on the first
+# ping (?create=1): a job that is not set up yet has no check and so cannot alert. Without
+# the host-only key file this does nothing. A ping that cannot be sent is logged, and never
+# fails the job.
+set -u
+
+slug="${1:-}"
+case "$slug" in
+    ''|*[!a-z0-9_-]*) echo "usage: healthchecks-ping <slug>, slug of a-z, 0-9, _ and -" >&2; exit 2 ;;
+esac
+
+key_file="${HOMELAB_ALERTING_DIR:-/var/lib/homelab/alerting}/healthchecks-ping-key"
+[ -r "$key_file" ] || exit 0
+key="$(tr -d '[:space:]' < "$key_file")"
+case "$key" in
+    ''|*[!A-Za-z0-9_-]*)
+        logger -t healthchecks-ping -p user.warning -- "invalid healthchecks-ping-key"
+        exit 0
+        ;;
+esac
+
+# The URL goes in on stdin (-K -), so the key never shows in the process list.
+printf 'url = "%s/%s/%s?create=1"\n' "${HOMELAB_HEALTHCHECKS_BASE:-https://hc-ping.com}" "$key" "$slug" \
+    | curl -fsS -m 10 --retry 3 -o /dev/null -K - \
+    || logger -t healthchecks-ping -p user.warning -- "ping for $slug failed"
+exit 0

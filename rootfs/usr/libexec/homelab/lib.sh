@@ -27,6 +27,10 @@ staged_digest() {
     bootc status --json 2>/dev/null | jq -r '.status.staged.image.imageDigest // empty'
 }
 
+booted_timestamp() {
+    bootc status --json 2>/dev/null | jq -r '.status.booted.image.timestamp // empty'
+}
+
 # Shared journal auth-failure patterns and counters used by homelab-health and homelab-digest.
 # shellcheck disable=SC2034
 HOMELAB_VW_AUTH_RE='\[vaultwarden::api::(identity|core::accounts)\]\[ERROR\]'

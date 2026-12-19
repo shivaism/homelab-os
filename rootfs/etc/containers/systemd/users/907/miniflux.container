@@ -8,7 +8,6 @@ ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
 Image=ghcr.io/miniflux/miniflux:latest
-AutoUpdate=registry
 ContainerName=miniflux
 Pod=miniflux.pod
 NoNewPrivileges=true

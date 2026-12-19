@@ -6,7 +6,6 @@ ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
 Image=ghcr.io/karakeep-app/karakeep-chrome:release
-AutoUpdate=registry
 Pod=karakeep.pod
 RunInit=true
 # Renders pages from arbitrary sites, so it gets the least privilege that still works: no

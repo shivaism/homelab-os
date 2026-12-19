@@ -301,5 +301,4 @@ if [ "$failed" -ne 0 ]; then
     exit 1
 fi
 
-touch "$state/last-success"
 log "export finished: $exported repo(s) synced, $moved moved"

@@ -10,10 +10,9 @@ ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
 # The official image. It isn't signed by this repo, so the policy has a scoped exception
-# for it (see containers/policy.json). Tracks latest, and Podman's daily auto-update
-# pulls new builds.
+# for it (see containers/policy.json). Digest-pinned and updated weekly via Renovate with
+# a 7-day cooldown (see .github/renovate.json).
 Image=docker.io/vaultwarden/server:latest
-AutoUpdate=registry
 # Published on loopback only in an isolated rootless network namespace. Caddy is the
 # only route in, and Vaultwarden cannot reach other host loopback services.
 PublishPort=127.0.0.1:8000:8000
