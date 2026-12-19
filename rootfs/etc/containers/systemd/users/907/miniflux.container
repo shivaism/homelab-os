@@ -7,7 +7,7 @@ ConditionPathExists=/run/homelab-creds/miniflux/miniflux.env
 ConditionPathIsMountPoint=/var/srv/data
 
 [Container]
-Image=ghcr.io/miniflux/miniflux:latest
+Image=ghcr.io/miniflux/miniflux:latest@sha256:80e9be0525e4aa9f73af94eeead7aa95bbbde719539ca0622ff9c344c6c7e4bf
 ContainerName=miniflux
 Pod=miniflux.pod
 NoNewPrivileges=true

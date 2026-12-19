@@ -16,7 +16,7 @@ ConditionPathIsMountPoint=/var/srv/data
 # Our own build, with the Cloudflare DNS plugin. Digest-pinned and updated weekly via
 # Renovate into the bootc image (see .github/renovate.json). Notify=healthy + HealthCmd
 # ensure a broken update fails health checks instead of being marked ready as soon as conmon spawns.
-Image=ghcr.io/shivaism/caddy-cloudflare:latest
+Image=ghcr.io/shivaism/caddy-cloudflare:latest@sha256:fd6e25efd695cab56c4145bec485fe87cfc58418efe45271168272acca2baff6
 # Host networking keeps the real client address, which the VPN-only rule needs.
 # Rootless bridge networking would hide it behind a NAT address.
 Network=host

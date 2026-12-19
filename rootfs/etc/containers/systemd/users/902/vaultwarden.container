@@ -12,7 +12,7 @@ ConditionPathIsMountPoint=/var/srv/data
 # The official image. It isn't signed by this repo, so the policy has a scoped exception
 # for it (see containers/policy.json). Digest-pinned and updated weekly via Renovate with
 # a 7-day cooldown (see .github/renovate.json).
-Image=docker.io/vaultwarden/server:latest
+Image=docker.io/vaultwarden/server:latest@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f
 # Published on loopback only in an isolated rootless network namespace. Caddy is the
 # only route in, and Vaultwarden cannot reach other host loopback services.
 PublishPort=127.0.0.1:8000:8000
