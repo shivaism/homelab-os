@@ -53,7 +53,7 @@ On the running system, `/usr/libexec/homelab/` holds unit-run scripts, `/usr/bin
 | `rootfs/usr/libexec/homelab/` | Unit helper scripts for backups, sync, photos, monitoring, credentials, and upgrades (`lib.sh`, `agent-*`, `homelab-*`, etc.) |
 | `rootfs/usr/bin/` | Interactive CLIs: `cold-backup`, `photos-ingest`, `photos-index` |
 | `rootfs/usr/lib/homelab/photos_common.py` | Shared photo rules, EXIF batching, and JSONL helpers |
-| `rootfs/usr/share/homelab/` | `caddy/Caddyfile`, `cloudflared/ingress.yml`, `excludes/`, `health/`, `mail/msmtprc.example`, `photos-review/` UI |
+| `rootfs/usr/share/homelab/` | `caddy/Caddyfile`, `cloudflared/ingress.yml`, `container-users` (the rootless container users roster: UID, name, subordinate-ID start), `excludes/`, `health/`, `mail/msmtprc.example`, `photos-review/` UI |
 | `.github/workflows/`, `scripts/` | CI build, lint, and Caddy workflows, fingerprinting, package diffs, smoke and QEMU boot tests, image promotion, and unit tests |
 
 ---
@@ -912,7 +912,7 @@ sudo bootc rollback               # roll back to previous deployment (then reboo
 sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-good build
 ```
 
-`homelab-upgrade` compares `:stable`'s amd64 manifest digest with the staged digest (from `bootc status --json`), finalises early (`ostree admin finalize-staged` while `/boot` is writable), ensures pending is index 0, records the expected digest for `homelab-boot-report`, and reboots after a 10s countdown (`Ctrl-C` cancels while leaving the upgrade queued; `MISMATCH` never reboots).
+`homelab-upgrade` compares `:stable`'s amd64 manifest digest with the staged digest (from `bootc status --json`), finalises early (`ostree admin finalize-staged` while `/boot` is writable), ensures pending is index 0, records the expected digest for `homelab-boot-report`, and reboots after a 10s countdown (`Ctrl-C` cancels while leaving the upgrade queued; `MISMATCH` never reboots). Unattended, it first waits up to 30 minutes for any running `homelab-*` or `github-export` job (any oneshot still `activating`) to finish.
 
 **Automatic upgrades:**
 

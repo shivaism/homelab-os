@@ -152,15 +152,15 @@ grep -q '^ostree admin set-default 1$' "$CALLS" || fail "did not promote pending
 grep -q '^systemctl reboot$' "$CALLS" || fail "did not reboot after staging valid upgrade"
 [ "$(cat "$work/state/upgrade-expect")" = "$new_digest" ] || fail "upgrade-expect was not written"
 
-# 2d. Unattended upgrade defers reboot if a backup/upload unit stays busy past the wait budget.
+# 2d. Unattended upgrade defers reboot if any homelab job (here the drill, which the old fixed
+#     list missed) stays busy past the wait budget.
 cat > "$work/bin/systemctl" <<'EOF'
 #!/bin/bash
-if [ "$1" = "show" ] && [ "$3" = "ActiveState" ] && [ "$5" = "homelab-restic-backup.service" ]; then
-    echo "activating"
-    exit 0
-fi
-if [ "$1" = "show" ]; then
-    echo "inactive"
+# A running oneshot job shows as "activating" in list-units.
+if [ "$1" = "list-units" ]; then
+    case "$*" in
+        *--state=activating*) echo "homelab-restic-drill.service loaded activating start Monthly restore drill" ;;
+    esac
     exit 0
 fi
 echo "systemctl $*" >> "$CALLS"
@@ -175,7 +175,7 @@ PATH="$work/bin:$PATH" BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STA
     HOMELAB_UPGRADE_WAIT_SECS=0 HOMELAB_UPGRADE_POLL_SECS=0 \
     bash "$libexec/homelab-upgrade" --unattended > "$work/up.out"
 if grep -q '^systemctl reboot$' "$CALLS"; then
-    fail "unattended upgrade rebooted while restic-backup was busy"
+    fail "unattended upgrade rebooted while a homelab job was busy"
 fi
 [ ! -e "$work/state/upgrade-expect" ] || fail "deferred upgrade wrote upgrade-expect without rebooting"
 

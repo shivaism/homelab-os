@@ -22,8 +22,10 @@ GITHUB_EXPORT_STAMP="${HOMELAB_GITHUB_EXPORT_STAMP:-/var/lib/github-export/last-
 USER_RUN_DIR="${HOMELAB_USER_RUN_DIR:-/run/user}"
 ROUTER_SSH_CONFIG="${HOMELAB_ROUTER_SSH_CONFIG:-/root/.ssh/config}"
 SMART_PENDING_DIR="$STATE/smart-pending"
-# uid:name of every rootless container user, each with its own podman-auto-update.service.
-USER_MANAGERS="901:caddy 902:vaultwarden 903:beszel 904:cloudflared 905:karakeep 907:miniflux"
+# uid:name of every rootless container user, each with its own podman-auto-update.service,
+# from the roster (relative to this script, so the repo's tests read the repo's copy).
+CONTAINER_USERS="${HOMELAB_CONTAINER_USERS:-$(dirname "${BASH_SOURCE[0]}")/../../share/homelab/container-users}"
+USER_MANAGERS="$(awk '!/^[[:space:]]*(#|$)/ { printf "%s%s:%s", sep, $1, $2; sep = " " }' "$CONTAINER_USERS" 2>/dev/null)"
 ETC_ROOT="${HOMELAB_ETC_ROOT:-/etc}"
 ETC_IGNORE_FILE="${HOMELAB_ETC_IGNORE_FILE:-/var/lib/homelab/config/etc-drift-ignore}"
 ETC_BASELINE="$STATE/etc-baseline"
@@ -167,7 +169,7 @@ check_units() {
         count=$((count + 1))
         raise "unit-$unit" urgent "systemd unit failed: $unit"
     done <<< "$out"
-    # Also inspect the rootless container user managers (caddy, vaultwarden, beszel, cloudflared, karakeep, miniflux).
+    # Also inspect the rootless container user managers (from the container-users roster).
     local entry uid uname uout
     for entry in $USER_MANAGERS; do
         uid="${entry%%:*}"

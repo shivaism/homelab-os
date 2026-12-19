@@ -1,0 +1,10 @@
+# The rootless container users: one line each, "<uid> <name> <subordinate-id start>".
+# Read by subuids-sync (the /etc/subuid and /etc/subgid ranges) and homelab-health (user
+# managers and container updates). A new container service adds its line here, its quadlets
+# under /etc/containers/systemd/users/<uid>/, and its user in sysusers.d/homelab.conf.
+901 caddy 2000000
+902 vaultwarden 2065536
+903 beszel 2131072
+904 cloudflared 2196608
+905 karakeep 2262144
+907 miniflux 2393216

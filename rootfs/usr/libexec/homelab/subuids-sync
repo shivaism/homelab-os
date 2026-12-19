@@ -16,14 +16,8 @@ ensure_range() {
     fi
 }
 
-for entry in \
-    'caddy:2000000:65536' \
-    'vaultwarden:2065536:65536' \
-    'beszel:2131072:65536' \
-    'cloudflared:2196608:65536' \
-    'karakeep:2262144:65536' \
-    'miniflux:2393216:65536'
-do
-    ensure_range /etc/subuid "$entry"
-    ensure_range /etc/subgid "$entry"
-done
+roster="${HOMELAB_CONTAINER_USERS:-/usr/share/homelab/container-users}"
+while read -r _ name start; do
+    ensure_range /etc/subuid "$name:$start:65536"
+    ensure_range /etc/subgid "$name:$start:65536"
+done < <(grep -Ev '^[[:space:]]*(#|$)' "$roster")
