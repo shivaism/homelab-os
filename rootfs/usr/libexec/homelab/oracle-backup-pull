@@ -25,7 +25,18 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$scratch"
 archive="$scratch/stage.tar.gz"
-rm -f "$archive"
+dir="$scratch/extract.$$"
+old="$target.old.$$"
+# The archive and the extraction hold plaintext (WireGuard keys, mirror databases): never
+# leave them behind, and if a failure lands between the two renames, put the old tree back.
+cleanup() {
+    rm -rf -- "$archive" "$dir"
+    if [ -d "$old" ]; then
+        if [ -e "$target" ]; then rm -rf -- "$old"; else mv -- "$old" "$target"; fi
+    fi
+}
+trap cleanup EXIT
+rm -rf -- "$archive" "$scratch"/extract.*
 
 # File-based, not piped. -n: the stream comes to stdout only.
 ssh -n -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
@@ -48,10 +59,9 @@ PY
 [ "$age_s" -lt $(( max_age_h * 3600 )) ] || \
     fail "the stage is $((age_s / 3600))h old (cap ${max_age_h}h); the VM's staging may have stopped"
 
-dir="$scratch/extract.$$"
-rm -rf "$dir"
 mkdir -m 0700 "$dir"
-tar -xzf "$archive" -C "$dir"
+# Root owns everything extracted: the VM's numeric owners and set-id bits are not kept.
+tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$dir"
 
 # Every file in the stage must match its manifest checksum (the manifest's two header
 # lines are skipped; the manifest cannot checksum itself).
@@ -65,8 +75,7 @@ for want in files/wireguard dumps/gmail-mirror/state.sqlite3 dumps/contacts-mirr
 done
 find "$dir/etc" -name '*.cred' | grep -q . || fail "the stage carries no .cred files"
 
-# Server-side tidiness: the archive carried the VM's numeric owners.
-chown -R root:root "$dir"
+# Root-only modes throughout.
 find "$dir" -type d -exec chmod 0700 {} +
 find "$dir" -type f -exec chmod 0600 {} +
 
@@ -77,10 +86,9 @@ flock -w 300 9 || fail "cold-backup held the stage lock for 5 minutes; the pull 
 
 install -d -m 0700 "$target" 2>/dev/null || true
 if [ -d "$target" ]; then
-    mv "$target" "$target.old.$$"
+    mv "$target" "$old"
 fi
 mv "$dir" "$target"
 chmod 0700 "$target"
-rm -rf "$target.old.$$"
 
 echo "oracle stage pulled and swapped: $ts (${age_s}h old)"

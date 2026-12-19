@@ -69,6 +69,8 @@ env "${env_prefix[@]}" bash "$script" > "$work/out" 2>&1 \
 [ -f "$work/backups/oracle/STAGE_MANIFEST" ] || fail "the swapped tree has no manifest"
 [ -f "$work/backups/oracle/files/wireguard/clients.key" ] || fail "wireguard keys missing after the swap"
 grep -q '^-w 300 9$' "$FLOCK_LOG" || fail "the swap did not take the exclusive lock"
+[ -z "$(ls -A "$work/cache")" ] || fail "plaintext left in the scratch dir: $(ls -A "$work/cache")"
+ls -d "$work/backups/oracle.old."* >/dev/null 2>&1 && fail "the previous tree was left behind"
 
 # 2. A stale stage fails and leaves the previous tree in place.
 make_stage "2020-01-01T00:00:00Z"
@@ -77,6 +79,7 @@ if env "${env_prefix[@]}" bash "$script" > "$work/out" 2>&1; then
 fi
 grep -q 'may have stopped' "$work/out" || fail "the staleness failure was not explained"
 [ -f "$work/backups/oracle/files/wireguard/clients.key" ] || fail "the swap clobbered the live tree"
+[ -z "$(ls -A "$work/cache")" ] || fail "a failed pull left plaintext in the scratch dir: $(ls -A "$work/cache")"
 
 # 3. A checksum mismatch fails.
 make_stage "$(date -u +%Y-%m-%dT%H:%M:%SZ)"

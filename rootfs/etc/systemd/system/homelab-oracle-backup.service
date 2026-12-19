@@ -26,7 +26,7 @@ IOSchedulingClass=idle
 # of hiding /root entirely; the swap writes under backups/ and the cache holds the
 # archive and the extraction.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/homelab/backups /var/cache/oracle-backup /var/lib/homelab-health /run
+ReadWritePaths=/var/lib/homelab/backups /var/cache/oracle-backup /run/oracle-backup-stage.lock
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
@@ -39,9 +39,10 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-# RestrictSUIDSGID is deliberately absent: the pull extracts a stage whose files are
-# chown'd to the VM's pinned service UIDs (911-913), which that directive exists to
-# block — its seccomp filter broke the extraction with ENOSYS on every file.
+# The extraction keeps no owners or set-id bits (tar --no-same-owner --no-same-permissions),
+# so the job needs no chown and no capability beyond reading and cleaning root's own trees.
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallArchitectures=native
