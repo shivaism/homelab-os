@@ -439,7 +439,7 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 
 Uploads `/var/srv/data/Photos/` weekly to the Mirror Account using [gotohp-cli](https://github.com/xob0t/gotohp) as the `gotohp` user (read-only archive access, encrypted config decrypted into RAM per run).
 
-- **Updates:** Image ships `/usr/bin/gotohp-cli`; `homelab-gotohp-update.timer` (Tuesday 05:00) installs newer releases into `/var/lib/gotohp/bin/` (verified by `SHA256SUMS.txt` only — upstream is unsigned). Both image builds and the updater require a release and its assets to be at least 7 days old (`GOTOHP_MIN_AGE_DAYS=7`) before adopting them, holding on the current binary while newer releases cool down and rolling back if the installed release is yanked.
+- **Updates:** The image ships `/usr/bin/gotohp-cli`, the only copy, so bootc rollback covers it. CI picks the newest release at least 7 days old (`scripts/resolve-release-version.sh`) and the build verifies it against `SHA256SUMS.txt` (upstream is unsigned, so this guards against a corrupt download only); the weekly image rebuild is the update channel.
 - **Ledger & probes:** `homelab-gotohp-upload.timer` (Tuesday 05:30) keeps a stat ledger (`/var/lib/gotohp/state/upload-ledger`) of confirmed files so quiet weeks take minutes. Each incremental run re-offers 24 ledgered files as a low-rate hash-check probe (recorded in `last-probe-skip`).
 - **Run cap:** Because Google throttles sustained feeds after ~30 minutes (480 req/min quota), every run stops feeding cleanly after 30 minutes (`GOTOHP_UPLOAD_RUN_CAP_MINUTES`, `0` disables) and drains large backlogs across runs.
 - **Manual full walk:** Remove `/var/lib/gotohp/state/last-full-walk` (and set `GOTOHP_UPLOAD_RUN_CAP_MINUTES=0` in a drop-in to walk everything in one run).
@@ -824,7 +824,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 | Photo upload failed; cold backup failed | `high` | `gotohp-upload` / `gotohp-upload-notify`, `cold-backup` |
 | Booted image changed, upgrade applied | `default` | `homelab-boot-report`, `homelab-upgrade-verify` |
 | Weekly digest (`Weekly Report (dd-mmm)`), email only | `report` | `homelab-digest` |
-| Photo upload finished; `gotohp` updated / update failed; cold backup finished (ntfy only) | `low` | `gotohp-upload`, `gotohp-update`, `cold-backup` |
+| Photo upload finished; cold backup finished (ntfy only) | `low` | `gotohp-upload`, `cold-backup` |
 
 - **Tamper checks (`homelab-health`):** `check_config_drift` records what `ostree admin config-diff` says differs from the image's `/etc` defaults (path plus SHA-256) the first time it runs and after every new image, then alerts `high` on any later difference. The baseline is trust on first use, so it cannot see an `/etc` that was already altered when it was taken, and a change made between an upgrade and the reboot into it is absorbed into the new image's baseline. After a deliberate change, accept it with `sudo /usr/libexec/homelab/homelab-health --accept-etc-drift`. Files that legitimately churn go in the host-only `/var/lib/homelab/config/etc-drift-ignore` (one extended regex per line, matched against the path relative to `/etc`; a pattern that is not valid ignores nothing). `check_usr_overlay` alerts `high` while `/usr` is a writable overlay mount, which is what `bootc usr-overlay` (used by the emergency key revoke above) leaves until the next reboot. If `ostree admin config-diff` itself fails, a `low` alert says the check is blind. The router side of this is in [Nightly Backups](#nightly-backups).
 
@@ -880,7 +880,6 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Twice daily (06:00, 18:00) | `homelab-karakeep-organise.timer` | Seeds list→tag rules, archives unlisted items, and files `Bookmarks` items via Gemini |
 | Mon ~01:00 | `fstrim.timer` | Weekly SSD trim |
 | Tue 04:30 (+0–30m) | `podman-auto-update.timer` | Global user auto-update (weekly) for Caddy, Vaultwarden, Karakeep, Miniflux, Beszel, and cloudflared |
-| Tue 05:00 | `homelab-gotohp-update.timer` | Weekly `gotohp-cli` update check |
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
 | Thu 04:00 (+0–10m) | `bootc-fetch-apply-updates.timer` | Weekly unattended OS upgrade (~2h after Wed 17:00 UTC CI rebuild) |
 | Thu 19:00 | `homelab-digest.timer` | Emails weekly status summary |

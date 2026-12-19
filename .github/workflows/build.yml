@@ -94,6 +94,14 @@ jobs:
           RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
+      - name: Resolve the gotohp release at least 7 days old
+        id: gotohp-version
+        env:
+          RELEASE_REPO: xob0t/gotohp
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MIN_AGE_DAYS: "7"
+        run: scripts/resolve-release-version.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -115,11 +123,10 @@ jobs:
           tags: homelab-os:candidate
           build-args: |
             BESZEL_VERSION=${{ steps.beszel-version.outputs.version }}
+            GOTOHP_VERSION=${{ steps.gotohp-version.outputs.version }}
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
-          secrets: |
-            github_token=${{ secrets.GITHUB_TOKEN }}
 
       - name: Smoke test
         # A failing check fails the job before anything is published, so a broken

@@ -74,9 +74,8 @@ last_errors="$state_dir/last-errors.log"
 
 install -m 0600 "$CREDENTIALS_DIRECTORY/gotohp.config" "$config" || exit 1
 
-# The updater's copy wins once it has downloaded one. The image's copy is the fallback.
-bin="${GOTOHP_UPLOAD_BIN:-/var/lib/gotohp/bin/gotohp-cli}"
-[ -x "$bin" ] || bin=/usr/bin/gotohp-cli
+# The image's copy: the weekly image rebuild is its only update channel.
+bin="${GOTOHP_UPLOAD_BIN:-/usr/bin/gotohp-cli}"
 
 now() { date +%Y-%m-%dT%H:%M:%S; }
 

@@ -91,18 +91,29 @@ RUN set -eux; \
     install -m 0755 -o root -g root "$work/beszel-agent" /usr/bin/beszel-agent; \
     echo "beszel-agent ${ver}"
 
-# gotohp-cli, the Google Photos uploader. Installed before COPY rootfs/ so unrelated
-# edits under rootfs/ do not bust this download layer. The weekly job installs newer
-# releases into /var/lib/gotohp/bin, which the upload job prefers; this copy is the fallback.
-COPY rootfs/usr/libexec/homelab/gotohp-update /usr/libexec/homelab/gotohp-update
-RUN --mount=type=secret,id=github_token \
-    mkdir -p /usr/share/homelab \
-    && GOTOHP_BIN_DIR=/usr/bin \
-        GOTOHP_VERSION_FILE=/usr/share/homelab/gotohp-version \
-        GOTOHP_TOKEN_FILE=/run/secrets/github_token \
-        GOTOHP_NOTIFY=0 \
-        /usr/libexec/homelab/gotohp-update \
-    && gotohp-cli help >/dev/null
+# gotohp-cli, the Google Photos uploader. CI resolves the newest release at least 7 days old
+# (GOTOHP_VERSION, through scripts/resolve-release-version.sh); manual builds without the arg fall
+# back to releases/latest. The weekly rebuild is the only update channel, so bootc rollback covers
+# it. Upstream publishes no signature: SHA256SUMS.txt guards against a corrupt download only.
+ARG GOTOHP_VERSION=""
+RUN set -eux; \
+    tag="${GOTOHP_VERSION}"; \
+    if [ -z "$tag" ]; then \
+        tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/xob0t/gotohp/releases/latest)"; \
+        tag="${tag##*/}"; \
+    fi; \
+    printf '%s\n' "$tag" | grep -qE '^v[0-9]+(\.[0-9]+)*$' || { echo "unexpected gotohp tag: $tag" >&2; exit 1; }; \
+    base="https://github.com/xob0t/gotohp/releases/download/${tag}"; \
+    work="$(mktemp -d)"; \
+    trap 'rm -rf "$work"' EXIT; \
+    curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$work/SHA256SUMS.txt" "${base}/SHA256SUMS.txt"; \
+    curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$work/gotohp-cli" "${base}/gotohp-cli_amd64"; \
+    expected="$(awk '$2 == "gotohp-cli_amd64" || $2 == "*gotohp-cli_amd64" { print $1; exit }' "$work/SHA256SUMS.txt")"; \
+    [ -n "$expected" ]; \
+    printf '%s  %s\n' "$expected" "$work/gotohp-cli" | sha256sum -c -; \
+    install -m 0755 -o root -g root "$work/gotohp-cli" /usr/bin/gotohp-cli; \
+    gotohp-cli help >/dev/null; \
+    echo "gotohp-cli ${tag}"
 
 # Users are defined in rootfs/usr/lib/sysusers.d/ and created at boot, not here.
 # The admin user, shiva, has passwordless sudo via /etc/sudoers.d/shiva (and stays in wheel
@@ -148,7 +159,6 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-photos-ingest.timer \
         homelab-photos-ingest.path \
         homelab-smart-alert.path \
-        homelab-gotohp-update.timer \
         homelab-gotohp-upload.timer \
         homelab-health.timer \
         homelab-digest.timer \

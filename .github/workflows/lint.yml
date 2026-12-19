@@ -104,11 +104,6 @@ jobs:
         # GitHub, git and the data disk stubbed out.
         run: scripts/test-github-export.sh
 
-      - name: gotohp update decisions
-        # Checks the install, skip, upgrade and refusal decisions in gotohp-update, with the
-        # releases as local files.
-        run: scripts/test-gotohp-update.sh
-
       - name: gotohp upload visibility
         # Checks the status file, heartbeat and notification decisions in gotohp-upload, with
         # the CLI, the clock and the notifications stubbed out.
