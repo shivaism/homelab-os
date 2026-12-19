@@ -112,6 +112,7 @@ INSERT INTO bookmarks (id, createdAt, archived, favourited, userId, type) VALUES
   ('bm_unarchived', 4000000, 0, 0, 'u1', 'link'),
   ('bm_recent', 8000000, 1, 0, 'u1', 'link'),
   ('bm_fav', 4000000, 1, 1, 'u1', 'link'),
+  ('bm_old_just_archived', 1000, 1, 0, 'u1', 'link'),
   ('bm_other_user', 4000000, 1, 0, 'u2', 'link');
 
 INSERT INTO bookmarksInLists (bookmarkId, listId, addedAt) VALUES
@@ -125,6 +126,11 @@ export CURL_REQ_LOG="$work/req.log"
 export KARAKEEP_DB="$db"
 export KARAKEEP_TOKEN_FILE="$work/token"
 export KARAKEEP_NOW="10000000"
+export KARAKEEP_PRUNE_STATE="$work/archived-since"
+# Seen archived long ago: the three deletable items (and bm_recent was archived recently).
+printf 'bm_del_link\t4000000\nbm_del_note\t4000000\nbm_del_asset\t4000000\nbm_recent\t9000000\nbm_gone\t1000\n' \
+    > "$KARAKEEP_PRUNE_STATE"
+cp "$KARAKEEP_PRUNE_STATE" "$work/state.orig"
 
 # 1. Dry-run makes no DELETE calls and prints the exact summary.
 : > "$CURL_ARGV_LOG"
@@ -135,6 +141,8 @@ printf '%s\n' "$out" | grep -qF 'would delete 3 archived items' \
 if grep -q '^DELETE ' "$CURL_REQ_LOG"; then
     fail "dry-run performed DELETE requests: $(cat "$CURL_REQ_LOG")"
 fi
+
+cmp -s "$KARAKEEP_PRUNE_STATE" "$work/state.orig" || fail "dry-run changed the state file"
 
 # 2. MAX_DELETE guard aborts before any DELETE calls.
 : > "$CURL_REQ_LOG"
@@ -160,6 +168,20 @@ grep -qxF 'DELETE http://127.0.0.1:3000/api/v1/bookmarks/bm_del_asset' "$CURL_RE
     || fail "missing delete for bm_del_asset: $(cat "$CURL_REQ_LOG")"
 [ "$(grep -c '^DELETE ' "$CURL_REQ_LOG")" -eq 3 ] \
     || fail "unexpected number of DELETE calls: $(cat "$CURL_REQ_LOG")"
+
+grep -q 'bm_old_just_archived' "$CURL_REQ_LOG" && fail "deleted an old item that was only just archived"
+grep -qxF "$(printf 'bm_old_just_archived\t10000000')" "$KARAKEEP_PRUNE_STATE" \
+    || fail "newly archived item not stamped with now: $(cat "$KARAKEEP_PRUNE_STATE")"
+grep -qxF "$(printf 'bm_recent\t9000000')" "$KARAKEEP_PRUNE_STATE" || fail "lost an existing first-seen time"
+grep -q '^bm_gone' "$KARAKEEP_PRUNE_STATE" && fail "kept state for an item that is no longer a candidate"
+grep -q '^bm_unarchived\|^bm_fav\|^bm_archived_listed\|^bm_other_user' "$KARAKEEP_PRUNE_STATE" \
+    && fail "state holds a non-candidate: $(cat "$KARAKEEP_PRUNE_STATE")"
+
+# 4. A fresh state file deletes nothing on its first run.
+rm -f "$KARAKEEP_PRUNE_STATE"
+: > "$CURL_REQ_LOG"
+out="$("$script")"
+printf '%s\n' "$out" | grep -qF '0 expired archived items' || fail "first run without state deleted: $out"
 
 if grep -q 'super-secret-prune-token' "$CURL_ARGV_LOG"; then
     fail "Bearer token leaked into curl argv"

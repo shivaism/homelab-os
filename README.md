@@ -537,7 +537,7 @@ Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generati
 
 `homelab-karakeep-organise.timer` (twice daily at `06:00` and `18:00`, gated on `karakeep.env.cred` and `karakeep_prune_token.cred`) manages list-to-tag sync and inbox filing: it seeds Karakeep's built-in Rule Engine (`addedToList → addTag`) for every nested manual list under `Bookmarks` that has a tag of the same name (giving instant tagging when saving directly to a nested list), backfills missing tags on existing nested-list items, archives settled, non-favourited items saved with no manual list (untagged), and classifies settled items saved to parent `Bookmarks` via Gemini (`gemini-3.5-flash-lite` strict 1-of-N enum) — attaching the chosen tag, filing into the matching nested list, and removing the item from parent `Bookmarks`. Untagged nested lists such as `Other Bookmarks` are left untouched.
 
-`homelab-karakeep-prune.timer` (Sundays `00:45`, gated on `karakeep_prune_token.cred`) deletes non-favourited archived items belonging to no manual list that are more than 30 days old through Karakeep's loopback API (cleaning up cached assets and Meilisearch).
+`homelab-karakeep-prune.timer` (Sundays `00:45`, gated on `karakeep_prune_token.cred`) deletes non-favourited archived items belonging to no manual list once they have been archived for more than 30 days, through Karakeep's loopback API (cleaning up cached assets and Meilisearch). Karakeep keeps no archive time, so the job records when it first saw each candidate archived (`/var/lib/homelab-karakeep-prune/archived-since`); unarchiving, listing or favouriting an item drops it from that file, and items already archived when the file was first created get a full 30 days from then.
 
 <details>
 <summary>One-time setup</summary>
@@ -883,7 +883,7 @@ All times in server local time (KST, UTC+9). Inspect with `systemctl list-timers
 | Tue 05:30 | `homelab-gotohp-upload.timer` | Weekly Mirror Account photo archive upload |
 | Thu 04:00 (+0–10m) | `bootc-fetch-apply-updates.timer` | Weekly unattended OS upgrade (~2h after Wed 17:00 UTC CI rebuild) |
 | Thu 19:00 | `homelab-digest.timer` | Emails weekly status summary |
-| Sun 00:45 | `homelab-karakeep-prune.timer` | Deletes archived unlisted items >30d old (skips favourited and listed bookmarks) |
+| Sun 00:45 | `homelab-karakeep-prune.timer` | Deletes unlisted items archived >30d ago (skips favourited and listed bookmarks) |
 | Sun 05:00 | `homelab-restic-check.timer` | Weekly restic integrity check plus a rotating 1/12 read of the data packs |
 | 2nd 06:30 | `homelab-restic-drill.timer` | Monthly restore drill: restores the dumps and secrets from the latest snapshot and verifies them |
 

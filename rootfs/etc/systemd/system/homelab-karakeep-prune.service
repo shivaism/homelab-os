@@ -13,6 +13,8 @@ User=karakeep
 Group=karakeep
 LoadCredentialEncrypted=karakeep_prune_token:/var/lib/homelab/secrets/karakeep_prune_token.cred
 ExecStart=/usr/libexec/homelab/karakeep-prune
+# Remembers when each candidate was first seen archived (Karakeep keeps no archive time).
+StateDirectory=homelab-karakeep-prune
 TimeoutStartSec=10min
 
 # Sandboxing: sqlite3 opens db.db read-only, while WAL mode requires the directory

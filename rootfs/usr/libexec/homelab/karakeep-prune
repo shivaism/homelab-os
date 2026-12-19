@@ -2,8 +2,12 @@
 # Weekly cleanup for archived, unlisted Karakeep bookmarks:
 #   - skips favourited (favourited = 1) and unarchived (archived = 0) items
 #   - skips items belonging to any manual list (ignores smart lists)
-#   - deletes archived unlisted items with createdAt > 30 days via the API
+#   - deletes archived unlisted items that have been archived for > 30 days via the API
 #     (DELETE /api/v1/bookmarks/{id}) so assets and Meilisearch stay clean.
+# Karakeep does not record when an item was archived, so this job does: the state file keeps
+# "<id><TAB><first run that saw it archived>" for every candidate. An item unarchived (or
+# listed, or favourited) drops out of the file, so archiving it again restarts its 30 days.
+# Items already archived when the file is first created get a full 30 days from then.
 # Usage: karakeep-prune [--dry-run]
 set -euo pipefail
 
@@ -21,6 +25,7 @@ db="${KARAKEEP_DB:-/var/srv/data/Apps/karakeep/data/db.db}"
 days="${KARAKEEP_PRUNE_DAYS:-30}"
 max_delete="${MAX_DELETE:-200}"
 now="${KARAKEEP_NOW:-$(date +%s)}"
+state="${KARAKEEP_PRUNE_STATE:-${STATE_DIRECTORY:-/var/lib/homelab-karakeep-prune}/archived-since}"
 token_file="${KARAKEEP_TOKEN_FILE:-${CREDENTIALS_DIRECTORY:?run through systemd with karakeep_prune_token loaded}/karakeep_prune_token}"
 
 case "$days" in ''|*[!0-9]*) echo "karakeep-prune: invalid KARAKEEP_PRUNE_DAYS: $days" >&2; exit 2 ;; esac
@@ -48,23 +53,41 @@ case "$user_id" in
 esac
 
 cutoff=$(( now - days * 86400 ))
-rows=()
-while IFS= read -r line; do
-    [ -n "$line" ] && rows+=("$line")
-done < <(sqlite3 -readonly -cmd '.timeout 10000' -separator $'\t' "$db" "
-SELECT b.id, b.createdAt, b.type
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# Every archived, non-favourited item in no manual list (smart lists don't count).
+sqlite3 -readonly -cmd '.timeout 10000' -separator $'\t' "$db" "
+SELECT b.id, b.type
 FROM bookmarks b
 WHERE b.userId = '$user_id'
   AND b.archived = 1
   AND b.favourited = 0
-  AND b.createdAt <= $cutoff
   AND NOT EXISTS (
     SELECT 1 FROM bookmarksInLists bil
     JOIN bookmarkLists bl ON bl.id = bil.listId
     WHERE bil.bookmarkId = b.id AND bl.type = 'manual'
   )
 ORDER BY b.createdAt ASC, b.id ASC;
-")
+" > "$work/candidates"
+
+# Join with the state: keep each candidate's first-seen time, stamp new ones with now.
+touch "$state" 2>/dev/null || [ "$dry_run" = true ] || { echo "karakeep-prune: cannot write $state" >&2; exit 1; }
+awk -F '\t' -v OFS='\t' -v now="$now" '
+    FILENAME == ARGV[1] { if ($2 ~ /^[0-9]+$/) since[$1] = $2; next }
+    { print $1, (($1 in since) ? since[$1] : now), $2 }
+' "$state" "$work/candidates" > "$work/joined" 2>/dev/null \
+    || awk -F '\t' -v OFS='\t' -v now="$now" '{ print $1, now, $2 }' "$work/candidates" > "$work/joined"
+
+if [ "$dry_run" != true ]; then
+    cut -f1,2 "$work/joined" > "$state.new"
+    mv -f "$state.new" "$state"
+fi
+
+rows=()
+while IFS= read -r line; do
+    [ -n "$line" ] && rows+=("$line")
+done < <(awk -F '\t' -v OFS='\t' -v cutoff="$cutoff" '$2 <= cutoff { print $1, $2, $3 }' "$work/joined")
 
 total="${#rows[@]}"
 if [ "$total" -eq 0 ]; then
@@ -89,12 +112,12 @@ api_delete() {
 
 deleted=0
 for row in "${rows[@]}"; do
-    IFS=$'\t' read -r b_id created_ts b_type <<< "$row"
+    IFS=$'\t' read -r b_id since_ts b_type <<< "$row"
     case "$b_id" in
         ''|*[!A-Za-z0-9_-]*) echo "karakeep-prune: unexpected bookmark id: $b_id" >&2; exit 1 ;;
     esac
     if [ "$dry_run" = true ]; then
-        echo "dry-run: delete $b_id (type=$b_type, created=$created_ts)"
+        echo "dry-run: delete $b_id (type=$b_type, archived since=$since_ts)"
     else
         api_delete "$api_url/bookmarks/$b_id"
     fi
