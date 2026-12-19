@@ -203,6 +203,27 @@ HOMELAB_DATA_ROOT="$work/data" \
 grep -q 'host firewall table (inet homelab) is not loaded' "$NOTIFY_LOG" || fail "missing firewall did not alert: $(cat "$NOTIFY_LOG")"
 grep -q '^  ❌ host firewall: NOT loaded$' "$work/health-state/status.txt" || fail "missing firewall not shown as ❌: $(cat "$work/health-state/status.txt")"
 
+# --- Test 1a2: skipped host-only firewall overrides (firewall-load's marker) raise a high alert ---
+: > "$NOTIFY_LOG"
+rm -rf "$work/health-state/alerts"
+: > "$work/firewall-marker"
+PATH="$work/bin:$PATH" \
+HOMELAB_FIREWALL_MARKER="$work/firewall-marker" \
+NOTIFY_LOG="$NOTIFY_LOG" \
+CURL_LOG="$CURL_LOG" \
+HOMELAB_LIB="$libexec/lib.sh" \
+HOMELAB_HEALTH_STATE="$work/health-state" \
+HOMELAB_NOTIFY="$work/bin/notify-stub" \
+HOMELAB_HEALTH_DIR="$work/health-dir" \
+HOMELAB_ALERTING_DIR="$work/alerting" \
+HOMELAB_SECRETS_DIR="$work/secrets" \
+HOMELAB_GOTOHP_STATE="$work/gotohp-state" \
+HOMELAB_DATA_ROOT="$work/data" \
+    "$libexec/homelab-health"
+grep -q 'firewall-local.nft has errors and was not applied' "$NOTIFY_LOG" || fail "skipped firewall overrides did not alert: $(cat "$NOTIFY_LOG")"
+grep -q '^  ❌ host firewall: local overrides NOT applied$' "$work/health-state/status.txt" || fail "skipped overrides not shown: $(cat "$work/health-state/status.txt")"
+rm -f "$work/firewall-marker"
+
 # --- Test 1e: /etc drift and /usr overlay checks ---
 # The baseline is recorded on the first run, a later change alerts, --accept-etc-drift clears
 # it, a new image starts a new baseline, and a writable /usr overlay alerts.

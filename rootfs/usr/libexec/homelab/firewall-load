@@ -6,20 +6,24 @@
 # files labelled var_lib_t, so an include failed at boot with "Permission denied" reported as
 # "File not found". This script reads the file as root and nft only ever sees stdin.
 #
-# A broken override file does not unload the shipped rules: they are already in place, and
-# the error is logged, where homelab-health's firewall check and the journal show it.
+# A broken override file does not unload the shipped rules: they are already in place. But
+# those rules allow every private range, so a skipped override is not quiet: it is logged and
+# leaves a marker that homelab-health raises as a high alert until a load succeeds.
 set -u
 
 rules="${HOMELAB_FIREWALL_RULES:-/etc/sysconfig/nftables.conf}"
 local_file="${HOMELAB_FIREWALL_LOCAL:-/var/lib/homelab/config/firewall-local.nft}"
+marker="${HOMELAB_FIREWALL_MARKER:-/run/homelab-firewall-local.failed}"
 nft="${HOMELAB_NFT:-nft}"
 
 "$nft" -f "$rules" || exit 1
+rm -f -- "$marker"
 
 # -s: nothing to load for a missing or empty (the default) file.
 if [ -s "$local_file" ]; then
     if ! cat -- "$local_file" | "$nft" -f -; then
         echo "firewall-load: $local_file has errors and was not applied; the shipped rules stay loaded" >&2
+        : > "$marker"
     fi
 fi
 exit 0

@@ -687,15 +687,19 @@ write_status() {
 }
 
 # The host firewall table (rootfs/etc/sysconfig/nftables.conf). It is missing when
-# nftables.service failed to load the shipped rules (a broken host-only firewall-local.nft is
-# skipped by firewall-load and only logged).
+# nftables.service failed to load the shipped rules. A broken host-only firewall-local.nft is
+# skipped by firewall-load, which leaves the shipped rules allowing every private range (guest
+# and IoT VLANs included), so it leaves a marker that is raised here too.
 check_firewall() {
     command -v nft >/dev/null 2>&1 || return 0
-    if nft list table inet homelab >/dev/null 2>&1; then
-        note "✅ host firewall"
-    else
+    if ! nft list table inet homelab >/dev/null 2>&1; then
         raise firewall-missing high "The host firewall table (inet homelab) is not loaded; check 'systemctl status nftables.service'"
         note "❌ host firewall: NOT loaded"
+    elif [ -e "${HOMELAB_FIREWALL_MARKER:-/run/homelab-firewall-local.failed}" ]; then
+        raise firewall-local-failed high "firewall-local.nft has errors and was not applied, so every private range can reach SSH, HTTPS and Samba; fix it, then 'sudo systemctl restart nftables.service' (see 'journalctl -u nftables.service')"
+        note "❌ host firewall: local overrides NOT applied"
+    else
+        note "✅ host firewall"
     fi
 }
 

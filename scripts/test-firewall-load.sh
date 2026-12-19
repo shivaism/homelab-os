@@ -26,7 +26,7 @@ EOF
 chmod +x "$work/nft"
 printf 'table inet homelab\n' > "$work/rules.nft"
 export NFT_LOG="$work/log" HOMELAB_NFT="$work/nft" HOMELAB_FIREWALL_RULES="$work/rules.nft" \
-    HOMELAB_FIREWALL_LOCAL="$work/local.nft"
+    HOMELAB_FIREWALL_LOCAL="$work/local.nft" HOMELAB_FIREWALL_MARKER="$work/marker"
 
 run() { : > "$NFT_LOG"; bash "$script" 2> "$work/err"; }
 
@@ -48,6 +48,9 @@ grep -q "file-load $work/local.nft" "$NFT_LOG" && fail "override was opened by n
 # 3. A broken override is logged and skipped; the unit still succeeds.
 NFT_FAIL_STDIN=1 run || fail "a broken override failed the unit"
 grep -q 'has errors and was not applied' "$work/err" || fail "broken override not logged: $(cat "$work/err")"
+[ -e "$work/marker" ] || fail "broken override left no marker for homelab-health"
+run || fail "fixed override failed"
+[ -e "$work/marker" ] && fail "marker survived a successful load"
 
 # 4. Failing shipped rules fail the unit, and the override is not attempted.
 if NFT_FAIL_RULES=1 run; then fail "failing shipped rules did not fail the unit"; fi
