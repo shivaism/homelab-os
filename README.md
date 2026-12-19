@@ -829,12 +829,12 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 
 | Alert | Priority | Source |
 |---|---|---|
-| Backup missing/stale (>26h), SMART health failed, unit failed, probe down 3h, upgrade failed | `urgent` | `homelab-health`, `homelab-upgrade-verify` |
+| Backup missing/stale (>26h), SMART health failed, unit failed, probe down 3h, upgrade failed | `urgent` | `homelab-health`, `homelab-boot-report` |
 | Router firewall (`inet fw4`) missing; greenboot failed (reported next boot) | `urgent` | `router-backup`, `/etc/greenboot/red.d` |
 | Router or AP config changed since the last nightly backup (firewall, DHCP/DNS, network, SSH/web login, keys, accounts, boot or cron scripts) | `high` | `router-backup` |
 | SMART warning; host firewall table not loaded or its host-only overrides skipped; Miniflux PostgreSQL major upgrade blocked; a weekly container update failed and was rolled back, or has not run for >9 days; disk >80%; data disk unmounted; cert ≤14d/unreadable; inbox >7d; GitHub export >26h; gotohp stalled ≥3h; ≥5 Vaultwarden or ≥3 local auth failures in 1h; `/etc` differs from its baseline; `/usr` is a writable overlay | `high` | `smartd`, `homelab-health` |
 | Photo upload failed; cold backup failed | `high` | `gotohp-upload` / `gotohp-upload-notify`, `cold-backup` |
-| Booted image changed, upgrade applied | `default` | `homelab-boot-report`, `homelab-upgrade-verify` |
+| Booted image changed, upgrade applied | `default` | `homelab-boot-report` |
 | Weekly digest (`Weekly Report (dd-mmm)`), email only | `report` | `homelab-digest` |
 | Photo upload finished; cold backup finished (ntfy only) | `low` | `gotohp-upload`, `cold-backup` |
 
@@ -912,7 +912,7 @@ sudo bootc rollback               # roll back to previous deployment (then reboo
 sudo bootc switch ghcr.io/shivaism/homelab-os:sha-<good-commit>   # pin a known-good build
 ```
 
-`homelab-upgrade` compares `:stable`'s amd64 manifest digest with the staged digest (from `bootc status --json`), finalises early (`ostree admin finalize-staged` while `/boot` is writable), ensures pending is index 0, records the expected digest for `homelab-upgrade-verify`, and reboots after a 10s countdown (`Ctrl-C` cancels while leaving the upgrade queued; `MISMATCH` never reboots).
+`homelab-upgrade` compares `:stable`'s amd64 manifest digest with the staged digest (from `bootc status --json`), finalises early (`ostree admin finalize-staged` while `/boot` is writable), ensures pending is index 0, records the expected digest for `homelab-boot-report`, and reboots after a 10s countdown (`Ctrl-C` cancels while leaving the upgrade queued; `MISMATCH` never reboots).
 
 **Automatic upgrades:**
 

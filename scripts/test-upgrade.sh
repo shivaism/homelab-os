@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Checks creds-key-sync, homelab-upgrade, and homelab-upgrade-verify with system tools stubbed:
+# Checks creds-key-sync, homelab-upgrade, and homelab-boot-report with system tools stubbed:
 #   - creds-key-sync: copies missing side, breaks hard links in place without deleting a lone key,
 #     replaces symlinks/empty files, and fails loudly on diverging copies.
 #   - homelab-upgrade: skips when current, aborts on digest mismatch, parses ostree deployment
 #     indices (ignoring Version: lines), promotes pending to index 0, writes upgrade-expect, reboots.
-#   - homelab-upgrade-verify: alerts default on match, urgent on mismatch, and retries if notify fails.
+#   - homelab-boot-report: alerts default on match, urgent on mismatch, and retries if notify fails.
 #
 # Usage: scripts/test-upgrade.sh
 set -euo pipefail
@@ -179,20 +179,20 @@ if grep -q '^systemctl reboot$' "$CALLS"; then
 fi
 [ ! -e "$work/state/upgrade-expect" ] || fail "deferred upgrade wrote upgrade-expect without rebooting"
 
-# --- 3. homelab-upgrade-verify ---
+# --- 3. homelab-boot-report ---
 # 3a. Notify failure preserves upgrade-expect for retry.
 printf '%s\n' "$new_digest" > "$work/state/upgrade-expect"
 : > "$NOTIFY_LOG"
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$old_digest" NOTIFY_RC=1 \
-    HOMELAB_HEALTH_STATE="$work/state" HOMELAB_NOTIFY="$work/bin/notify" \
-    bash "$libexec/homelab-upgrade-verify"
+    HOMELAB_LIB="$libexec/lib.sh" HOMELAB_HEALTH_STATE="$work/state" HOMELAB_NOTIFY="$work/bin/notify" \
+    bash "$libexec/homelab-boot-report"
 [ -f "$work/state/upgrade-expect" ] || fail "failed notify removed upgrade-expect"
 
 # 3b. Mismatch reports urgent and clears upgrade-expect once notified.
 : > "$NOTIFY_LOG"
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$old_digest" NOTIFY_RC=0 \
-    HOMELAB_HEALTH_STATE="$work/state" HOMELAB_NOTIFY="$work/bin/notify" \
-    bash "$libexec/homelab-upgrade-verify"
+    HOMELAB_LIB="$libexec/lib.sh" HOMELAB_HEALTH_STATE="$work/state" HOMELAB_NOTIFY="$work/bin/notify" \
+    bash "$libexec/homelab-boot-report"
 grep -q $'^urgent\tUpgrade did not apply\t' "$NOTIFY_LOG" || fail "mismatch did not send urgent alert"
 [ ! -e "$work/state/upgrade-expect" ] || fail "upgrade-expect was not cleared after urgent report"
 
@@ -200,9 +200,9 @@ grep -q $'^urgent\tUpgrade did not apply\t' "$NOTIFY_LOG" || fail "mismatch did 
 printf '%s\n' "$new_digest" > "$work/state/upgrade-expect"
 : > "$NOTIFY_LOG"
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$new_digest" NOTIFY_RC=0 \
-    HOMELAB_HEALTH_STATE="$work/state" HOMELAB_NOTIFY="$work/bin/notify" \
-    bash "$libexec/homelab-upgrade-verify"
+    HOMELAB_LIB="$libexec/lib.sh" HOMELAB_HEALTH_STATE="$work/state" HOMELAB_NOTIFY="$work/bin/notify" \
+    bash "$libexec/homelab-boot-report"
 grep -q $'^default\tUpgrade applied\t' "$NOTIFY_LOG" || fail "matching boot did not send Upgrade applied"
 [ "$(cat "$work/state/booted-digest")" = "$new_digest" ] || fail "booted-digest was not updated"
 
-echo "PASS: creds-key-sync, homelab-upgrade, and homelab-upgrade-verify"
+echo "PASS: creds-key-sync, homelab-upgrade, and homelab-boot-report"

@@ -1006,7 +1006,7 @@ grep -q '^Subject: BadBcc: evil@example.com$' "$MSMTP_OUT" \
     || fail "homelab-notify did not strip header control chars: $(cat "$MSMTP_OUT")"
 rm -f "$work/alerting/alert-email" "$work/alerting/msmtprc"
 
-# 11f. homelab-boot-report preserves upgrade-expect and sends greenboot-failed.
+# 11f. homelab-boot-report sends greenboot-failed, then runs the pending upgrade check.
 printf 'failed boot detail\n' > "$work/boot-state/greenboot-failed"
 printf 'sha256:cccccccccccccccccccccccc\n' > "$work/boot-state/upgrade-expect"
 printf 'sha256:aaaaaaaaaaaaaaaaaaaaaaaa\n' > "$work/boot-state/booted-digest"
@@ -1019,8 +1019,9 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" NOTIFY_RC=0 \
 grep -q $'^urgent\tBoot failed greenboot checks\t' "$NOTIFY_LOG" \
     || fail "homelab-boot-report did not send greenboot-failed alert"
 [ ! -e "$work/boot-state/greenboot-failed" ] || fail "greenboot-failed was not cleared after send"
-[ "$(cat "$work/boot-state/booted-digest")" = "sha256:aaaaaaaaaaaaaaaaaaaaaaaa" ] \
-    || fail "homelab-boot-report updated booted-digest while upgrade-expect was pending"
+grep -qE $'^(urgent\tUpgrade did not apply|default\tUpgrade applied)\t' "$NOTIFY_LOG" \
+    || fail "homelab-boot-report did not report the pending upgrade: $(cat "$NOTIFY_LOG")"
+[ ! -e "$work/boot-state/upgrade-expect" ] || fail "upgrade-expect not cleared after the report"
 
 # 11g. homelab-health: disk hysteresis (>80 alerts, <=78 clears), failed unit, 3-probe threshold,
 #      cert <14d expiry, and SMART pending fails fast on notify failure without blocking status.txt.

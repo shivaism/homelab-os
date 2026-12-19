@@ -1,7 +1,11 @@
 #!/bin/bash
-# Runs once per boot, after the network is up. Reports a boot that failed its greenboot
-# checks before this boot (see /etc/greenboot/red.d), and a change in the booted image,
-# which is how a bootc upgrade shows up.
+# Runs once per boot, after the network is up. Reports, in order:
+#   1. a boot that failed its greenboot checks before this boot (see /etc/greenboot/red.d);
+#   2. if homelab-upgrade recorded an expected digest before rebooting, whether the running
+#      image matches it ("Upgrade applied", or an urgent "Upgrade did not apply");
+#   3. otherwise, any change in the booted image nobody asked for.
+# Each piece of state is only cleared once its report was sent: nothing retries a boot-time
+# unit, so a failed send is retried at the next boot instead of being lost.
 set -u
 
 # shellcheck source=/dev/null
@@ -18,15 +22,32 @@ if [ -f "$pending" ]; then
     fi
 fi
 
-# If an upgrade verification is still pending (e.g. upgrade-verify's notify failed and
-# will retry next boot), do not overwrite booted-digest here.
-if [ -e "$STATE/upgrade-expect" ]; then
+booted="$(booted_digest)"
+if [ -z "$booted" ]; then
+    # Any expectation stays in place: the next boot re-runs the check.
+    logger -t homelab-boot-report -p user.warning -- "could not read the booted image digest"
     exit 0
 fi
 
-booted="$(booted_digest)"
-if [ -z "$booted" ]; then
-    logger -t homelab-boot-report -p user.warning -- "could not read the booted image digest"
+expect_file="$STATE/upgrade-expect"
+if [ -r "$expect_file" ]; then
+    expected="$(cat "$expect_file")"
+    if [ "$booted" = "$expected" ]; then
+        level=default
+        title="Upgrade applied"
+        body="The server booted the expected image: $booted"
+    else
+        level=urgent
+        title="Upgrade did not apply"
+        body="Expected $expected, but the server booted ${booted:-an unknown image}. Check 'sudo bootc status' and 'sudo ostree admin status'."
+    fi
+    if "$NOTIFY" "$level" "$title" "$body"; then
+        rm -f "$expect_file"
+        printf '%s\n' "$booted" > "$STATE/booted-digest"
+    else
+        logger -t homelab-boot-report -p user.warning -- \
+            "could not send the upgrade report; it is retried at the next boot"
+    fi
     exit 0
 fi
 

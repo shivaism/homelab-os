@@ -163,7 +163,6 @@ RUN tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
         homelab-health.timer \
         homelab-digest.timer \
         homelab-boot-report.service \
-        homelab-upgrade-verify.service \
         homelab-vaultwarden-dump.timer \
         homelab-karakeep-dump.timer \
         homelab-miniflux-dump.timer \
