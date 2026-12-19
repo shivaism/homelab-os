@@ -18,8 +18,7 @@ CacheDirectory=restic-drill
 CacheDirectoryMode=0700
 RuntimeDirectory=restic-drill
 RuntimeDirectoryMode=0700
-# One restic process at a time, as with the check: wait for a running backup or check.
-ExecStartPre=/bin/bash -c '. /usr/libexec/homelab/lib.sh; while unit_busy homelab-restic-backup.service || unit_busy homelab-restic-check.service; do sleep 60; done'
+# A backup or prune holding the repository lock is waited out by restic itself (--retry-lock 2h).
 ExecStart=/usr/libexec/homelab/restic-backup drill
 # Record the success for the monitoring. The + runs this step as root, which owns the record.
 ExecStartPost=+/usr/libexec/homelab/backup-succeeded restore-drill

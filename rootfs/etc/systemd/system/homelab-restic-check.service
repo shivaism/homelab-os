@@ -1,5 +1,5 @@
 [Unit]
-Description=Check the restic repository on Google Drive
+Description=Prune and check the restic repository on Google Drive
 After=network-online.target homelab-restic-backup.service
 Wants=network-online.target
 # Skips, cleanly, until the restic setup has created the credentials (see
@@ -17,25 +17,16 @@ CacheDirectory=restic-check
 CacheDirectoryMode=0700
 RuntimeDirectory=restic-check
 RuntimeDirectoryMode=0700
-# One restic process at a time: a backup holds the repository lock, and restic
-# fails a locked repo rather than waiting, so a colliding check would just fail.
-# Both timers are Persistent, so after a downtime they can fire together; this
-# waits for the backup inside TimeoutStartSec, and a backup that never ends fails
-# the check instead of queueing behind it forever. The reverse collision — the
-# backup firing while a check runs — is left to restic's own lock: the backup is
-# retried the next night, and losing one nightly backup beats delaying or killing
-# the check.
-# homelab-restic-backup.service is Type=oneshot (ActiveState=activating while running),
-# so poll unit_busy from lib.sh rather than systemctl is-active.
-ExecStartPre=/bin/bash -c '. /usr/libexec/homelab/lib.sh; while unit_busy homelab-restic-backup.service; do sleep 60; done'
+# A backup that is still running holds the repository lock; restic-backup check waits for it
+# (--retry-lock 2h), and the prune it runs first takes the lock exclusively.
 ExecStart=/usr/libexec/homelab/restic-backup check
 TimeoutStartSec=3h
 Nice=10
 IOSchedulingClass=idle
 
 # Sandboxing, as with the backup: reads everywhere, writes only to the cache, and
-# network for Google Drive. The check only reads the repository, so no read-bypass
-# capability is needed.
+# network for Google Drive. The prune and check touch only the repository, so no
+# read-bypass capability is needed.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
