@@ -783,8 +783,9 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
        StrictHostKeyChecking accept-new
 
    # Optional: lets weekly homelab-digest read /run/vm-health/security.txt on the Oracle VM.
+   # Must be the wg-home tunnel address: the VM refuses this key from public addresses.
    Host oracle-status
-       HostName vpn.shiva.co
+       HostName <vm-tunnel-address>
        User homelab-status
        IdentityFile /var/lib/homelab/secrets/router_ed25519
        IdentitiesOnly yes
@@ -801,7 +802,7 @@ Service key `/var/lib/homelab/secrets/router_ed25519` (root `0600`, no passphras
 
 ### Automation Account
 
-`agent` (UID 1001) is a read-only inspection account confined by `ForceCommand` (`/usr/libexec/homelab/agent-shell`) with SSH forwarding disabled (`Match User agent` + key restrictions). `rootfs/etc/sudoers.d/agent` permits only validated wrappers (`/usr/libexec/homelab/agent-status`, `/usr/libexec/homelab/agent-journal`), read-only `bootc status`, and `NOEXEC` `smartctl` commands. Revoke by removing its key and dropping it from `AllowUsers`.
+`agent` (UID 1001) is a read-only inspection account confined by `ForceCommand` (`/usr/libexec/homelab/agent-shell`) with all forwarding disabled (`Match User agent` with `DisableForwarding yes`, which also covers Unix-socket forwarding that `ssh -N` would otherwise allow, plus key restrictions). `rootfs/etc/sudoers.d/agent` permits only validated wrappers (`/usr/libexec/homelab/agent-status`, `/usr/libexec/homelab/agent-journal`), read-only `bootc status`, and `NOEXEC` `smartctl` commands. Revoke by removing its key and dropping it from `AllowUsers`.
 
 ---
 
