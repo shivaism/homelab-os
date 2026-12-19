@@ -14,9 +14,8 @@
     set(key, value) { try { localStorage.setItem(key, value); } catch { /* ignore */ } },
   };
 
-  // Map: one shared map for whichever file is selected. Leaflet comes from a CDN,
-  // so if it fails to load — an offline VPN, a blocked CDN — the rest of the page
-  // must still work: only the map is lost.
+  // Map: one shared map for whichever file is selected. If Leaflet fails to load,
+  // the rest of the page must still work: only the map is lost.
   let map = null;
   try {
     map = L.map('map').setView([0, 0], 2);
@@ -198,7 +197,7 @@
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`${name}: ${data.error || 'save failed'}`);
-    return data.warning ? `${name}: ${data.warning}` : null;
+    return { warning: data.warning ? `${name}: ${data.warning}` : null, duplicate: !!data.duplicate };
   }
 
   $('save').addEventListener('click', async () => {
@@ -236,20 +235,24 @@
     const warnings = [];
     const errors = [];
     let done = 0;
+    let dupes = 0;
     for (const name of names) {
       setStatus(`Saving ${done + 1} of ${names.length}…`);
       try {
-        const warning = await saveOne(name, body);
-        if (warning) warnings.push(warning);
+        const result = await saveOne(name, body);
+        if (result.warning) warnings.push(result.warning);
+        if (result.duplicate) dupes += 1;
         checked.delete(name);
         done += 1;
       } catch (err) {
         errors.push(err.message);
       }
     }
-    if (errors.length) setStatus(`Saved ${done} of ${names.length}. ${errors.join(' ')}`, 'error');
-    else if (warnings.length) setStatus(`Saved ${done}. ${warnings.join(' ')}`, 'warn');
-    else setStatus(`Saved ${done}. They'll be filed on the next ingest.`, 'ok');
+    // Each save files the file at once; a duplicate of an archived photo is removed instead.
+    const dupeNote = dupes ? ` ${dupes} already in the archive, so removed from the inbox.` : '';
+    if (errors.length) setStatus(`Saved ${done} of ${names.length}.${dupeNote} ${errors.join(' ')}`, 'error');
+    else if (warnings.length) setStatus(`Saved and filed ${done}.${dupeNote} ${warnings.join(' ')}`, 'warn');
+    else setStatus(`Saved and filed ${done}.${dupeNote}`, 'ok');
     // The location belongs to the batch that just saved. It's cleared once every
     // file saved, so a failed one can be retried with the same coordinates; a
     // leftover location would otherwise stamp the next, unrelated batch.

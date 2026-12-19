@@ -24,11 +24,11 @@ CacheDirectory=photos-review
 # probes $HOME for its config file.
 Environment=HOME=/var/cache/photos-review
 
-# Sandboxing. Only the scratch area (the inbox it dates, the .review file) and the
-# cache are writable — the archive is only ever read, and this service parses files
-# sent by other people.
+# Sandboxing. A save files the photo it dated, as photos-ingest would, so the same
+# paths as homelab-photos-ingest.service are writable: the archive, the scratch area
+# (Inbox and Outbox) and the photo state (manifest, lock), plus the cache. Nothing else.
 ProtectSystem=strict
-ReadWritePaths=/var/srv/data/Scratch/Photos /var/srv/data/Apps/photos
+ReadWritePaths=/var/srv/data/Photos /var/srv/data/Scratch/Photos /var/srv/data/Apps/photos
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

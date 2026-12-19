@@ -132,7 +132,7 @@ Enabled units gate cleanly until their credentials or config exist, while `smb.s
 /var/srv/data/
 ├── Apps/<name>/            # live container and pipeline state (NEVER share over Samba)
 │   ├── dumps/              # consistent nightly DB dumps (e.g. Vaultwarden)
-│   └── photos/             # manifest, .review, and .ingest-* state files
+│   └── photos/             # manifest and .ingest-* state files
 ├── Documents/              # daily one-way Google Drive pull (Main Account, incl. Projects/), backed up by restic and cold backup
 ├── Photos/YYYY/MM/         # permanent photo archive, sorted by capture date
 └── Scratch/Photos/         # staging area shared over Samba
@@ -424,14 +424,14 @@ Photos/YYYY/MM ──gotohp-upload (weekly)──► Mirror Account
 ### Review and Ingest
 
 1. **Upload:** Run FolderSync on the phone (flat into `Scratch/Photos/Inbox`, delete after upload).
-2. **Date undated/messenger files:** Open `https://photos.shiva.co` (LAN/VPN). Lists files needing dates (WhatsApp/WeChat or missing EXIF dates), supports batch dating, optional Leaflet/OSM GPS pinning, and triggers `photos-ingest` via `homelab-photos-ingest.path`.
+2. **Date undated/messenger files:** Open `https://photos.shiva.co` (LAN/VPN). Lists files needing dates (WhatsApp/WeChat or missing EXIF dates), supports batch dating and optional GPS pinning (Leaflet, vendored under `photos-review/vendor/leaflet/`, on OSM tiles). Saving a date files that file at once, with the same rules as `photos-ingest` (`file_into_archive`): into `Photos/YYYY/MM`, the `manifest` and `Outbox`, or removed as a duplicate. The page's button also triggers `photos-ingest` via `homelab-photos-ingest.path`.
 3. **Ingest:** `homelab-photos-ingest.timer` runs nightly at `00:30` (or on demand via the review page button / `sudo photos-ingest [--dry-run]`). Index an existing archive first with `sudo photos-index [--dry-run] [--verify]`.
 4. **Pixel XL backup:** Pull `Outbox` via FolderSync, wait until Google Photos shows the batch backed up in the Main Account (compare counts), then run **Free Up Space** (FolderSync clears `Outbox` on its next run). Keep the Pixel XL on a restricted network.
 
 **Behaviour & isolation:**
 
 - **Shared rules (`photos_common.py`):** Non-media files, dotfiles, symlinks, subfolders, and files modified in the last minute are skipped. Camera originals with usable EXIF dates (`DateTimeOriginal`/`CreateDate`/`MediaCreateDate`, 1990–2099) file automatically; WhatsApp (`IMG/VID-YYYYMMDD-WA*`) and WeChat (`mmexport*`) files always require review.
-- **Duplicates & safety:** Deduplicated by original pre-review SHA-256 against `manifest` (verifying the archived copy on disk hasn't been modified over Samba). Outbox receives copies (not hard links). All three tools share `.ingest.lock` and run unprivileged as `photos` (`photos-review` mounts `Photos/` read-only; `photos-ingest` runs with `PrivateNetwork=yes` and isolated `HOME=/nonexistent`).
+- **Duplicates & safety:** Deduplicated by original pre-review SHA-256 against `manifest` (verifying the archived copy on disk hasn't been modified over Samba). Outbox receives copies (not hard links). All three tools share `.ingest.lock` and run unprivileged as `photos` (`photos-review` can write only what `photos-ingest` can: `Photos/`, `Scratch/Photos/` and `Apps/photos/`; `photos-ingest` runs with `PrivateNetwork=yes` and isolated `HOME=/nonexistent`).
 - **Thumbnails & config:** `vipsthumbnail` for images, `ffmpegthumbnailer` for supported videos, cached in `/var/cache/photos-review/` (pruned after 30 days). Optional overrides (`PHOTOS_REVIEW_BIND`, `PHOTOS_REVIEW_HOSTS`) go in `/var/lib/homelab/config/photos-review.env`.
 - **Missing files / audits:** Re-copy missing batches from `Photos/YYYY/MM/` to `Scratch/Photos/Outbox/`. Periodically audit Google Photos via [Google Takeout](https://takeout.google.com).
 

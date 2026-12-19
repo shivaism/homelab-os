@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-# Web page for dating photos and videos before photos-ingest files them.
+# Web page for dating the photos and videos that photos-ingest can't file on its own.
 #
 # Lists the files in Scratch/Photos/Inbox/ that need a date, shows thumbnails, and writes
-# the date, time zone and optional location into each file with ExifTool. Every
-# save is recorded in Scratch/Photos/.review, which photos-ingest reads. The page also
-# lists the Inbox and Outbox folders, and its Ingest button runs photos-ingest once.
+# the date, time zone and optional location into each file with ExifTool. Each save then
+# files that one file straight away, with photos-ingest's rules (file_into_archive in
+# photos_common.py): a duplicate is removed, anything else goes into the archive by month,
+# the manifest and the Outbox. The page also lists the Inbox and Outbox folders, and its
+# Ingest button runs photos-ingest once.
 #
 # Served on the homelab network only, with no login. To limit cross-site abuse
 # without a login, it only answers requests addressed to this server (its IP
@@ -32,22 +34,23 @@ from photos_common import (  # noqa: E402
     FOLDER_RE,
     WA_RE,
     WECHAT_RE,
-    atomic_write_text,
+    file_into_archive,
     filing_month,
     is_media,
     is_trusted,
     is_video as _is_video_name,
     read_exif_batch,
     read_exif_one,
-    read_review as _read_review_file,
+    read_manifest,
     sha256,
 )
 
+ROOT = Path(os.environ.get("PHOTOS_ROOT", "/var/srv/data/Photos"))
 SCRATCH = Path(os.environ.get("PHOTOS_SCRATCH", "/var/srv/data/Scratch/Photos"))
 STATE = Path(os.environ.get("PHOTOS_STATE", "/var/srv/data/Apps/photos"))
 INBOX = SCRATCH / "Inbox"
 OUTBOX = SCRATCH / "Outbox"
-REVIEW = STATE / ".review"
+MANIFEST = STATE / "manifest"
 LOCK = STATE / ".ingest.lock"
 # The Ingest button asks for a run by creating INGEST_REQUEST. homelab-photos-ingest.path
 # starts the ingest service, which removes the file and writes INGEST_STATUS and INGEST_LOG.
@@ -57,6 +60,16 @@ INGEST_STATUS = STATE / ".ingest-status"
 INGEST_LOG = STATE / ".ingest-log"
 LIST_LIMIT = 1000
 STATIC = Path(os.environ.get("PHOTOS_REVIEW_STATIC", "/usr/share/homelab/photos-review"))
+# Every static file the page uses, by URL path. Only these are served, so a request can't
+# reach any other file. Leaflet is vendored (vendor/leaflet/), so the page needs no CDN.
+STATIC_FILES = {
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/vendor/leaflet/leaflet.js": ("vendor/leaflet/leaflet.js", "application/javascript; charset=utf-8"),
+    "/vendor/leaflet/leaflet.css": ("vendor/leaflet/leaflet.css", "text/css; charset=utf-8"),
+    **{f"/vendor/leaflet/images/{n}": (f"vendor/leaflet/images/{n}", "image/png")
+       for n in ("layers.png", "layers-2x.png", "marker-icon.png", "marker-icon-2x.png",
+                 "marker-shadow.png")},
+}
 # systemd sets CACHE_DIRECTORY from CacheDirectory= in the unit.
 CACHE = Path(os.environ.get("PHOTOS_REVIEW_CACHE")
              or os.environ.get("CACHE_DIRECTORY")
@@ -82,6 +95,18 @@ class IngestBusy(Exception):
     """The ingest lock was held by another run when a save wanted it."""
 
 
+class FilingFailed(Exception):
+    """The date was written, but the file could not be moved into the archive."""
+
+
+# One save at a time in this process: each one reads the manifest and appends to it.
+_save_lock = threading.Lock()
+
+
+def _log(msg):
+    sys.stderr.write(msg + "\n")
+
+
 def inbox_file(name):
     """Return the path of a media file in inbox/, or raise BadRequest."""
     if (not isinstance(name, str) or not name or "/" in name or "\\" in name
@@ -95,10 +120,6 @@ def inbox_file(name):
     return path
 
 
-def read_review():
-    return _read_review_file(REVIEW)
-
-
 def read_exif(path):
     """Read the tags we need in one call. Dates come back formatted as YYYY/MM."""
     return read_exif_one(
@@ -106,12 +127,9 @@ def read_exif(path):
     )
 
 
-# Hashing and ExifTool are slow, and the page polls, so results are cached per
-# file version: the same name, inode, size and modification time. The hash and the
-# ExifTool result are cached separately, so a file that is trusted without hashing
-# (a camera original) never pays for the hash.
+# ExifTool is slow, and the page polls, so its results are cached per file version:
+# the same name, inode, size and modification time.
 _info_lock = threading.Lock()
-_sha_cache = {}
 _exif_cache = {}
 
 
@@ -134,17 +152,8 @@ def _cached(value_cache, compute, path):
     return value
 
 
-def cached_sha(path):
-    return _cached(_sha_cache, lambda p: sha256(p), path)
-
-
 def cached_exif(path):
     return _cached(_exif_cache, read_exif, path)
-
-
-def file_info(path):
-    """Return (sha256, exif) for a file, cached until the file changes."""
-    return cached_sha(path), cached_exif(path)
 
 
 def version_tag(path):
@@ -191,7 +200,6 @@ def pending():
         # The data disk is unmounted, say. An empty list beats a crashed request;
         # the health check reports the missing disk.
         return []
-    reviewed = read_review()
     items = []
     present = set()
     current_tags = set()
@@ -227,9 +235,6 @@ def pending():
         meta = cached_exif(path)
         if is_trusted(path.name, meta):
             continue  # trusted: photos-ingest will file it
-        sha, meta = file_info(path)
-        if sha in reviewed:
-            continue  # reviewed and unchanged: photos-ingest will file it
         hint, _ = filename_hint(path.name)
         items.append({
             "name": path.name,
@@ -244,8 +249,6 @@ def pending():
         })
     # Forget cached results for files that have left the inbox.
     with _info_lock:
-        for stale in [k for k in _sha_cache if k[0] not in present]:
-            del _sha_cache[stale]
         for stale in [k for k in _exif_cache if k[0] not in present]:
             del _exif_cache[stale]
     if CACHE.is_dir():
@@ -418,20 +421,6 @@ def write_metadata(path, local, offset, lat, lon, is_video):
                    check=True, capture_output=True, timeout=120)
 
 
-def record_review(name, reviewed_sha, original_sha):
-    entries = []
-    if REVIEW.exists():
-        for line in REVIEW.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(entry, dict) and entry.get("name") != name:
-                entries.append(entry)
-    entries.append({"reviewed": reviewed_sha, "orig": original_sha, "name": name})
-    atomic_write_text(REVIEW, "".join(json.dumps(entry) + "\n" for entry in entries))
-
-
 def parse_number(value, low, high, label):
     if value in (None, ""):
         return None
@@ -473,7 +462,9 @@ def save(body):
     is_video = _is_video_name(name)
 
     LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOCK, "a") as lock:
+    # Saves from other tabs wait their turn here, so only an ingest or an archive
+    # index holding the file lock below is reported as busy.
+    with _save_lock, open(LOCK, "a") as lock:
         # Non-blocking, and a busy lock is reported, not waited on: an archive index
         # can hold this lock for hours, and every save that hung for that long would
         # pile up queued requests in every open tab, all firing when it ended.
@@ -483,15 +474,15 @@ def save(body):
             raise IngestBusy(
                 "an ingest or archive index is running; try again in a few minutes"
             ) from None
-        current, _ = file_info(path)
-        original = read_review().get(current, (current, None))[0]
+        # The hash the file arrived with: the manifest records it as orig, so a
+        # re-forwarded copy of the same file is later removed as a duplicate.
+        original = sha256(path)
         write_metadata(path, local, offset, lat, lon, is_video)
-        new_sha, meta = file_info(path)
+        meta = read_exif(path)
         # Confirm the write took. Some formats (mpg, wmv) keep no metadata, and
         # exiftool exits 0 on tags it couldn't write, so this is the only way to
-        # know. Without the check the page would say "Saved" and hide the file,
-        # while ingest holds it forever with no usable date. The month must match
-        # what ingest will read back: the first usable date tag, in DATE_TAGS order.
+        # know. The month must match what ingest reads back: the first usable date
+        # tag, in DATE_TAGS order.
         chosen = f"{local:%Y/%m}"
         written = filing_month(meta)
         if written != chosen:
@@ -499,10 +490,19 @@ def save(body):
                 f"the date didn't stick in {name}: it would file under "
                 f"{written or 'no date'}, not {chosen}. This format may not "
                 "store metadata.")
-        record_review(name, new_sha, original)
+        copies, archived_sha = read_manifest(MANIFEST)
+        outcome, detail, problems = file_into_archive(
+            path, sha256(path), original, written, root=ROOT, outbox=OUTBOX,
+            manifest=MANIFEST, copies=copies, archived_sha=archived_sha, log=_log)
 
-    warning = warning_for(name, local, local.astimezone(dt.timezone.utc))
-    return {"ok": True, "sha": new_sha, "warning": warning}
+    if outcome == "held":
+        # The date is in the file, but it is still in the inbox: say why, so the page
+        # doesn't report it filed. A later save or ingest can file it.
+        raise FilingFailed(f"{name}: the date was saved, but filing failed ({detail})")
+    warnings = [w for w in [warning_for(name, local, local.astimezone(dt.timezone.utc))] if w]
+    warnings += problems
+    return {"ok": True, "duplicate": outcome == "duplicate", "filed": detail,
+            "warning": "; ".join(warnings) or None}
 
 
 def _split_host(value):
@@ -550,8 +550,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
         if csp:
-            # The page loads Leaflet from cdnjs and map tiles from OpenStreetMap;
-            # anything else must come from this server.
+            # Only the map tiles come from elsewhere (OpenStreetMap); everything
+            # else, Leaflet included, comes from this server.
             self.send_header("Content-Security-Policy", csp)
         self.end_headers()
         self.wfile.write(body)
@@ -571,20 +571,20 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlsplit(self.path).path, errors="surrogateescape")
         if path in ("/", "/index.html"):
             csp = ("default-src 'self'; "
-                   "script-src 'self' https://cdnjs.cloudflare.com; "
-                   "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
-                   "img-src 'self' data: https://cdnjs.cloudflare.com https://tile.openstreetmap.org; "
+                   "script-src 'self'; "
+                   "style-src 'self' 'unsafe-inline'; "
+                   "img-src 'self' data: https://tile.openstreetmap.org; "
                    "connect-src 'self'; "
                    "frame-ancestors 'none'; "
                    "base-uri 'self'; "
                    "form-action 'self'")
             return self._send(HTTPStatus.OK, (STATIC / "index.html").read_bytes(),
                               "text/html; charset=utf-8", csp=csp)
-        if path == "/app.js":
+        if path in STATIC_FILES:
             # The page's script lives in its own file, because the Content Security Policy
-            # doesn't allow inline scripts. Only this file is served under this path.
-            return self._send(HTTPStatus.OK, (STATIC / "app.js").read_bytes(),
-                              "application/javascript; charset=utf-8")
+            # doesn't allow inline scripts. Only the listed files are served.
+            rel, content_type = STATIC_FILES[path]
+            return self._send(HTTPStatus.OK, (STATIC / rel).read_bytes(), content_type)
         if path == "/api/pending":
             try:
                 return self._json(HTTPStatus.OK, pending())
@@ -666,6 +666,8 @@ class Handler(BaseHTTPRequestHandler):
             # Before the OSError clause: a busy ingest lock is a different situation
             # from a file that left the inbox, and the message has to say which.
             return self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+        except FilingFailed as exc:
+            return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
         except (ValueError, TypeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:

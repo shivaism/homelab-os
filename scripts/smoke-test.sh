@@ -171,7 +171,7 @@ check_scripts() {
 }
 check "shipped scripts" check_scripts
 
-# The .review and manifest files are JSON-lines, so any file name round-trips.
+# The manifest is JSON-lines, so any file name round-trips.
 # Exercise photos-ingest's parsing with a file name that holds spaces and a
 # newline: it must be recognised as an already-archived duplicate.
 check_ingest_formats() {
@@ -188,7 +188,6 @@ check_ingest_formats() {
     # photos-ingest skips files modified in the last minute, so age the file.
     touch -d '1 hour ago' "$scratch/Inbox/$name"
     sha="$(sha256sum < "$scratch/Inbox/$name" | cut -d' ' -f1)"
-    printf '{"reviewed":"%s","orig":"%s","name":"a  b\\nc.jpg"}\n' "$sha" "$sha" > "$state/.review"
     printf '{"orig":"%s","sha":"%s","rel":"2024/01/a  b\\nc.jpg"}\n' "$sha" "$sha" > "$state/manifest"
     chown -R photos "$root"
     # Capture, don't pipe: in a pipeline the status is grep's, so an ingest that

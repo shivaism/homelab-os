@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Checks the review page's serving rules and its ingest requests: the page has no inline script, /app.js is served
-# with the script's exact contents, and other paths aren't served from the static folder.
+# Checks the review page's serving rules and its ingest requests: the page has no inline script, /app.js and the
+# vendored Leaflet files are served with their exact contents, and other paths aren't served from the static folder.
+# Also checks that saving a date files the photo at once: into the archive, the manifest and the Outbox, or
+# removed as a duplicate of an archived photo.
 # Starts photos-review on a temporary folder. Needs python3 and curl.
 #
 # Usage: scripts/test-photos-review.sh
@@ -50,9 +52,39 @@ cmp -s "$work/body" "$static/app.js" || fail "/app.js doesn't match the file in 
 grep -q "referrerPolicy: 'strict-origin-when-cross-origin'" "$static/app.js" \
     || fail "the map tiles don't send a referrer, which OpenStreetMap requires"
 
-for path in /photos-review /app.py /%2e%2e/photos-review; do
-    status="$(get "$path")"
-    [ "${status%% *}" = 404 ] || fail "$path was served ($status)"
+# The page loads Leaflet from this server, and the CSP allows no other script or style origin.
+get / > /dev/null
+grep -q 'cdnjs' "$work/body" && fail "the page still loads from a CDN"
+csp="$(curl -s -D - -o /dev/null -H "Host: $host" "http://127.0.0.1:$port/" | grep -i '^content-security-policy:')" \
+    || fail "the page has no CSP"
+case "$csp" in *cdnjs*) fail "the CSP still allows the CDN: $csp" ;; esac
+case "$csp" in *"script-src 'self';"*) ;; *) fail "the CSP's script-src is not self only: $csp" ;; esac
+for f in leaflet.js:application/javascript leaflet.css:text/css images/layers.png:image/png \
+         images/layers-2x.png:image/png images/marker-icon.png:image/png \
+         images/marker-icon-2x.png:image/png images/marker-shadow.png:image/png; do
+    status="$(get "/vendor/leaflet/${f%%:*}")"
+    case "$status" in "200 ${f#*:}"*) ;; *) fail "/vendor/leaflet/${f%%:*} returned '$status'" ;; esac
+    cmp -s "$work/body" "$static/vendor/leaflet/${f%%:*}" || fail "/vendor/leaflet/${f%%:*} doesn't match the repo"
+done
+# The vendored files still match the SRI hashes index.html pins them to.
+python3 - "$static" <<'PY'
+import base64, hashlib, re, sys
+from pathlib import Path
+static = Path(sys.argv[1])
+html = (static / "index.html").read_text(encoding="utf-8")
+pins = re.findall(r'(?:href|src)="/vendor/leaflet/([^"]+)"\s+integrity="sha384-([^"]+)"', html)
+assert len(pins) == 2, pins
+for rel, want in pins:
+    got = base64.b64encode(hashlib.sha384((static / "vendor/leaflet" / rel).read_bytes()).digest()).decode()
+    assert got == want, f"{rel}: sha384-{got} is not the pinned sha384-{want}"
+PY
+
+# Only the listed static files are served: no other file, folder or traversal.
+for path in /photos-review /app.py /%2e%2e/photos-review /vendor/leaflet/LICENSE /vendor/leaflet/ \
+        /vendor/leaflet/images/ /vendor/leaflet/leaflet-src.js /vendor/leaflet/%2e%2e/%2e%2e/index.html \
+        /vendor/leaflet/images/..%2f..%2f..%2fapp.js /vendor/leaflet/images/../../../../../../etc/passwd; do
+    status="$(curl -s --path-as-is -H "Host: $host" -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port$path")"
+    [ "$status" = 404 ] || fail "$path was served ($status)"
 done
 
 # The folder listing shows both folders.
@@ -127,7 +159,7 @@ printf '{"state":"running","started":"2020-01-01T00:00:00"}\n' > "$work/State/.i
 get /api/ingest > /dev/null
 grep -q '"state": "interrupted"' "$work/body" || fail "stale running state did not report interrupted: $(cat "$work/body")"
 
-# POST /api/save validation, GPS tag formatting (video vs image), .review recording, and IngestBusy lock.
+# POST /api/save validation, GPS tag formatting (video vs image), filing on save, and IngestBusy lock.
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 pid=""
@@ -155,11 +187,16 @@ chmod +x "$work/stub-bin/exiftool"
 
 printf 'video bytes' > "$work/Scratch/Inbox/VID-20240501-WA0001.mp4"
 printf 'img bytes' > "$work/Scratch/Inbox/IMG-20240501-WA0001.jpg"
+# The same photo forwarded again, and one more for the lock test.
+printf 'img bytes' > "$work/Scratch/Inbox/IMG-20240502-WA0009.jpg"
+printf 'other bytes' > "$work/Scratch/Inbox/IMG-20240503-WA0010.jpg"
+sha() { python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
+img_orig="$(sha "$work/Scratch/Inbox/IMG-20240501-WA0001.jpg")"
 export EXIFTOOL_ARG_LOG="$work/exiftool.args"
 : > "$EXIFTOOL_ARG_LOG"
 
 PATH="$work/stub-bin:$PATH" PHOTOS_SCRATCH="$work/Scratch" PHOTOS_STATE="$work/State" \
-    PHOTOS_REVIEW_STATIC="$static" PHOTOS_REVIEW_CACHE="$work/cache" \
+    PHOTOS_ROOT="$work/Photos" PHOTOS_REVIEW_STATIC="$static" PHOTOS_REVIEW_CACHE="$work/cache" \
     PHOTOS_REVIEW_PORT="$port" PHOTOS_REVIEW_HOSTS="$host" \
     python3 "$repo/rootfs/usr/libexec/homelab/photos-review" 2> "$work/log2" &
 pid=$!
@@ -187,7 +224,27 @@ ok_img="$(curl -s -H "Host: $host" -H "Content-Type: application/json" \
 [ "$(printf '%s\n' "$ok_img" | tail -n 1)" = 200 ] || fail "image save failed: $ok_img"
 printf '%s\n' "$ok_img" | grep -q 'saved or received' || fail "missing WhatsApp date warning: $ok_img"
 grep -qF -- '-GPSLatitude*=-6.2' "$EXIFTOOL_ARG_LOG" || fail "image save missing signed -GPSLatitude*="
-grep -qF '"IMG-20240501-WA0001.jpg"' "$work/State/.review" || fail "image save did not record .review"
+# The save filed the photo at once: archive by month, manifest (with the hash it arrived
+# with as orig), and a copy in the Outbox. No .review handoff is written.
+archived="$work/Photos/2024/05/IMG-20240501-WA0001.jpg"
+[ -f "$archived" ] || fail "the saved photo was not filed into the archive"
+[ ! -e "$work/Scratch/Inbox/IMG-20240501-WA0001.jpg" ] || fail "the saved photo is still in the inbox"
+cmp -s "$archived" "$work/Scratch/Outbox/IMG-20240501-WA0001.jpg" || fail "the saved photo was not copied into the Outbox"
+grep -qF "{\"orig\": \"$img_orig\", \"sha\": \"$(sha "$archived")\", \"rel\": \"2024/05/IMG-20240501-WA0001.jpg\"}" \
+    "$work/State/manifest" || fail "the manifest does not record the filed photo: $(cat "$work/State/manifest")"
+[ ! -e "$work/State/.review" ] || fail "a .review file was written"
+
+# The same photo forwarded again is a duplicate of the filed one: saving its date removes
+# it from the inbox, with no second archive or Outbox copy.
+dup="$(curl -s -H "Host: $host" -H "Content-Type: application/json" \
+    -d '{"name":"IMG-20240502-WA0009.jpg","date":"2024-05-02","time":"12:00","offset":"+07:00"}' \
+    -w "\n%{http_code}" -X POST "http://127.0.0.1:$port/api/save")"
+[ "$(printf '%s\n' "$dup" | tail -n 1)" = 200 ] || fail "duplicate save failed: $dup"
+printf '%s\n' "$dup" | grep -q '"duplicate": true' || fail "the duplicate was not reported: $dup"
+[ ! -e "$work/Scratch/Inbox/IMG-20240502-WA0009.jpg" ] || fail "the duplicate is still in the inbox"
+[ "$(find "$work/Photos" -type f | wc -l | tr -d ' ')" = 1 ] || fail "the duplicate was archived"
+[ "$(find "$work/Scratch/Outbox" -type f -name 'IMG-*' | wc -l | tr -d ' ')" = 1 ] \
+    || fail "the duplicate was copied into the Outbox"
 
 # Save Southern/Eastern video coordinates using QuickTime GPSCoordinates.
 ok_vid="$(curl -s -H "Host: $host" -H "Content-Type: application/json" \
@@ -195,6 +252,7 @@ ok_vid="$(curl -s -H "Host: $host" -H "Content-Type: application/json" \
     -w "\n%{http_code}" -X POST "http://127.0.0.1:$port/api/save")"
 [ "$(printf '%s\n' "$ok_vid" | tail -n 1)" = 200 ] || fail "video save failed: $ok_vid"
 grep -qF -- '-Keys:GPSCoordinates=-6.2, -106.8' "$EXIFTOOL_ARG_LOG" || fail "video save missing QuickTime Keys:GPSCoordinates"
+[ -f "$work/Photos/2024/05/VID-20240501-WA0001.mp4" ] || fail "the saved video was not filed into the archive"
 
 # Held .ingest.lock causes POST /api/save to return 503 IngestBusy.
 python3 - "$work/State/.ingest.lock" "$port" "$host" <<'PY'
@@ -204,7 +262,7 @@ with open(lock_path, "a") as fh:
     fcntl.flock(fh, fcntl.LOCK_EX)
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/save",
-        data=b'{"name":"IMG-20240501-WA0001.jpg","date":"2024-05-01","time":"12:00","offset":"+07:00"}',
+        data=b'{"name":"IMG-20240503-WA0010.jpg","date":"2024-05-01","time":"12:00","offset":"+07:00"}',
         headers={"Host": host, "Content-Type": "application/json"},
         method="POST",
     )
@@ -214,5 +272,6 @@ with open(lock_path, "a") as fh:
     except urllib.error.HTTPError as exc:
         assert exc.code == 503, f"expected 503, got {exc.code}"
 PY
+[ -f "$work/Scratch/Inbox/IMG-20240503-WA0010.jpg" ] || fail "a save filed a photo while the ingest lock was held"
 
 echo "photos-review serving: PASS"

@@ -148,19 +148,37 @@ run_ingest
 [ -f "$PHOTOS_ROOT/2022/01/reused-back.jpg" ] \
     || fail "re-uploaded photo A was wrongly deleted as a duplicate after path reuse"
 
-# Reviewed WhatsApp file: filed immediately even if mtime is within the last minute,
-# records orig != sha in manifest, compacts .review, and handles re-forwarded duplicates.
+# A dated WhatsApp file is still held, even if a .review file from before photos-review
+# filed on save names it: photos-ingest no longer reads .review.
 cp "$fixture" "$inbox/IMG-20230505-WA0002.jpg"
 wa_orig="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$inbox/IMG-20230505-WA0002.jpg")"
 exiftool -q -overwrite_original -DateTimeOriginal="2023:05:04 09:00:00" "$inbox/IMG-20230505-WA0002.jpg"
 wa_rev="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$inbox/IMG-20230505-WA0002.jpg")"
 printf '{"reviewed":"%s","orig":"%s","name":"IMG-20230505-WA0002.jpg"}\n' "$wa_rev" "$wa_orig" > "$PHOTOS_STATE/.review"
+touch -t 202001010000 "$inbox/IMG-20230505-WA0002.jpg"
 run_ingest
-[ -f "$PHOTOS_ROOT/2023/05/IMG-20230505-WA0002.jpg" ] \
-    || fail "recently reviewed WhatsApp photo was not ingested immediately"
-[ ! -s "$PHOTOS_STATE/.review" ] || fail ".review was not compacted after filing"
+[ -f "$inbox/IMG-20230505-WA0002.jpg" ] || fail "a dated WhatsApp file was filed on a .review entry"
 
-# Re-forwarding the original WhatsApp copy is deduplicated against orig, unless the archived file changed.
+# photos-review files a dated file with file_into_archive, recording the hash it arrived
+# with as orig, so re-forwarding the original WhatsApp copy is removed as a duplicate.
+python3 - "$repo/rootfs/usr/lib/homelab" "$inbox/IMG-20230505-WA0002.jpg" "$wa_orig" <<'PY2'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from photos_common import file_into_archive, read_manifest, sha256
+f, orig = Path(sys.argv[2]), sys.argv[3]
+state, scratch = Path(os.environ["PHOTOS_STATE"]), Path(os.environ["PHOTOS_SCRATCH"])
+copies, archived = read_manifest(state / "manifest")
+outcome, rel, problems = file_into_archive(
+    f, sha256(f), orig, "2023/05", root=Path(os.environ["PHOTOS_ROOT"]),
+    outbox=scratch / "Outbox", manifest=state / "manifest", copies=copies,
+    archived_sha=archived, log=lambda m: None)
+assert (outcome, rel, problems) == ("added", "2023/05/IMG-20230505-WA0002.jpg", []), (outcome, rel, problems)
+PY2
+[ -f "$PHOTOS_ROOT/2023/05/IMG-20230505-WA0002.jpg" ] || fail "the reviewed WhatsApp photo was not filed"
+[ -f "$PHOTOS_SCRATCH/Outbox/IMG-20230505-WA0002.jpg" ] || fail "the reviewed WhatsApp photo was not copied into the outbox"
+grep -qF "\"orig\": \"$wa_orig\", \"sha\": \"$wa_rev\"" "$PHOTOS_STATE/manifest" \
+    || fail "the manifest does not record the reviewed file's original hash"
 cp "$fixture" "$inbox/IMG-20230505-WA0003.jpg"
 touch -t 202001010000 "$inbox/IMG-20230505-WA0003.jpg"
 run_ingest
