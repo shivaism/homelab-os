@@ -105,8 +105,8 @@ Enabled units gate cleanly until their credentials or config exist, while `smb.s
 5. [Router Key](#router-key) — install server key on router and AP and configure `/root/.ssh/config`
 6. [Alerts](#alerts) — set ntfy topic, healthchecks.io URL, and Gmail app password
 7. [Caddy](#caddy) — encrypt Cloudflare token, set allow-list + `caddy.env`, verify router DNS
-8. [Vaultwarden](#vaultwarden) — create account at `vault.shiva.co`, lock signups, and back up `credential.secret` as an attachment
-9. [Karakeep](#karakeep) — route tunnel DNS, encrypt `karakeep.env.cred` (plus optional Gemini key), create account at `keep.shiva.co`, lock signups, and mint device API keys
+8. [Vaultwarden](#vaultwarden) — open signups once, create account at `vault.shiva.co`, close them, and back up `credential.secret` as an attachment
+9. [Karakeep](#karakeep) — route tunnel DNS, encrypt `karakeep.env.cred` (plus optional Gemini key), open signups once to create the account at `keep.shiva.co`, and mint device API keys
 10. [Miniflux](#miniflux) — encrypt `miniflux.env.cred`, import OPML at `read.shiva.co`, wire Karakeep saving, and optionally enable Gemini summaries
 11. [Photos](#photos) — run `photos-index` and set up FolderSync profiles
 12. [GitHub Export](#github-export) — encrypt fine-grained token and enable `github-export.timer`
@@ -519,19 +519,27 @@ Rootless container (`caddy`, UID 901, `Network=host` for real client IPs) servin
 
 ### Vaultwarden
 
-Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`, and the admin page is disabled (no `ADMIN_TOKEN`). `vaultwarden-signups` checks that `/var/srv/data` is mounted (failing closed if not) and automatically sets `SIGNUPS_ALLOWED=false` once the first user exists. Bitwarden mobile/desktop apps and browser extensions sync off-VPN through the homelab's API-only [Cloudflare Tunnel](#cloudflare-tunnel), while the browser web vault requires LAN or WireGuard.
+Rootless container (`vaultwarden`, UID 902, isolated network namespace publishing `127.0.0.1:8000:8000`). State lives in `/var/srv/data/Apps/vaultwarden`, the admin page is disabled (no `ADMIN_TOKEN`), and signups are always off (`SIGNUPS_ALLOWED=false` in the quadlet). Bitwarden mobile/desktop apps and browser extensions sync off-VPN through the homelab's API-only [Cloudflare Tunnel](#cloudflare-tunnel), while the browser web vault requires LAN or WireGuard.
 
 <details>
 <summary>One-time setup</summary>
 
-1. Restart Vaultwarden (`sudo systemctl --user -M vaultwarden@ restart vaultwarden.service`), open `https://vault.shiva.co`, create your account (`<your-email>`), and enable 2FA immediately.
-2. Restart again to lock signups and verify: `sudo cat /run/user/902/vaultwarden-signups.env` → `SIGNUPS_ALLOWED=false`.
+On a rebuild the restored database already holds the account, so skip this. On a brand-new install only:
+
+1. Open signups with a temporary quadlet drop-in, then restart:
+   ```bash
+   sudo install -d /etc/containers/systemd/users/902/vaultwarden.container.d
+   printf '[Container]\nEnvironment=SIGNUPS_ALLOWED=true\n' | sudo tee /etc/containers/systemd/users/902/vaultwarden.container.d/signups.conf
+   sudo systemctl --user -M vaultwarden@ daemon-reload && sudo systemctl --user -M vaultwarden@ restart vaultwarden.service
+   ```
+2. Open `https://vault.shiva.co`, create your account (`<your-email>`), and enable 2FA immediately.
+3. Close signups again: `sudo rm -r /etc/containers/systemd/users/902/vaultwarden.container.d`, then the same `daemon-reload` and `restart`. `homelab-health`'s `/etc` drift check flags the drop-in while it exists.
 
 </details>
 
 ### Karakeep
 
-Rootless Podman pod (`karakeep`, UID 905, `karakeep.pod` publishing `127.0.0.1:3000:3000`) bundling `karakeep`, headless `karakeep-chrome`, and `meilisearch`, which follows `:latest` with the other containers and migrates its index in place at start (`MEILI_UPGRADE_DB=true`; the index is rebuildable and excluded from backups). If a Meilisearch upgrade ever leaves search broken (the container fails its health check and Karakeep search errors), stop the pod, clear the index with `sudo rm -rf /var/srv/data/Apps/karakeep/meili/*`, start it, and click *Admin → Background Jobs → Reindex All Bookmarks*. State lives in `/var/srv/data/Apps/karakeep` (`data/db.db`, `data/assets/`, `meili/`, and nightly `dumps/db.db`). `karakeep-signups` fails closed if `/var/srv/data` is unmounted and automatically sets `DISABLE_SIGNUPS=true` once the first user exists. Mobile apps and browser extensions sync off-VPN using pre-minted **API keys only** (`Authorization: Bearer <token>`) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the web UI, cookie sessions, password logins, signups, and key management stay restricted to LAN or WireGuard.
+Rootless Podman pod (`karakeep`, UID 905, `karakeep.pod` publishing `127.0.0.1:3000:3000`) bundling `karakeep`, headless `karakeep-chrome`, and `meilisearch`, which follows `:latest` with the other containers and migrates its index in place at start (`MEILI_UPGRADE_DB=true`; the index is rebuildable and excluded from backups). If a Meilisearch upgrade ever leaves search broken (the container fails its health check and Karakeep search errors), stop the pod, clear the index with `sudo rm -rf /var/srv/data/Apps/karakeep/meili/*`, start it, and click *Admin → Background Jobs → Reindex All Bookmarks*. State lives in `/var/srv/data/Apps/karakeep` (`data/db.db`, `data/assets/`, `meili/`, and nightly `dumps/db.db`). Signups are always off (`DISABLE_SIGNUPS=true` in the quadlet). Mobile apps and browser extensions sync off-VPN using pre-minted **API keys only** (`Authorization: Bearer <token>`) over the [Cloudflare Tunnel](#cloudflare-tunnel), while the web UI, cookie sessions, password logins, signups, and key management stay restricted to LAN or WireGuard.
 
 Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, `INFERENCE_TEXT_MODEL=gemini-3.5-flash-lite`, `INFERENCE_IMAGE_MODEL=gemini-3.5-flash-lite`, `INFERENCE_ENABLE_AUTO_TAGGING=false`) and remains inactive until `OPENAI_API_KEY` is included in `karakeep.env.cred` (override models or `OPENAI_BASE_URL` in `karakeep.env.cred`). Built-in global auto-tagging is disabled so unlisted/archived items stay untagged and `homelab-karakeep-organise.timer` controls filing; manual AI summarisation remains available when `OPENAI_API_KEY` is set.
 
@@ -560,10 +568,14 @@ Optional Google Gemini inference is pre-wired (`OPENAI_BASE_URL=https://generati
    sudo systemctl start homelab-karakeep-creds.service
    sudo systemctl --user -M karakeep@ start karakeep-pod.service
    ```
-3. On LAN/VPN, open `https://keep.shiva.co`, create your admin account, restart `karakeep.service` once to lock signups, and verify:
+3. *(Brand-new install only; a rebuild restores the account.)* Open signups with a temporary drop-in, create your admin account at `https://keep.shiva.co` on LAN/VPN, then remove the drop-in and restart again:
    ```bash
-   sudo systemctl --user -M karakeep@ restart karakeep.service
-   sudo cat /run/user/905/karakeep-signups.env   # expect DISABLE_SIGNUPS=true
+   sudo install -d /etc/containers/systemd/users/905/karakeep.container.d
+   printf '[Container]\nEnvironment=DISABLE_SIGNUPS=false\n' | sudo tee /etc/containers/systemd/users/905/karakeep.container.d/signups.conf
+   sudo systemctl --user -M karakeep@ daemon-reload && sudo systemctl --user -M karakeep@ restart karakeep.service
+   # ...create the account, then:
+   sudo rm -r /etc/containers/systemd/users/905/karakeep.container.d
+   sudo systemctl --user -M karakeep@ daemon-reload && sudo systemctl --user -M karakeep@ restart karakeep.service
    ```
 4. At `https://keep.shiva.co/settings/api-keys`, mint a separate API key for each mobile app and browser extension (save them in Vaultwarden), and sign in on clients using server URL `https://keep.shiva.co` and **Use an API key instead**.
 5. *(Optional)* **Bookmark organisation & archive auto-prune (`homelab-karakeep-organise.timer` and `homelab-karakeep-prune.timer`):** Both share one dedicated API key stored in `karakeep_prune_token.cred`. Create an API key at `https://keep.shiva.co/settings/api-keys` (grant *User account → Read*, *Bookmarks → Read/write*, and *Lists → Read/write*), encrypt it on the server, and — once committed, pushed, and applied via `sudo homelab-upgrade` — test both scripts with `--dry-run`:

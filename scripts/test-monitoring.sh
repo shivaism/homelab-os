@@ -4,7 +4,6 @@
 #   - homelab-notify (ntfy URL via -K stdin, invalid topic rejected)
 #   - homelab-digest (single-read, valid and invalid date handling)
 #   - homelab-boot-report (keeps previous booted-digest when notify fails)
-#   - vaultwarden-signups (fails closed when data disk is unmounted)
 #   - agent-status & agent-journal (rejects options/invalid unit names)
 #
 # Usage: scripts/test-monitoring.sh
@@ -444,54 +443,7 @@ PATH="$work/bin:$PATH" NOTIFY_LOG="$NOTIFY_LOG" NOTIFY_RC=1 \
 [ "$(cat "$work/boot-state/booted-digest")" = "sha256:aaaaaaaaaaaaaaaaaaaaaaaa" ] \
     || fail "homelab-boot-report overwrote booted-digest despite notify failure"
 
-# --- Test 5: vaultwarden-signups & karakeep-signups/prepare ---
-if PATH="$work/bin:$PATH" STUB_MOUNTED=0 "$libexec/vaultwarden-signups" "$work/vw.env"; then
-    fail "vaultwarden-signups should exit non-zero when /var/srv/data is not mounted"
-fi
-[ ! -e "$work/vw.env" ] || fail "vaultwarden-signups wrote env file despite unmounted disk"
-
-PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/missing-vw.db" \
-    "$libexec/vaultwarden-signups" "$work/vw.env"
-grep -qx 'SIGNUPS_ALLOWED=true' "$work/vw.env" || fail "vaultwarden-signups should allow signups when db is absent"
-
-if command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 "$work/vw-empty.db" 'CREATE TABLE users (uuid TEXT PRIMARY KEY);'
-    PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/vw-empty.db" \
-        "$libexec/vaultwarden-signups" "$work/vw.env"
-    grep -qx 'SIGNUPS_ALLOWED=true' "$work/vw.env" || fail "vaultwarden-signups should allow signups with 0 users"
-
-    sqlite3 "$work/vw-one.db" 'CREATE TABLE users (uuid TEXT PRIMARY KEY); INSERT INTO users (uuid) VALUES ("u1");'
-    PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/vw-one.db" \
-        "$libexec/vaultwarden-signups" "$work/vw.env"
-    grep -qx 'SIGNUPS_ALLOWED=false' "$work/vw.env" || fail "vaultwarden-signups should lock signups once a user exists"
-
-    printf 'corrupt' > "$work/vw-bad.db"
-    PATH="$work/bin:$PATH" VAULTWARDEN_DATA_MOUNT="$work/data" VAULTWARDEN_DB="$work/vw-bad.db" \
-        "$libexec/vaultwarden-signups" "$work/vw.env"
-    grep -qx 'SIGNUPS_ALLOWED=false' "$work/vw.env" || fail "vaultwarden-signups did not fail closed on corrupt db"
-fi
-
-if PATH="$work/bin:$PATH" STUB_MOUNTED=0 KARAKEEP_DATA_MOUNT="$work/data" "$libexec/karakeep-signups" "$work/kk.env"; then
-    fail "karakeep-signups should exit non-zero when /var/srv/data is not mounted"
-fi
-[ ! -e "$work/kk.env" ] || fail "karakeep-signups wrote env file despite unmounted disk"
-
-PATH="$work/bin:$PATH" KARAKEEP_DATA_MOUNT="$work/data" KARAKEEP_DB="$work/missing-karakeep.db" \
-    "$libexec/karakeep-signups" "$work/kk.env"
-grep -qx 'DISABLE_SIGNUPS=false' "$work/kk.env" || fail "karakeep-signups should allow signups when db.db is absent"
-
-if command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 "$work/kk-empty.db" 'CREATE TABLE "user" (id TEXT PRIMARY KEY);'
-    PATH="$work/bin:$PATH" KARAKEEP_DATA_MOUNT="$work/data" KARAKEEP_DB="$work/kk-empty.db" \
-        "$libexec/karakeep-signups" "$work/kk.env"
-    grep -qx 'DISABLE_SIGNUPS=false' "$work/kk.env" || fail "karakeep-signups should allow signups with 0 users"
-
-    sqlite3 "$work/kk-one.db" 'CREATE TABLE "user" (id TEXT PRIMARY KEY); INSERT INTO "user" (id) VALUES ("u1");'
-    PATH="$work/bin:$PATH" KARAKEEP_DATA_MOUNT="$work/data" KARAKEEP_DB="$work/kk-one.db" \
-        "$libexec/karakeep-signups" "$work/kk.env"
-    grep -qx 'DISABLE_SIGNUPS=true' "$work/kk.env" || fail "karakeep-signups should lock signups once a user exists"
-fi
-
+# --- Test 5: karakeep-prepare ---
 mkdir -p "$work/kk-creds" "$work/kk-run"
 printf 'NEXTAUTH_SECRET=test-nextauth-secret\nMEILI_MASTER_KEY=test-meili-master-key\nOPENAI_API_KEY=test-gemini-key\n' \
     > "$work/kk-creds/karakeep.env"

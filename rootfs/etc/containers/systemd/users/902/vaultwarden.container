@@ -28,13 +28,12 @@ HealthStartPeriod=30s
 Notify=healthy
 Environment=DOMAIN=https://vault.shiva.co
 Environment=ROCKET_PORT=8000
-# No ADMIN_TOKEN, so the admin page is off. SIGNUPS_ALLOWED comes from the file written
-# by vaultwarden-signups before each start.
-EnvironmentFile=%t/vaultwarden-signups.env
+# No ADMIN_TOKEN, so the admin page is off. Signups are always off: the account exists, and a
+# rebuild restores it. A brand-new install opens them once with a drop-in (see the README).
+Environment=SIGNUPS_ALLOWED=false
 Volume=/var/srv/data/Apps/vaultwarden:/data:Z
 
 [Service]
-ExecStartPre=/usr/libexec/homelab/vaultwarden-signups %t/vaultwarden-signups.env
 Restart=always
 RestartSec=30s
 MemoryMax=512M

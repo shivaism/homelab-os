@@ -25,15 +25,16 @@ Environment=MEILI_ADDR=http://127.0.0.1:7700
 Environment=BROWSER_WEB_URL=http://127.0.0.1:9222
 Environment=CRAWLER_NUM_WORKERS=1
 Environment=BROWSER_CONNECT_ONDEMAND=true
+# Signups are always off: the account exists, and a rebuild restores it. A brand-new install
+# opens them once with a drop-in (see the README).
+Environment=DISABLE_SIGNUPS=true
 # Optional Gemini AI tagging defaults (inactive until OPENAI_API_KEY is set in karakeep.env.cred;
 # override models or OPENAI_BASE_URL directly in karakeep.env.cred).
 EnvironmentFile=/usr/share/homelab/karakeep/defaults.env
-EnvironmentFile=%t/karakeep-signups.env
 EnvironmentFile=/run/homelab-creds/karakeep/karakeep.env
 Volume=/var/srv/data/Apps/karakeep/data:/data:Z
 
 [Service]
-ExecStartPre=/usr/libexec/homelab/karakeep-signups %t/karakeep-signups.env
 TimeoutStartSec=180s
 Restart=always
 RestartSec=30s
