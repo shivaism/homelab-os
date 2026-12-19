@@ -10,6 +10,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 14
     labels:
       - "dependencies"
     commit-message:
@@ -19,6 +21,8 @@ updates:
     directory: "/.github/lint"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 14
     labels:
       - "dependencies"
     commit-message:

@@ -8,6 +8,9 @@ on:
       - "containers/caddy/**"
       - ".github/workflows/build-caddy.yml"
       - "scripts/publish-image.sh"
+      - "scripts/sign-image.sh"
+      - "scripts/promote-image.sh"
+      - "scripts/install-cosign.sh"
       - "scripts/resolve-go-module-version.sh"
       - "scripts/resolve-release-version.sh"
   pull_request:
@@ -15,6 +18,9 @@ on:
       - "containers/caddy/**"
       - ".github/workflows/build-caddy.yml"
       - "scripts/publish-image.sh"
+      - "scripts/sign-image.sh"
+      - "scripts/promote-image.sh"
+      - "scripts/install-cosign.sh"
       - "scripts/resolve-go-module-version.sh"
       - "scripts/resolve-release-version.sh"
   # Monthly rebuild, so new Caddy or Cloudflare plugin releases reach the server's
@@ -37,6 +43,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      publish: ${{ steps.push.outputs.digest != '' }}
+      image: ${{ env.IMAGE }}
+      version_tag: ${{ env.VERSION_TAG }}
+      digest: ${{ steps.push.outputs.digest }}
 
     steps:
       - name: Checkout repository
@@ -101,14 +112,38 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push candidate image
+        id: push
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: scripts/publish-image.sh --no-sign caddy-cloudflare:candidate "$IMAGE" "$VERSION_TAG"
+
+  sign-and-promote:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    environment: signing
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+      VERSION_TAG: ${{ needs.build.outputs.version_tag }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install skopeo for promotion
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q skopeo
 
       - name: Resolve the cosign release at least 7 days old
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         id: cosign-version
         env:
           RELEASE_REPO: sigstore/cosign
@@ -116,16 +151,19 @@ jobs:
           RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
-      - name: Install cosign
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ steps.cosign-version.outputs.version }}
+      - name: Install cosign (checksum-verified)
+        run: scripts/install-cosign.sh "${{ steps.cosign-version.outputs.version }}"
 
-      - name: Publish image
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Sign the candidate digest
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-        run: |
-          scripts/publish-image.sh caddy-cloudflare:candidate "$IMAGE" "$VERSION_TAG" latest
+        run: scripts/sign-image.sh "$IMAGE" "$DIGEST" rootfs/etc/containers/homelab-image-signing.pub
+
+      - name: Promote the candidate to :latest
+        run: scripts/promote-image.sh "$IMAGE" "$VERSION_TAG" latest rootfs/etc/containers/homelab-image-signing.pub
