@@ -8,7 +8,7 @@ FROM quay.io/fedora/fedora-bootc:latest
 # Backup & sync: restic, rclone, rsync, sqlite (consistent sqlite3 .backup dumps)
 # Time: chrony (TLS certificates and TOTP codes depend on an accurate clock)
 # Admin & alerts: sudo, msmtp (email alerts), openssl (cert checks)
-# Boot health: greenboot, greenboot-default-health-checks
+# Boot health: greenboot
 # Data: jq
 # Photos: perl-Image-ExifTool (capture dates), python3 (photos-ingest, photos-index, photos-review),
 #         vips-tools and vips-heif (photo and HEIC thumbnails),
@@ -59,7 +59,6 @@ RUN dnf install -y \
         tar \
         gzip \
         greenboot \
-        greenboot-default-health-checks \
     && dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3-client-utils rpcbind gssproxy \
     && dnf clean all \
     && systemctl mask firewalld.service \
