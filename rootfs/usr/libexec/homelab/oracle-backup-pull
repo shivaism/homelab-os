@@ -91,4 +91,4 @@ fi
 mv "$dir" "$target"
 chmod 0700 "$target"
 
-echo "oracle stage pulled and swapped: $ts (${age_s}h old)"
+echo "oracle stage pulled and swapped: $ts ($((age_s / 3600))h old)"
