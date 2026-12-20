@@ -39,9 +39,10 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-# The extraction keeps no owners or set-id bits (tar --no-same-owner --no-same-permissions),
-# so the job needs no chown and no capability beyond reading and cleaning root's own trees.
-RestrictSUIDSGID=yes
+# RestrictSUIDSGID is deliberately absent: its seccomp filter blocks openat2(2) with
+# ENOSYS, which GNU tar uses when extracting nested directories even with
+# --no-same-owner --no-same-permissions. The script still strips owners/modes and sets
+# 0700/0600, and the capability bound leaves no chown or fsetid.
 CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
