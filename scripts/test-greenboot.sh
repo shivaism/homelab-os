@@ -104,26 +104,66 @@ cat > "$work/bin/systemctl" <<'STUB'
 #!/bin/bash
 for u in ${FAILED_UNITS:-}; do printf '%s loaded failed failed test\n' "$u"; done
 STUB
+cat > "$work/bin/journalctl" <<'STUB'
+#!/bin/bash
+unit="" pri=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -u) unit="${2:-}"; shift 2 ;;
+        -p) pri="${2:-}"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [ "$unit" = "greenboot-healthcheck.service" ]; then
+    if [ "$pri" = "err" ]; then
+        [ -z "${GB_PRI_ERR:-}" ] || printf '%s\n' "$GB_PRI_ERR"
+    else
+        [ -z "${GB_JOURNAL:-}" ] || printf '%s\n' "$GB_JOURNAL"
+    fi
+elif [ -n "$unit" ]; then
+    echo "boom from $unit"
+fi
+exit 0
+STUB
 printf '#!/bin/bash\nexit 0\n' > "$work/bin/logger"
 chmod +x "$work/bin/"*
 PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
-grep -qx 'HOMELAB-OS-BOOT-OK failed_units=0' "$work/console" || fail "wrong console marker: $(cat "$work/console")"
+grep -qx 'HOMELAB-OS-BOOT-OK failed_units=0 greenboot_errors=0' "$work/console" || fail "wrong console marker: $(cat "$work/console")"
 : > "$work/console"
 FAILED_UNITS="smartd.service foo.service" PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
-grep -qx 'HOMELAB-OS-BOOT-OK failed_units=2 (smartd.service,foo.service)' "$work/console" \
+grep -qx 'HOMELAB-OS-BOOT-OK failed_units=2 (smartd.service,foo.service) greenboot_errors=0' "$work/console" \
     || fail "wrong console marker with failures: $(cat "$work/console")"
 
 # 8b. With journalctl available, each failed unit's log follows the marker on its own lines.
-cat > "$work/bin/journalctl" <<'STUB'
-#!/bin/bash
-echo "boom from $3"
-STUB
-chmod +x "$work/bin/journalctl"
 : > "$work/console"
 FAILED_UNITS="foo.service" PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
-grep -qx 'HOMELAB-OS-BOOT-OK failed_units=1 (foo.service)' "$work/console" || fail "marker missing with journal detail: $(cat "$work/console")"
+grep -qx 'HOMELAB-OS-BOOT-OK failed_units=1 (foo.service) greenboot_errors=0' "$work/console" || fail "marker missing with journal detail: $(cat "$work/console")"
 grep -qx 'HOMELAB-OS-FAILED-UNIT foo.service' "$work/console" || fail "failed-unit line missing"
 grep -q '^HOMELAB-OS-UNIT-LOG boom from' "$work/console" || fail "unit log line missing: $(cat "$work/console")"
-rm -f "$work/bin/journalctl"
+
+# 8c. greenboot-healthcheck errors (stderr ERROR lines and syslog err+ lines) are counted and deduplicated; WARN is ignored.
+: > "$work/console"
+GB_JOURNAL="$(printf ' WARN  greenboot::greenboot > wanted script runner error:\n ERROR greenboot::greenboot > wanted script 01_test.sh failed!')" \
+    PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
+grep -qx 'HOMELAB-OS-BOOT-OK failed_units=0 greenboot_errors=1' "$work/console" \
+    || fail "wanted.d ERROR not counted (or WARN counted): $(cat "$work/console")"
+grep -q '^HOMELAB-OS-GREENBOOT-ERROR  ERROR greenboot::greenboot > wanted script 01_test.sh failed!$' "$work/console" \
+    || fail "missing greenboot error detail line: $(cat "$work/console")"
+if grep -q 'WARN' "$work/console"; then fail "WARN line leaked into greenboot errors: $(cat "$work/console")"; fi
+
+: > "$work/console"
+GB_PRI_ERR="native syslog failure" \
+    PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
+grep -qx 'HOMELAB-OS-BOOT-OK failed_units=0 greenboot_errors=1' "$work/console" \
+    || fail "syslog err line not counted: $(cat "$work/console")"
+grep -qx 'HOMELAB-OS-GREENBOOT-ERROR native syslog failure' "$work/console" \
+    || fail "missing syslog err detail line: $(cat "$work/console")"
+
+: > "$work/console"
+dup=" ERROR greenboot::greenboot > duplicate error"
+GB_PRI_ERR="$dup" GB_JOURNAL="$dup" \
+    PATH="$work/bin:$PATH" HOMELAB_CONSOLE="$work/console" bash "$green"
+grep -qx 'HOMELAB-OS-BOOT-OK failed_units=0 greenboot_errors=1' "$work/console" \
+    || fail "duplicate greenboot error not deduplicated: $(cat "$work/console")"
 
 echo "PASS greenboot required check"

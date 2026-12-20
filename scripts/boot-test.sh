@@ -70,7 +70,7 @@ show_console() {
 # ignore list, one per line.
 unexpected_units() {
     local names unit ignored
-    names="$(printf '%s' "$1" | sed -n 's/.*failed_units=[0-9]* (\(.*\)).*/\1/p')"
+    names="$(printf '%s' "$1" | sed -n 's/.*failed_units=[0-9]* (\([^)]*\)).*/\1/p')"
     for unit in ${names//,/ }; do
         ignored=0
         for i in $ignore_units; do
@@ -125,7 +125,7 @@ attempt() {
     echo "Console marker: $marker"
 
     case "$marker" in
-        *"failed_units=0"*) ;;
+        *"failed_units=0 "* | *"failed_units=0") ;;
         *)
             bad="$(unexpected_units "$marker")"
             if [ -n "$bad" ]; then
@@ -133,6 +133,13 @@ attempt() {
                 return 1
             fi
             echo "NOTE: only ignored units failed: $marker" ;;
+    esac
+
+    case "$marker" in
+        *"greenboot_errors=0") ;;
+        *)
+            echo "the image booted green but greenboot logged errors: $marker" >&2
+            return 1 ;;
     esac
 
     banner=""
