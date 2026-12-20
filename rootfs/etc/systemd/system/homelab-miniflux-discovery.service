@@ -20,8 +20,9 @@ LoadCredentialEncrypted=miniflux_ai.env:/var/lib/homelab/secrets/miniflux_ai.env
 LoadCredentialEncrypted=karakeep_prune_token:/var/lib/homelab/secrets/karakeep_prune_token.cred
 ExecStart=/usr/libexec/homelab/miniflux-discovery
 # A run deferred by a transient Gemini error may have written no feed yet: copy only if present.
+# chcon inherits container_file_t from the directory: install resets it to var_lib_t, which Caddy cannot read.
 # ($$ is systemd's escape for a literal $.)
-ExecStartPost=+/bin/sh -c 'f=%S/homelab-miniflux-discovery/smallweb.xml; d=/var/lib/homelab-discovery; [ ! -e "$$f" ] || { [ -f "$$f" ] && [ ! -L "$$f" ] && install -o caddy -g caddy -m 0644 "$$f" "$$d/.smallweb.xml.new" && mv -f "$$d/.smallweb.xml.new" "$$d/smallweb.xml"; }'
+ExecStartPost=+/bin/sh -c 'f=%S/homelab-miniflux-discovery/smallweb.xml; d=/var/lib/homelab-discovery; [ ! -e "$$f" ] || { [ -f "$$f" ] && [ ! -L "$$f" ] && install -o caddy -g caddy -m 0644 "$$f" "$$d/.smallweb.xml.new" && chcon --reference="$$d" "$$d/.smallweb.xml.new" && mv -f "$$d/.smallweb.xml.new" "$$d/smallweb.xml"; }'
 TimeoutStartSec=5min
 ProtectSystem=strict
 ProtectHome=yes
