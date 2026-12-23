@@ -67,12 +67,13 @@ check_firewall() {
 }
 check "host firewall" check_firewall
 
-# Interactive Fish shell, vendored Tide v6, and Ghostty terminfo from client-setup.
+# Interactive Fish shell config and Ghostty terminfo from client-setup, plus Tide installed at build time.
 check_shell() {
     test -f /etc/fish/config.fish
     test -f /etc/fish/conf.d/_tide_init.fish
     test -f /etc/fish/functions/fish_prompt.fish
-    fish --no-execute /etc/fish/config.fish
+    test -f /etc/fish/functions/_tide_print_item.fish
+    find /etc/fish -name '*.fish' -exec fish --no-execute {} +
     infocmp xterm-ghostty >/dev/null
 }
 check "fish shell and terminfo" check_shell
@@ -170,6 +171,36 @@ check_scripts() {
     test -f /usr/share/homelab/photos-review/index.html
 }
 check "shipped scripts" check_scripts
+
+# Leaflet is installed at build time with freshly stamped SRI hashes in index.html.
+# Legacy PNG assets under images/ are optional (Leaflet 2.x replaces them with SVGs).
+check_photos_review() {
+    local static="/usr/share/homelab/photos-review"
+    local leaflet="$static/vendor/leaflet"
+    ! grep -q '__LEAFLET_' "$static/index.html"
+    for f in LICENSE leaflet.js leaflet.css; do
+        test -s "$leaflet/$f"
+    done
+    if [ -d "$leaflet/images" ]; then
+        for f in layers.png layers-2x.png marker-icon.png marker-icon-2x.png marker-shadow.png; do
+            test -s "$leaflet/images/$f"
+        done
+    fi
+    python3 - "$static" <<'PYEOF'
+import base64, hashlib, re, sys
+from pathlib import Path
+static = Path(sys.argv[1])
+html = (static / "index.html").read_text(encoding="utf-8")
+pins = re.findall(r'(?:href|src)="/vendor/leaflet/([^"]+)"\s+integrity="sha384-([^"]+)"', html)
+if len(pins) != 2:
+    sys.exit(f"expected 2 Leaflet SRI pins, got {pins}")
+for rel, want in pins:
+    got = base64.b64encode(hashlib.sha384((static / "vendor/leaflet" / rel).read_bytes()).digest()).decode()
+    if got != want:
+        sys.exit(f"{rel}: sha384-{got} is not the pinned sha384-{want}")
+PYEOF
+}
+check "photos-review and leaflet" check_photos_review
 
 # The manifest is JSON-lines, so any file name round-trips.
 # Exercise photos-ingest's parsing with a file name that holds spaces and a

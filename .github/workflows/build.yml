@@ -110,6 +110,21 @@ jobs:
           RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
+      - name: Resolve the Leaflet release at least 7 days old
+        id: leaflet-version
+        env:
+          NPM_PACKAGE: leaflet
+          NPM_MIN_AGE_DAYS: "7"
+        run: scripts/resolve-npm-version.sh
+
+      - name: Resolve the Tide release at least 7 days old
+        id: tide-version
+        env:
+          RELEASE_REPO: IlanCosman/tide
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MIN_AGE_DAYS: "7"
+        run: scripts/resolve-release-version.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -132,6 +147,8 @@ jobs:
           build-args: |
             BESZEL_VERSION=${{ steps.beszel-version.outputs.version }}
             GOTOHP_VERSION=${{ steps.gotohp-version.outputs.version }}
+            LEAFLET_VERSION=${{ steps.leaflet-version.outputs.version }}
+            TIDE_VERSION=${{ steps.tide-version.outputs.version }}
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}

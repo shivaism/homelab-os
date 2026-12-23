@@ -582,9 +582,13 @@ class Handler(BaseHTTPRequestHandler):
                               "text/html; charset=utf-8", csp=csp)
         if path in STATIC_FILES:
             # The page's script lives in its own file, because the Content Security Policy
-            # doesn't allow inline scripts. Only the listed files are served.
+            # doesn't allow inline scripts. Only the listed files are served. Optional assets
+            # absent in newer Leaflet releases (e.g. legacy PNG icons in 2.x) return 404.
             rel, content_type = STATIC_FILES[path]
-            return self._send(HTTPStatus.OK, (STATIC / rel).read_bytes(), content_type)
+            target = STATIC / rel
+            if not target.is_file():
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            return self._send(HTTPStatus.OK, target.read_bytes(), content_type)
         if path == "/api/pending":
             try:
                 return self._json(HTTPStatus.OK, pending())

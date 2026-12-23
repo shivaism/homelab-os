@@ -9,7 +9,7 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-static="$repo/rootfs/usr/share/homelab/photos-review"
+repo_static="$repo/rootfs/usr/share/homelab/photos-review"
 port=$((18000 + RANDOM % 1000))
 host="photos.shiva.co"
 
@@ -25,6 +25,33 @@ cleanup() {
 trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Leaflet is installed at image build time, so verify the repo template holds both SRI
+# placeholders, then stage fixture assets and stamp their hashes for the serving tests.
+grep -q 'integrity="sha384-__LEAFLET_CSS_SRI__"' "$repo_static/index.html" \
+    || fail "index.html is missing the Leaflet CSS SRI placeholder"
+grep -q 'integrity="sha384-__LEAFLET_JS_SRI__"' "$repo_static/index.html" \
+    || fail "index.html is missing the Leaflet JS SRI placeholder"
+static="$work/static"
+mkdir -p "$static/vendor/leaflet/images"
+cp "$repo_static/index.html" "$repo_static/app.js" "$static/"
+printf 'fixture license\n' > "$static/vendor/leaflet/LICENSE"
+printf '/* fixture leaflet.js */\n' > "$static/vendor/leaflet/leaflet.js"
+printf '/* fixture leaflet.css */\n' > "$static/vendor/leaflet/leaflet.css"
+for img in layers.png layers-2x.png marker-icon.png marker-icon-2x.png marker-shadow.png; do
+    printf 'fixture %s\n' "$img" > "$static/vendor/leaflet/images/$img"
+done
+python3 - "$static" <<'PY'
+import base64, hashlib, sys
+from pathlib import Path
+static = Path(sys.argv[1])
+def sri(rel):
+    return "sha384-" + base64.b64encode(hashlib.sha384((static / rel).read_bytes()).digest()).decode()
+html = (static / "index.html").read_text(encoding="utf-8")
+html = html.replace("sha384-__LEAFLET_CSS_SRI__", sri("vendor/leaflet/leaflet.css"))
+html = html.replace("sha384-__LEAFLET_JS_SRI__", sri("vendor/leaflet/leaflet.js"))
+(static / "index.html").write_text(html, encoding="utf-8")
+PY
 
 mkdir -p "$work/Scratch/Inbox" "$work/Scratch/Outbox" "$work/State"
 echo "not a photo" > "$work/Scratch/Inbox/held.jpg"
@@ -86,6 +113,11 @@ for path in /photos-review /app.py /%2e%2e/photos-review /vendor/leaflet/LICENSE
     status="$(curl -s --path-as-is -H "Host: $host" -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port$path")"
     [ "$status" = 404 ] || fail "$path was served ($status)"
 done
+
+# Optional Leaflet PNG assets absent on disk (as in Leaflet 2.x) return 404 rather than 500.
+rm -f "$static/vendor/leaflet/images/layers.png"
+status="$(curl -s -H "Host: $host" -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/vendor/leaflet/images/layers.png")"
+[ "$status" = 404 ] || fail "missing optional Leaflet PNG returned $status instead of 404"
 
 # The folder listing shows both folders.
 status="$(get /api/listing)"

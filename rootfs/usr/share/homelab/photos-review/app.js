@@ -18,8 +18,8 @@
   // the rest of the page must still work: only the map is lost.
   let map = null;
   try {
-    map = L.map('map').setView([0, 0], 2);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    map = new L.Map('map').setView([0, 0], 2);
+    new L.TileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       // OpenStreetMap blocks tile requests with no referrer. The page's own policy is
       // same-origin, so the tiles need this one to send the page's origin.
@@ -36,7 +36,7 @@
     $('lon').value = lon.toFixed(6);
     if (!map) return;
     if (marker) marker.setLatLng([lat, lon]);
-    else marker = L.marker([lat, lon]).addTo(map);
+    else marker = new L.Marker([lat, lon]).addTo(map);
   }
 
   function clearLocation() {

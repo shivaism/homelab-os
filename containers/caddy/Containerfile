@@ -4,7 +4,7 @@
 #
 # Tracks the latest Caddy on each build. The Cloudflare plugin is a smaller project, so CI passes
 # PLUGIN_VERSION: the newest release at least 7 days old (scripts/resolve-go-module-version.sh).
-# The monthly CI build and Podman's daily auto-update keep it current.
+# The weekly CI build (Tue 17:00 UTC), Renovate's Wednesday digest PR, and Thursday's bootc upgrade keep it current.
 FROM docker.io/library/caddy:builder AS builder
 ARG PLUGIN_VERSION
 RUN xcaddy build --with github.com/caddy-dns/cloudflare@${PLUGIN_VERSION}

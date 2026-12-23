@@ -23,10 +23,10 @@ on:
       - "scripts/install-cosign.sh"
       - "scripts/resolve-go-module-version.sh"
       - "scripts/resolve-release-version.sh"
-  # Monthly rebuild, so new Caddy or Cloudflare plugin releases reach the server's
-  # daily auto-update without compiling Go every week.
+  # Weekly rebuild, Tuesday 17:00 UTC (Wednesday 02:00 KST), ahead of Renovate's Wednesday
+  # <05:00 UTC digest PR and Thursday's bootc upgrade window.
   schedule:
-    - cron: "0 17 1 * *"
+    - cron: "0 17 * * 2"
   workflow_dispatch:
 
 permissions:
@@ -58,7 +58,7 @@ jobs:
           {
             echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/caddy-cloudflare"
             echo "SHORT_SHA=${GITHUB_SHA::7}"
-            # As with the OS image: a monthly rebuild of the same commit can produce
+            # As with the OS image: a weekly rebuild of the same commit can produce
             # different bytes (a new Caddy or plugin release), and so can a forced
             # dispatch re-publish. Both carry the date, so :sha-<short> keeps meaning
             # what that commit published.
