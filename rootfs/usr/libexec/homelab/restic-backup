@@ -65,7 +65,9 @@ case "${1:-backup}" in
         drill_dir="$runtime/drill"
         trap 'rm -f "$RCLONE_CONFIG"; rm -rf "$drill_dir"; [ -n "$tmp_runtime" ] && rm -rf "$tmp_runtime"' EXIT
         install -d -m 0700 "$drill_dir"
+        # Exclude security.selinux: SELinux forbids removing it on tmpfs when a snapshot node has none.
         restic --retry-lock 2h restore latest --target "$drill_dir" \
+            --exclude-xattr security.selinux \
             --include /var/srv/data/Apps/vaultwarden/dumps \
             --include /var/srv/data/Apps/karakeep/dumps \
             --include /var/srv/data/Apps/miniflux/dumps \

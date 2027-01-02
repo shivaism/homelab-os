@@ -55,6 +55,7 @@ for path in /var/srv/data/Apps/vaultwarden/dumps /var/srv/data/Apps/karakeep/dum
     grep -qF -- "--include $path" "$RESTIC_LOG" || fail "drill does not restore $path"
 done
 grep -q "restore latest --target $work/run/drill" "$RESTIC_LOG" || fail "drill does not restore into the runtime directory"
+grep -qF -- '--exclude-xattr security.selinux' "$RESTIC_LOG" || fail "drill does not exclude security.selinux xattrs"
 [ "$(cat "$VERIFY_LOG")" = "$work/run/drill" ] || fail "verifier was not run on the restored tree"
 [ ! -e "$work/run/drill" ] || fail "the plaintext restore was left behind"
 if VERIFY_RC=1 run_restic_backup drill; then fail "a failing verifier did not fail the drill"; fi
